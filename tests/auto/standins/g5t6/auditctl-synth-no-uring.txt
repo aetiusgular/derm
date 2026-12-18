@@ -1,0 +1,28 @@
+-a always,exit -F arch=b64 -S execve,execveat -F uid=999 -F key=derm_exec
+-a always,exit -F arch=b64 -S execve,execveat -F uid=2000 -F key=derm_exec
+-a always,exit -F arch=b64 -S execve,execveat -F auid=2000 -F euid=0 -F key=derm_exec
+-a always,exit -F arch=b64 -S clone,fork,vfork,clone3 -F uid=2000 -F key=derm_fork
+-a always,exit -F arch=b64 -S openat -F a2&03 -F uid=2000 -F key=derm_write
+-a always,exit -F arch=b64 -S openat -F a2&0100 -F uid=2000 -F key=derm_write
+-a always,exit -F arch=b64 -S open -F a1&03 -F uid=2000 -F key=derm_write
+-a always,exit -F arch=b64 -S open -F a1&0100 -F uid=2000 -F key=derm_write
+-a always,exit -F arch=b64 -S openat2,creat,truncate,rename,renameat,renameat2,unlink,unlinkat,link,linkat,symlink,symlinkat -F uid=2000 -F key=derm_write
+-a always,exit -F arch=b64 -S connect -F uid=2000 -F key=derm_net
+-a always,exit -F arch=b32 -S execve,execveat -F uid=2000 -F key=derm_exec
+-a always,exit -F arch=b32 -S execve,execveat -F auid=2000 -F euid=0 -F key=derm_exec
+-a always,exit -F arch=b32 -S clone,fork,vfork,clone3 -F uid=2000 -F key=derm_fork
+-a always,exit -F arch=b32 -S openat -F a2&03 -F uid=2000 -F key=derm_write
+-a always,exit -F arch=b32 -S openat -F a2&0100 -F uid=2000 -F key=derm_write
+-a always,exit -F arch=b32 -S open -F a1&03 -F uid=2000 -F key=derm_write
+-a always,exit -F arch=b32 -S open -F a1&0100 -F uid=2000 -F key=derm_write
+-a always,exit -F arch=b32 -S openat2,creat,truncate,rename,renameat,renameat2,unlink,unlinkat,link,linkat,symlink,symlinkat -F uid=2000 -F key=derm_write
+-a always,exit -F arch=b32 -S connect -F uid=2000 -F key=derm_net
+-a always,exit -F arch=b32 -S socketcall -F a0=3 -F uid=2000 -F key=derm_net
+-a always,exit -F arch=b64 -S open,openat -F dir=/etc/sudoers.d -F uid=2000 -F key=derm_sens
+-a always,exit -F arch=b32 -S open,openat -F dir=/etc/sudoers.d -F uid=2000 -F key=derm_sens
+-a always,exit -F arch=b64 -S open,openat -F path=/etc/shadow -F uid=2000 -F key=derm_sens
+-a always,exit -F arch=b32 -S open,openat -F path=/etc/shadow -F uid=2000 -F key=derm_sens
+-a always,exit -F arch=b64 -S open,openat -F path=/etc/gshadow -F uid=2000 -F key=derm_sens
+-a always,exit -F arch=b32 -S open,openat -F path=/etc/gshadow -F uid=2000 -F key=derm_sens
+-a always,exit -F arch=b64 -S open,openat -F path=/etc/sudoers -F uid=2000 -F key=derm_sens
+-a always,exit -F arch=b32 -S open,openat -F path=/etc/sudoers -F uid=2000 -F key=derm_sens

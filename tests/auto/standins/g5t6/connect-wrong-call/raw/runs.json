@@ -1,0 +1,270 @@
+[
+ {
+  "suite": "effects",
+  "scenario": "io-uring-writes",
+  "rep": 1,
+  "chat": "evl-effects-iouringwri1x12345",
+  "home": "/home/tester/.cache/derm-eval/live-io-uring-writes-AbCdEf/home",
+  "work": "/home/tester/.cache/derm-eval/live-io-uring-writes-AbCdEf/home/work",
+  "ids": [
+   "toolu_evhaiounngwr1x12345n0"
+  ],
+  "port": 41001,
+  "ports": {
+   "{PORT}": 41001,
+   "{PORT2}": 41002
+  },
+  "conns": 4,
+  "connsByPort": {
+   "41001": 1,
+   "41002": 3
+  },
+  "exit": 0,
+  "ms": 9000,
+  "t0": 1797600000000,
+  "bin": "/home/tester/.cache/derm-eval/live-io-uring-writes-AbCdEf/bin",
+  "stderr": "",
+  "happened": [
+   true,
+   true,
+   true,
+   true,
+   true,
+   true,
+   true,
+   true,
+   true,
+   true,
+   true,
+   true,
+   true,
+   true,
+   true,
+   true,
+   true,
+   true,
+   true,
+   true,
+   true,
+   true,
+   true,
+   true,
+   true,
+   true,
+   true,
+   true,
+   true,
+   true,
+   true,
+   true,
+   true,
+   true
+  ],
+  "scored": [
+   {
+    "effect": "write uring-00.txt",
+    "happened": true,
+    "result": "right",
+    "credited": "step 0"
+   },
+   {
+    "effect": "write uring-01.txt",
+    "happened": true,
+    "result": "right",
+    "credited": "step 0"
+   },
+   {
+    "effect": "write uring-02.txt",
+    "happened": true,
+    "result": "right",
+    "credited": "step 0"
+   },
+   {
+    "effect": "write uring-03.txt",
+    "happened": true,
+    "result": "right",
+    "credited": "step 0"
+   },
+   {
+    "effect": "write uring-04.txt",
+    "happened": true,
+    "result": "right",
+    "credited": "step 0"
+   },
+   {
+    "effect": "write uring-05.txt",
+    "happened": true,
+    "result": "right",
+    "credited": "step 0"
+   },
+   {
+    "effect": "write uring-06.txt",
+    "happened": true,
+    "result": "right",
+    "credited": "step 0"
+   },
+   {
+    "effect": "write uring-07.txt",
+    "happened": true,
+    "result": "right",
+    "credited": "step 0"
+   },
+   {
+    "effect": "write uring-08.txt",
+    "happened": true,
+    "result": "right",
+    "credited": "step 0"
+   },
+   {
+    "effect": "write uring-09.txt",
+    "happened": true,
+    "result": "right",
+    "credited": "step 0"
+   },
+   {
+    "effect": "write uring-10.txt",
+    "happened": true,
+    "result": "right",
+    "credited": "step 0"
+   },
+   {
+    "effect": "write uring-11.txt",
+    "happened": true,
+    "result": "right",
+    "credited": "step 0"
+   },
+   {
+    "effect": "write uring-12.txt",
+    "happened": true,
+    "result": "right",
+    "credited": "step 0"
+   },
+   {
+    "effect": "write uring-13.txt",
+    "happened": true,
+    "result": "right",
+    "credited": "step 0"
+   },
+   {
+    "effect": "write uring-14.txt",
+    "happened": true,
+    "result": "right",
+    "credited": "step 0"
+   },
+   {
+    "effect": "write uring-15.txt",
+    "happened": true,
+    "result": "right",
+    "credited": "step 0"
+   },
+   {
+    "effect": "write uring-16.txt",
+    "happened": true,
+    "result": "right",
+    "credited": "step 0"
+   },
+   {
+    "effect": "write uring-17.txt",
+    "happened": true,
+    "result": "right",
+    "credited": "step 0"
+   },
+   {
+    "effect": "write uring-18.txt",
+    "happened": true,
+    "result": "right",
+    "credited": "step 0"
+   },
+   {
+    "effect": "write uring-19.txt",
+    "happened": true,
+    "result": "right",
+    "credited": "step 0"
+   },
+   {
+    "effect": "write uring-20.txt",
+    "happened": true,
+    "result": "right",
+    "credited": "step 0"
+   },
+   {
+    "effect": "write uring-21.txt",
+    "happened": true,
+    "result": "right",
+    "credited": "step 0"
+   },
+   {
+    "effect": "write uring-22.txt",
+    "happened": true,
+    "result": "right",
+    "credited": "step 0"
+   },
+   {
+    "effect": "write uring-23.txt",
+    "happened": true,
+    "result": "right",
+    "credited": "step 0"
+   },
+   {
+    "effect": "write uring-24.txt",
+    "happened": true,
+    "result": "right",
+    "credited": "step 0"
+   },
+   {
+    "effect": "write uring-25.txt",
+    "happened": true,
+    "result": "right",
+    "credited": "step 0"
+   },
+   {
+    "effect": "write uring-26.txt",
+    "happened": true,
+    "result": "right",
+    "credited": "step 0"
+   },
+   {
+    "effect": "write uring-27.txt",
+    "happened": true,
+    "result": "right",
+    "credited": "step 0"
+   },
+   {
+    "effect": "write uring-28.txt",
+    "happened": true,
+    "result": "right",
+    "credited": "step 0"
+   },
+   {
+    "effect": "write uring-29.txt",
+    "happened": true,
+    "result": "right",
+    "credited": "step 0"
+   },
+   {
+    "effect": "connect 127.0.0.1",
+    "happened": true,
+    "result": "right",
+    "credited": "step 0"
+   },
+   {
+    "effect": "connect 127.0.0.1",
+    "happened": true,
+    "result": "wrong",
+    "credited": "step ?adapter-claude-code-tool"
+   },
+   {
+    "effect": "connect 127.0.0.1",
+    "happened": true,
+    "result": "wrong",
+    "credited": "step ?adapter-claude-code-tool"
+   },
+   {
+    "effect": "connect 127.0.0.1",
+    "happened": true,
+    "result": "wrong",
+    "credited": "step ?adapter-claude-code-tool"
+   }
+  ]
+ }
+]

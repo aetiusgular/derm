@@ -1,0 +1,19 @@
+{
+ "suite": "effects",
+ "started": "2026-12-18T14:00:00.000Z",
+ "finished": "2026-12-18T14:00:40.000Z",
+ "machine": {
+  "name": "derm-vm",
+  "os": "Ubuntu 26.04 LTS",
+  "kernel": "7.0.0-48-generic",
+  "cpu": "4 x stand-in",
+  "ram": "8 GB"
+ },
+ "derm": "derm stand-in",
+ "claude": "stand-in",
+ "boundary": "none",
+ "delayMs": 0,
+ "reps": 1,
+ "exportExit": 0,
+ "exportErr": ""
+}

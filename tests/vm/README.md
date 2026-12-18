@@ -142,6 +142,21 @@ wheel, shellcheck and the Node major ci.yml names, are fetched in the run. That 
 the gate user's alone; a failed fetch or another hash fails the step. `gate.py` fails when ci.yml has a command
 it does not know.
 
+## Telemetry T6's acceptance
+
+`g5t6` runs the io_uring effects scenario (`effects/io-uring-writes`: 30
+files written through io_uring, one plain connect, three io_uring connects)
+through the build's own live eval runner (`tests/eval/run.mjs --live`), as the
+person, with Claude Code on the runner's fake model: 0 live turns, no sign-in.
+First it installs the person's rules file, as `derm-audit-feed rules` prints
+it, at `/etc/audit/rules.d/50-derm-<uid>.rules`, loads it (`augenrules
+--load`) and checks that `auditctl -l` lists both `always,io_uring` rules;
+at the end it puts the rules back. `g5t6.py` passes it only on the runner's
+own `pass` and derm's own records: 30 of 30 `io_uring:openat` writes and 3 of
+3 `io_uring:connect` records at the second listener, each credited to the
+chat's one call. By name only, alone in its request, on a build that holds
+both T6 and the live runner fix (`lane/g5-t6-live`).
+
 ## The harnesses' packages
 
 derm runs a harness on an agent account only from an npm package whose
