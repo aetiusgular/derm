@@ -124,12 +124,26 @@ describe("a takedown end to end (the T4 gate)", () => {
   });
 });
 
+// A well-formed row of library/TAKEDOWNS.md. Issue links name opone111/derm,
+// or the old repository (or tk) for a row written before the move.
+const LOG_ROW =
+  /^\| \d{4}-\d{2}-\d{2} \| [a-z0-9-]+ \| [^|]+ \| (active|deprecated) \| [^|]+ \| (sent privately|\[#\d+\]\(https:\/\/github\.com\/(opone111\/derm|aetiusgular\/(derm|tk))\/issues\/\d+\)) \|$/;
+
 describe("library/TAKEDOWNS.md", () => {
+  it("accepts every row the command writes, by issue number, by URL, and privately", () => {
+    for (const report of ["#7", REPORT, "private"]) {
+      const { catalog, log } = scratch();
+      const r = takedown({ id: "exa", reason: "row shape check", report, catalogDir: catalog, logPath: log, ...when });
+      expect(r.logLine).toMatch(LOG_ROW);
+    }
+  });
+
+
   it("starts with the header the command writes under, and holds only well-formed rows", () => {
     const text = readFileSync(TAKEDOWN_LOG, "utf8");
     expect(text.startsWith(LOG_HEADER)).toBe(true);
     for (const row of text.slice(LOG_HEADER.length).split("\n").filter(Boolean)) {
-      expect(row).toMatch(/^\| \d{4}-\d{2}-\d{2} \| [a-z0-9-]+ \| [^|]+ \| (active|deprecated) \| [^|]+ \| (sent privately|\[#\d+\]\(https:\/\/github\.com\/aetiusgular\/(derm|tk)\/issues\/\d+\)) \|$/);
+      expect(row).toMatch(LOG_ROW);
     }
   });
 });

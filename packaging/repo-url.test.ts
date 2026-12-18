@@ -51,6 +51,16 @@ const LEAVE: Leave[] = [
     reason: "still accepts manifests written before the move (beside the new URL)",
   },
   {
+    path: /^library\/takedown\/takedown\.ts$/,
+    line: /^const ISSUE_URL = \/\^https:\\\/\\\/github\\\.com\\\/\(\?:opone111\\\/derm\|aetiusgular\\\/\(\?:derm\|tk\)\)\\\/issues/,
+    reason: "still accepts a report filed at the old repository's issues (beside the new one)",
+  },
+  {
+    path: /^library\/takedown\/takedown\.test\.ts$/,
+    line: /^  \/\^\\\| .*https:\\\/\\\/github\\\.com\\\/\(opone111\\\/derm\|aetiusgular\\\/\(derm\|tk\)\)\\\/issues/,
+    reason: "LOG_ROW: library/TAKEDOWNS.md rows written before the move link the old repository's issues",
+  },
+  {
     path: /^crates\/derm-cli\/src\/watch\/register\.rs$/,
     line: /"https:\/\/github\.com\/aetiusgular\/derm(\.git)?(\.evil-x\.example)?\\?"/,
     reason: "a Codex config.toml written by an earlier release names the old URL; it is still derm's marketplace (and its tests)",
@@ -72,8 +82,10 @@ const LEAVE: Leave[] = [
 function hits(): { file: string; line: string }[] {
   let out = "";
   try {
-    // Also the regex-escaped spelling, aetiusgular\/derm, as code writes it.
-    out = execFileSync("git", ["grep", "-n", "-I", "-E", "aetiusgular(\\\\)?/derm"], { cwd: ROOT, encoding: "utf8", maxBuffer: 64 * 1024 * 1024 });
+    // Also the regex-escaped spelling, aetiusgular\/derm, as code writes it,
+    // and an alternation over the repository name, aetiusgular\/(derm|tk) or
+    // aetiusgular\/(?:tk|derm).
+    out = execFileSync("git", ["grep", "-n", "-I", "-E", "aetiusgular(\\\\)?/(\\((\\?:)?([A-Za-z0-9_.-]*\\|)*)?derm"], { cwd: ROOT, encoding: "utf8", maxBuffer: 64 * 1024 * 1024 });
   } catch (e) {
     // git grep exits 1 when nothing matches.
     if ((e as { status?: number }).status === 1) return [];
@@ -97,6 +109,8 @@ describe("the repository's URL", () => {
     const wrong: string[] = [];
     for (const h of all) {
       let rest = h.line.replace(/aetiusgular\\\//g, "aetiusgular/");
+      // An alternation names each of its repositories.
+      rest = rest.replace(/aetiusgular\/\((?:\?:)?([A-Za-z0-9_.|-]+)\)/g, (_, alts: string) => alts.split("|").map((a) => `aetiusgular/${a}`).join(" "));
       for (const re of IDENTIFIERS) rest = rest.replace(re, "");
       if (!rest.includes(OLD)) continue;
       const leave = LEAVE.find((l) => l.path.test(h.file));
