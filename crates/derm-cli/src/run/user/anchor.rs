@@ -217,8 +217,9 @@ pub struct Account {
 }
 
 /// `getpwnam_r(3)`.
-/// The account with `uid`, from the password database.
-#[cfg(target_os = "linux")]
+/// The account with `uid`, from the password database. G2b: on every
+/// Unix, for the Codex home's `.env` refusal on macOS (`codex_home`).
+#[cfg(unix)]
 pub fn account_by_uid(uid: u32) -> Option<Account> {
     let mut buf = vec![0u8; 16 * 1024];
     // SAFETY: as in `account`.

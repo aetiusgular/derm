@@ -291,7 +291,11 @@ starts_block() {
 	printf 'TERM=xterm\n' >"$T/lplan" && printf 'DERM_CHAT_TOKEN=ci-not-a-token-0123456789abcdef\n' >"$T/cplan"
 	chown "$P" "$T/lplan" "$T/cplan" && chmod 0600 "$T/lplan" "$T/cplan"
 	login() { as "$P" /usr/bin/sudo -n -- "$helper" --login --account "$I" --home "$h" --store "$h/signin/codex" --plan "$T/lplan" -- "$LIB/bin/codex" login --device-auth 2>&1; }
-	chat() { as "$P" /usr/bin/sudo -n -- "$helper" --account "$I" --home "$h" --chat ci-m12 --chat-dir "$h/chats/ci-m12" --store "$h/signin/codex" --plan "$T/cplan" -- "$LIB/bin/codex" chat-started 2>&1; }
+	# G2b PA-6 (changed set-up, recorded): a Codex chat has its project's home
+	# and its own Codex home among its write roots, as every Codex chat
+	# `derm run` starts has; the helper refuses one with no Codex home. By $h,
+	# as the rest of the line: other blocks call this with their own.
+	chat() { as "$P" /usr/bin/sudo -n -- "$helper" --account "$I" --home "$h" --chat ci-m12 --chat-dir "$h/chats/ci-m12" --write-root "$h/projects/0123456789abcdef/home" --write-root "$h/projects/0123456789abcdef/codex" --store "$h/signin/codex" --plan "$T/cplan" -- "$LIB/bin/codex" chat-started 2>&1; }
 	starts() { # $1 what, $2 run|refuse, $3 the refusal's words
 		local out code m want
 		for m in login chat; do
@@ -300,7 +304,7 @@ starts_block() {
 			case "$2:$code:$out" in
 			run:0:"$want") ok "$1: a $m starts" ;;
 			refuse:0:*) bad "$1: a $m started" ;;
-			refuse:1:*"derm-macos-account: refused: "*"$3"*) ok "$1: a $m is refused ($3)" ;;
+			refuse:1:*"derm-macos-account: refused: "*"${3:-}"*) ok "$1: a $m is refused (${3:-})" ;;
 			*) bad "$1: a $m: exit $code: $(printf '%s' "$out" | tr '\n' ';' | cut -c1-500)" ;;
 			esac
 		done
@@ -618,6 +622,20 @@ derm_blocks() {
 		keychain_recipe_through_fresh_drop_reads_36; do
 		out="$(env -i PATH="$PATH" DERM_ROOT_MACOS_TEST=1 DERM_TEST_HOME=record DERM_CI_ACCOUNT="$C" "$S/derm-tests" --ignored --exact "run::user::macos::run_as::tests::$t" 2>&1)"
 		if printf '%s\n' "$out" | grep -Fxq "test run::user::macos::run_as::tests::$t ... ok" &&
+			printf '%s\n' "$out" | grep -Eq '^test result: ok\. 1 passed; 0 failed; '; then
+			ok "$t"
+		else
+			bad "$t"
+			printf '%s\n' "$out" | tail -25 | sed 's/^/    /'
+		fi
+	done
+	# G2b L-A (design lane_3_g2b_design.md section 6): PA-3's forced Codex
+	# preference (PR-6d's steps) and PA-16's harness running itself as rg
+	# (PR-14b's), each as root against the real profile and the real run-as.
+	cc -O0 -o "$S/g2b-reader" "$SA/../g2b/reader.c" && chmod 0755 "$S/g2b-reader" || bad "cc the G2b reader"
+	for t in g2b_a_a_forced_codex_preference_refuses_the_chat g2b_a_the_harness_program_may_run_itself_as_rg; do
+		out="$(env -i PATH="$PATH" DERM_ROOT_MACOS_TEST=1 DERM_TEST_HOME=record DERM_CI_ACCOUNT="$C" DERM_CI_READER="$S/g2b-reader" "$S/derm-tests" --ignored --exact "run::user::macos::g2b_root_tests::$t" 2>&1)"
+		if printf '%s\n' "$out" | grep -Fxq "test run::user::macos::g2b_root_tests::$t ... ok" &&
 			printf '%s\n' "$out" | grep -Eq '^test result: ok\. 1 passed; 0 failed; '; then
 			ok "$t"
 		else

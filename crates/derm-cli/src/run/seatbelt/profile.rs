@@ -327,6 +327,17 @@ pub(super) fn chat_profile(spec: &super::ProfileSpec<'_>) -> Result<String, Stri
         q(spec.store),
         q(store_parent)
     ));
+    // G2b PA-16 (design section 3.2; Look out for 5): only sandbox-exec,
+    // starting the harness, or the harness itself (Claude Code 2.1.322's
+    // Grep and Glob run its own program as `rg`) may run the harness
+    // program. Any other process of the chat that ran it would pass the
+    // store gate above, and could clone or rename a store file out (PR-4b);
+    // PR-15 tried every route a tool command has (direct, `exec -a rg`, a
+    // link, `sandbox-exec -p`, `posix_spawn`) and this line refused each.
+    line(&format!(
+        "(deny process-exec (require-all (literal {0}) (require-not (process-path \"/usr/bin/sandbox-exec\")) (require-not (process-path {0}))))",
+        q(spec.store_reader)
+    ));
     line("(deny process-exec (literal \"/bin/launchctl\"))");
     Ok(t)
 }

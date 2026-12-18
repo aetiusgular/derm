@@ -14,7 +14,9 @@
 #      binary again as /usr/local/lib/derm/bin/derm-macos-account, the root
 #      helper C5's sudoers rule names (derm starts as the helper when run by
 #      that name: request R-4, main.rs). The undo, uninstall.sh, is copied
-#      the same way to /usr/local/lib/derm/agent-user/. Each is installed
+#      the same way to /usr/local/lib/derm/agent-user/, and an empty
+#      /usr/local/lib/derm/zdotdir is made, the chats' ZDOTDIR (G2b PA-4).
+#      Each is installed
 #      from root's own copy, made by a redirect in a 0700 folder of root's
 #      (so no ACL of the source reaches a root copy). The three sha256s,
 #      read back from the copies, go in /private/etc/derm/install.sha256;
@@ -198,7 +200,7 @@ step1_back() {
 		for f in "$ROOT_DERM" "$ROOT_HELPER" "$ROOT_UNDO" "$ROOT_LIB/bin/claude" "$ROOT_LIB/bin/codex"; do
 			if [ -f "$f" ] && [ ! -L "$f" ]; then /bin/rm -f "$f"; fi
 		done
-		for d in "$ROOT_LIB/agent-user" "$ROOT_LIB/bin" "$ROOT_LIB"; do
+		for d in "$ROOT_LIB/agent-user" "$ROOT_LIB/zdotdir" "$ROOT_LIB/bin" "$ROOT_LIB"; do
 			if [ -d "$d" ] && [ ! -L "$d" ]; then /bin/rmdir "$d" 2>/dev/null || true; fi
 		done
 	fi
@@ -303,6 +305,9 @@ fi
 run /usr/bin/install -o root -g wheel -m 0755 "$SRC/derm" "$ROOT_DERM"
 run /usr/bin/install -o root -g wheel -m 0755 "$SRC/derm" "$ROOT_HELPER"
 run /usr/bin/install -d -o root -g wheel -m 0755 "$ROOT_LIB/agent-user"
+# G2b PA-4: the chats' ZDOTDIR, empty and root's, so a chat's zsh reads no
+# start-up file the chat can write (its HOME is the project home).
+run /usr/bin/install -d -o root -g wheel -m 0755 "$ROOT_LIB/zdotdir"
 run /usr/bin/install -o root -g wheel -m 0755 "$SRC/uninstall.sh" "$ROOT_UNDO"
 # install(1) copies its source's ACL and extended attributes (file_cmds-479
 # install/xinstall.c:1124, :1203): no ACL stays on a root copy, whatever

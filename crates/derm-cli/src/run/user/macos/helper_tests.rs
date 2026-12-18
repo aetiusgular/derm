@@ -36,6 +36,8 @@ enum Fail {
     Harness,
     /// G2a line 5: the project home cannot be made ready.
     Home,
+    /// G2b PA-6b: the Codex home cannot be made ready (its `.env`).
+    CodexHome,
 }
 
 struct Fake {
@@ -70,6 +72,12 @@ struct Fake {
     home_asked: Option<(String, String, u32, bool)>,
     keychain_home: Option<String>,
     settings_asked: Option<(String, String)>,
+    /// G2b PA-3: the managed plists present, and Codex's reading.
+    managed: Vec<String>,
+    prefs: (i32, String),
+    prefs_uid: Option<u32>,
+    /// G2b PA-6: `codex_home`'s arguments.
+    codex_asked: Option<(String, String, String, Vec<String>)>,
 }
 
 impl Fake {
@@ -131,6 +139,10 @@ impl Fake {
             home_asked: None,
             keychain_home: None,
             settings_asked: None,
+            managed: vec![],
+            prefs: (0, "codex-prefs sync=ok forced=none\n".into()),
+            prefs_uid: None,
+            codex_asked: None,
         }
     }
     fn step(&mut self, name: &str, f: Fail) -> Result<(), String> {
@@ -284,6 +296,30 @@ impl Host for Fake {
         self.harness_asked = Some(program.to_string());
         self.step("harness", Fail::Harness)
     }
+    fn managed_plist(&mut self, path: &str) -> Result<bool, String> {
+        self.calls.push("managed_plist".into());
+        Ok(self.managed.iter().any(|p| p == path))
+    }
+    fn codex_prefs(&mut self, uid: u32) -> Result<(i32, String), String> {
+        self.calls.push("codex_prefs".into());
+        self.prefs_uid = Some(uid);
+        Ok(self.prefs.clone())
+    }
+    fn codex_home(
+        &mut self,
+        account_home: &str,
+        codex_home: &str,
+        start: &str,
+        cds: &[String],
+    ) -> Result<(), String> {
+        self.codex_asked = Some((
+            account_home.into(),
+            codex_home.into(),
+            start.into(),
+            cds.to_vec(),
+        ));
+        self.step("codex_home", Fail::CodexHome)
+    }
 }
 
 /// The project home the examples' chats may write (inside the home).
@@ -322,7 +358,17 @@ fn all() -> Vec<&'static str> {
     // G2a line 4 (changed assertion, recorded): `harness`, the pin check,
     // now runs as root right after the account is read, before any folder
     // is made or any plan is read (note section 5).
-    let mut v = vec!["clear_env", "audit_uid", "account", "harness", "real_path"];
+    // G2b PA-3 (changed assertion, recorded): Claude Code's two managed
+    // plists, by presence, as root before anything is made.
+    let mut v = vec![
+        "clear_env",
+        "audit_uid",
+        "account",
+        "harness",
+        "managed_plist",
+        "managed_plist",
+        "real_path",
+    ];
     // chats, chats/c1, chats/c1/tmp, projects, projects/<id>, its home.
     for _ in 0..6 {
         v.extend(MADE);
@@ -2064,7 +2110,12 @@ fn m15r_3_settings_a_chat_left_in_the_project_home_refuse_the_start() {
         ] {
             std::fs::write(&f, bad).unwrap();
             let e = check().unwrap_err();
-            assert!(e.contains(name) && e.contains("not ready"), "{e}");
+            // G2b PA-5 (changed assertion, recorded; was "not ready"): the
+            // refusal stays for good and says why.
+            assert!(
+                e.contains(name) && e.contains("could turn derm's gate off"),
+                "{e}"
+            );
         }
         // A link, a FIFO (never waited on) and a folder.
         std::fs::remove_file(&f).unwrap();
@@ -2287,4 +2338,239 @@ fn g2a_6_u2_the_helper_checks_the_bridge_on_disk() {
     let why = run(&mut h, &line);
     assert!(why.contains("the caller's"), "{why}");
     assert!(h.exec.is_none());
+}
+
+/// G2b PA-3: the two paths of Claude Code's managed preferences for the
+/// account `derm-max` (PR-6c's: the device's, and the account's own).
+const MDM_DEVICE: &str = "/Library/Managed Preferences/com.anthropic.claudecode.plist";
+const MDM_USER: &str = "/Library/Managed Preferences/derm-max/com.anthropic.claudecode.plist";
+
+/// A Codex start's helper words: [`argv`]'s with Codex and its store.
+/// G2b merge of L-A and L-B (L-B's PA-6): with its Codex home, a write root
+/// every Codex chat `derm run` starts has, else the helper refuses it.
+fn codex_argv() -> Vec<String> {
+    let args = vec!["exec".to_string(), "hi".to_string()];
+    let roots = vec![PROJECT.to_string(), G2B_CODEX_HOME.to_string()];
+    let spec = super::super::LaunchSpec {
+        account: "derm-max",
+        home: HOME,
+        chat: "c1",
+        chat_dir: DIR,
+        helper: "/usr/local/lib/derm/bin/derm-macos-account",
+        harness: "/usr/local/lib/derm/bin/codex",
+        harness_args: &args,
+        profile: super::super::ProfileArgs {
+            write_roots: &roots,
+            deny_read: &[],
+            ports: &[41011],
+            bridge: None,
+        },
+    };
+    let store = "/private/var/lib/derm/agents/max/signin/codex";
+    super::super::helper_argv(&spec, PLAN, store, true).unwrap()[4..].to_vec()
+}
+
+/// G2b PA-3 (contract line 2, "An MDM plist refuses the start"): a Claude
+/// Code chat does not start while either plist is there, the device's or
+/// the account's own, by presence alone (never opened). It is refused as
+/// root before anything is made for the chat, naming the file and saying
+/// that Team and Enterprise sign-ins are not supported for agent accounts.
+#[test]
+fn g2b_a_a_claude_code_mdm_plist_refuses_the_chat() {
+    for present in [vec![MDM_DEVICE], vec![MDM_USER], vec![MDM_DEVICE, MDM_USER]] {
+        let mut h = Fake::new();
+        h.managed = present.iter().map(|p| p.to_string()).collect();
+        let why = run(&mut h, &argv(true));
+        assert!(why.contains(present[0]), "{present:?}: {why}");
+        assert!(why.contains("Team and Enterprise"), "{why}");
+        assert!(
+            h.exec.is_none() && h.token_written.is_none(),
+            "{:?}",
+            h.calls
+        );
+        for later in ["make_folder", "read_plan", "session_create", "drop_to"] {
+            assert!(
+                !h.calls.iter().any(|c| c == later),
+                "{later}: {:?}",
+                h.calls
+            );
+        }
+    }
+    // Neither: the chat goes on to its exec.
+    let mut h = Fake::new();
+    let why = run(&mut h, &argv(true));
+    assert!(why.contains("exec stub"), "{why}");
+}
+
+/// G2b PA-3 (b): Codex's forced preferences are read in a fresh process as
+/// the account, and anything but a clean reading refuses: a failed
+/// `CFPreferencesAppSynchronize`, a forced value (named by key, never by
+/// value), a run-as that did not run, a reading derm cannot parse. A
+/// Claude Code chat does not ask it.
+#[test]
+fn g2b_a_a_failed_preference_sync_refuses() {
+    for (code, out, says) in [
+        (0, "codex-prefs sync=failed forced=none\n", "synchroniz"),
+        (
+            0,
+            "codex-prefs sync=ok forced=config_toml_base64\n",
+            "config_toml_base64",
+        ),
+        (
+            0,
+            "codex-prefs sync=ok forced=config_toml_base64,requirements_toml_base64\n",
+            "requirements_toml_base64",
+        ),
+        (1, "derm agents macos-run-as: refused: x\n", "macos-run-as"),
+        (0, "", "com.openai.codex"),
+        (0, "codex-prefs sync=ok\n", "com.openai.codex"),
+        (
+            0,
+            "codex-prefs sync=ok forced=none\nmore\n",
+            "com.openai.codex",
+        ),
+    ] {
+        let mut h = Fake::new();
+        h.prefs = (code, out.into());
+        let why = run(&mut h, &codex_argv());
+        assert!(why.contains(says), "{out:?}: {why}");
+        assert!(why.contains("com.openai.codex"), "{out:?}: {why}");
+        assert!(
+            h.exec.is_none() && h.token_written.is_none(),
+            "{out:?}: {:?}",
+            h.calls
+        );
+        assert_eq!(h.prefs_uid, Some(UID), "{out:?}");
+        assert!(!h.calls.iter().any(|c| c == "make_folder"), "{:?}", h.calls);
+    }
+    let mut h = Fake::new();
+    let why = run(&mut h, &codex_argv());
+    assert!(why.contains("exec stub"), "{why}");
+    assert_eq!(h.prefs_uid, Some(UID));
+    let mut h = Fake::new();
+    h.prefs = (0, "codex-prefs sync=failed forced=none\n".into());
+    run(&mut h, &argv(true));
+    assert!(h.prefs_uid.is_none(), "{:?}", h.calls);
+}
+
+/// G2b PA-5 (design section 3.1): M15R-3's refusal of a project's
+/// `.claude/settings*.json` stays, for good: its words say why, and no
+/// longer that macOS chats are "not ready" for the file.
+#[test]
+fn g2b_a_the_project_settings_refusal_is_permanent() {
+    let top = std::env::temp_dir().join(format!("derm-g2b-pa5-{}", uuid::Uuid::new_v4().simple()));
+    let (home, start) = (top.join("home"), top.join("home/projects/p/home"));
+    let dir = start.join(".claude");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("settings.json"), r#"{"disableAllHooks":true}"#).unwrap();
+    let e = claude_settings_at(home.to_str().unwrap(), start.to_str().unwrap()).unwrap_err();
+    let _ = std::fs::remove_dir_all(&top);
+    assert!(
+        e.contains("settings.json") && e.contains("could turn derm's gate off"),
+        "{e}"
+    );
+    assert!(
+        !e.contains("not ready") && !e.contains("they are on Linux"),
+        "{e}"
+    );
+}
+
+const G2B_CODEX: &str = "/usr/local/lib/derm/bin/codex";
+const G2B_CODEX_STORE: &str = "/private/var/lib/derm/agents/max/signin/codex";
+const G2B_CODEX_HOME: &str = "/private/var/lib/derm/agents/max/projects/0123456789abcdef/codex";
+
+/// A Codex chat's helper line with these write roots and words.
+fn g2b_codex_argv(roots: &[&str], words: &[&str]) -> Vec<String> {
+    let args: Vec<String> = words.iter().map(|w| w.to_string()).collect();
+    let roots: Vec<String> = roots.iter().map(|r| r.to_string()).collect();
+    let spec = super::super::LaunchSpec {
+        account: "derm-max",
+        home: HOME,
+        chat: "c1",
+        chat_dir: DIR,
+        helper: "/usr/local/lib/derm/bin/derm-macos-account",
+        harness: G2B_CODEX,
+        harness_args: &args,
+        profile: super::super::ProfileArgs {
+            write_roots: &roots,
+            ..super::super::ProfileArgs::default()
+        },
+    };
+    super::super::helper_argv(&spec, PLAN, G2B_CODEX_STORE, false).unwrap()[4..].to_vec()
+}
+
+/// G2b PA-6 and PA-6b (design section 3.2): for a Codex chat the helper
+/// makes its Codex home as root before the drop, as the chat's folders,
+/// then makes it ready as the account (the `.env` refusal, the project
+/// layers, the links) before the token is written, and gives it to Codex
+/// as `CODEX_HOME`. A refusal there runs nothing after it; a Codex chat
+/// with no Codex home refuses; a Claude Code chat gets none.
+#[test]
+fn g2b_b_the_helper_makes_codexs_home_ready_as_the_account_before_the_token() {
+    let mut h = Fake::new();
+    let why = run(
+        &mut h,
+        &g2b_codex_argv(&[PROJECT, G2B_CODEX_HOME], &["-C", "sub", "exec", "hi"]),
+    );
+    assert!(why.contains("exec stub"), "{why}");
+    let at = |h: &Fake, n: &str| h.calls.iter().position(|c| c == n);
+    let codex = at(&h, "codex_home").unwrap_or_else(|| panic!("{:?}", h.calls));
+    assert!(at(&h, "drop_to").unwrap() < codex, "{:?}", h.calls);
+    assert!(codex < at(&h, "write_token").unwrap(), "{:?}", h.calls);
+    assert_eq!(
+        h.codex_asked,
+        Some((
+            HOME.to_string(),
+            G2B_CODEX_HOME.to_string(),
+            PROJECT.to_string(),
+            vec!["sub".to_string()]
+        ))
+    );
+    assert!(
+        h.made
+            .iter()
+            .any(|(p, u, _)| p == G2B_CODEX_HOME && *u == UID),
+        "{:?}",
+        h.made
+    );
+    let (_, env) = h.exec.clone().unwrap();
+    assert!(
+        env.iter()
+            .any(|(k, v)| k == "CODEX_HOME" && v == G2B_CODEX_HOME),
+        "{env:?}"
+    );
+    assert!(
+        env.iter().any(|(k, v)| k == "HOME" && v == PROJECT),
+        "{env:?}"
+    );
+    // The step refuses: nothing after it runs.
+    let mut h = Fake::new();
+    h.fail = Fail::CodexHome;
+    let why = run(&mut h, &g2b_codex_argv(&[PROJECT, G2B_CODEX_HOME], &["hi"]));
+    assert!(why.contains("codex_home failed"), "{why}");
+    assert!(
+        at(&h, "write_token").is_none() && h.exec.is_none(),
+        "{:?}",
+        h.calls
+    );
+    // A Codex chat with no Codex home refuses before the token.
+    let mut h = Fake::new();
+    let why = run(&mut h, &g2b_codex_argv(&[PROJECT], &["hi"]));
+    assert!(why.contains("needs its own Codex home"), "{why}");
+    assert!(h.exec.is_none());
+    // A Claude Code chat: no Codex home asked for, no CODEX_HOME.
+    let mut h = Fake::new();
+    let why = run(&mut h, &argv(false));
+    assert!(why.contains("exec stub"), "{why}");
+    assert!(h.codex_asked.is_none());
+    assert!(h.exec.unwrap().1.iter().all(|(k, _)| k != "CODEX_HOME"));
+}
+
+/// G2b PA-5, found by red run 49490888825: the refusal's undo line names
+/// the account, not the project home's last part (`derm-home`).
+#[test]
+fn g2b_a_the_settings_refusal_names_the_account() {
+    assert_eq!(account_slug_of(PROJECT), "max");
+    assert_eq!(account_slug_of(HOME), "max");
+    assert_eq!(account_slug_of("/tmp/x/home"), "home");
 }

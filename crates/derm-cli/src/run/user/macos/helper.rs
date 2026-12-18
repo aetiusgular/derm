@@ -173,6 +173,25 @@ pub(crate) trait Host {
     /// root copy with this derm's pinned bytes, or in a test build its own
     /// stand-in; no pin refuses (`agents::macos::harness_pins`).
     fn harness(&mut self, program: &str) -> Result<(), String>;
+    /// G2b PA-3, as root before anything is made for the chat: whether
+    /// anything is at `path` (`lstat`, no link followed, never opened).
+    fn managed_plist(&mut self, path: &str) -> Result<bool, String>;
+    /// G2b PA-3, as root: Codex's forced preferences, read in a fresh
+    /// process as the account `uid` (`derm agents macos-codex-prefs`
+    /// through derm's run-as): its exit and what it printed.
+    fn codex_prefs(&mut self, uid: u32) -> Result<(i32, String), String>;
+    /// G2b PA-6 and PA-6b, as the account after the drop, for a Codex chat:
+    /// its own Codex home made ready (`run::user::codex_home::ready`): no
+    /// `.env` there, no project layer Codex would read for `start` or the
+    /// line's `-C` (`cds`) that `codex_project` refuses, and the two links
+    /// into the store.
+    fn codex_home(
+        &mut self,
+        account_home: &str,
+        codex_home: &str,
+        start: &str,
+        cds: &[String],
+    ) -> Result<(), String>;
 }
 
 /// `name`'s entry in the macOS registry (C1): its uid, the file's `gid`
@@ -717,6 +736,14 @@ fn run_steps(host: &mut dyn Host, argv: &[String]) -> Result<Never, String> {
     host.harness(&a.harness)?;
     // G2a line 6: the bridge the profile admits is the caller's own.
     check_bridge(host, &a, caller)?;
+    // G2b PA-3, as root before anything is made for the chat: managed
+    // preferences the harness puts above derm's gate.
+    super::managed::refusal(
+        host,
+        launch::harness_entry(&a.harness)?.0,
+        &a.account,
+        acct.uid,
+    )?;
     // 5. Real paths, as named: the home first; then P3B-R2's folders, made
     // the account's as root before the drop (the person cannot write the
     // account's 0700 home, and the real-path checks need them there); then
@@ -772,6 +799,24 @@ fn run_steps(host: &mut dyn Host, argv: &[String]) -> Result<Never, String> {
         expected: &expected,
         show_info_exit,
     })?;
+    // G2b PA-6 and PA-6b: a Codex chat's own Codex home, as the account,
+    // before anything is written for the chat; a Codex chat with none
+    // refuses (fail safe: Codex would take a home the chat can write).
+    let codex = launch::harness_entry(&a.harness)?.0 == "codex";
+    let codex_home = codex_home(&a);
+    if codex {
+        let Some(ch) = codex_home else {
+            return Err(format!(
+                "derm-macos-account: refused: a Codex chat needs its own Codex home, \
+                 {}/projects/<id>/codex, among its write roots",
+                a.home
+            ));
+        };
+        let cds: Vec<String> = crate::run::user::codex_gate::codex_cd(&a.harness_args)
+            .into_iter()
+            .collect();
+        host.codex_home(&a.home, ch, start_folder(&a), &cds)?;
+    }
     // 12 before 11: the environment's checks (the token's length, a kept
     // value holding it) refuse before the token is written anywhere.
     let env = super::chat_env(&ChatEnvSpec {
@@ -780,6 +825,7 @@ fn run_steps(host: &mut dyn Host, argv: &[String]) -> Result<Never, String> {
         chat: &a.chat,
         chat_dir: &a.chat_dir,
         project_home,
+        codex_home: codex_home.filter(|_| codex),
         store: &a.store,
         token: &token,
         plan_env: &plan_env,
@@ -922,6 +968,17 @@ fn plain_text(path: &str) -> Result<Option<String>, String> {
     Ok(Some(text))
 }
 
+/// The account's slug in a path under its home, for the refusal's undo
+/// line. Since G2a line 5 `home` here is the project home
+/// (`<home>/projects/<id>/home`), whose last part is `home`: red run
+/// 49490888825 printed `sudo -u derm-home`. Else the last part.
+fn account_slug_of(home: &str) -> &str {
+    match home.strip_prefix("/private/var/lib/derm/agents/") {
+        Some(rest) => rest.split('/').next().unwrap_or_default(),
+        None => home.rsplit('/').next().unwrap_or_default(),
+    }
+}
+
 /// M15R-3: `derm run`'s own check reads the person's folder, but the harness
 /// starts in `start`. Each of `start`'s two Claude Code settings files must
 /// be missing, or a plain file holding only [`CLAUDE_KEYS`]; one that cannot
@@ -931,15 +988,15 @@ fn plain_text(path: &str) -> Result<Option<String>, String> {
 /// missing or empty (C41 review, A-1).
 pub(crate) fn claude_settings_at(home: &str, start: &str) -> Result<(), String> {
     // As the account, never as root: `.claude` may be a link a chat made.
-    let slug = home.rsplit('/').next().unwrap_or_default();
+    let slug = account_slug_of(home);
     for name in ["settings.json", "settings.local.json"] {
         let path = format!("{start}/.claude/{name}");
         let refuse = |why: String| {
             Err(format!(
                 "derm-macos-account: refused: {path} {why}, and a chat wrote it: Claude Code \
-                 would read it at its start, and it could turn derm's gate off. macOS account \
-                 chats are not ready for settings there (they are on Linux); remove it as the \
-                 account: sudo -u derm-{slug} rm {path}"
+                 would read it at its start, and it could turn derm's gate off, so no chat of \
+                 this project starts while it is there; remove it as the account: sudo -u \
+                 derm-{slug} rm {path}"
             ))
         };
         let text = match plain_text(&path) {
@@ -967,9 +1024,18 @@ pub(crate) fn claude_settings_at(home: &str, start: &str) -> Result<(), String> 
 /// G2a line 5: the chat's project home, its write root other than its own
 /// folder (the parse held it to `<home>/projects/<id>/home`), if any.
 fn project_home(a: &Args) -> Option<&str> {
+    // G2b PA-6: a Codex chat's Codex home is a write root too.
     a.write_roots
         .iter()
-        .find(|w| **w != a.chat_dir)
+        .find(|w| **w != a.chat_dir && launch::is_project_home(&a.home, w))
+        .map(String::as_str)
+}
+
+/// G2b PA-6: a Codex chat's own Codex home write root, if any.
+fn codex_home(a: &Args) -> Option<&str> {
+    a.write_roots
+        .iter()
+        .find(|w| launch::is_codex_home(&a.home, w))
         .map(String::as_str)
 }
 
@@ -1406,6 +1472,25 @@ impl Host for RealHost {
     fn harness(&mut self, program: &str) -> Result<(), String> {
         use crate::agents::macos::harness_pins::{check_installed, Trust};
         check_installed(std::path::Path::new(program), &Trust::real())
+            .map_err(|e| format!("derm-macos-account: refused: {e}"))
+    }
+    fn managed_plist(&mut self, path: &str) -> Result<bool, String> {
+        self.lstat(path).map(|st| st.is_some())
+    }
+    fn codex_prefs(&mut self, uid: u32) -> Result<(i32, String), String> {
+        use crate::agents::macos::install::apply::SessionDrop as _;
+        let argv = super::managed::codex_prefs_argv();
+        let ran = super::run_as::FreshDrop.run_as(uid, &argv, None);
+        Ok((ran.code, ran.out))
+    }
+    fn codex_home(
+        &mut self,
+        account_home: &str,
+        codex_home: &str,
+        start: &str,
+        cds: &[String],
+    ) -> Result<(), String> {
+        crate::run::user::codex_home::ready(account_home, codex_home, start, cds)
             .map_err(|e| format!("derm-macos-account: refused: {e}"))
     }
 }

@@ -121,16 +121,9 @@ fn off_words(harness: &str, words: &[String]) -> Option<String> {
 /// C38 (b): the one line for a chat a program drives.
 const DRIVEN: &str = "derm run: a program drives this chat: derm's gate in it comes from root's policy file, which that program cannot change; what the program does by itself, with no agent call, derm does not gate.";
 
-/// C47: the refusal of one of Codex's words that let another program drive it.
-fn no_codex_driver(word: &str) -> String {
-    format!("{word} lets another program drive Codex, which is not supported on an agent account yet. Run Codex in a terminal. Without an account, a program that drives Codex can turn derm's gate off, save a sign-in that later Codex chats use and write .env in your Codex home, which every later Codex start reads. If {word} is part of your prompt, put the prompt in quotes with other words; not starting the harness")
-}
-
-/// Finding B of the lane 4 review (G4): the refusal of Claude Code's Remote
-/// Control words on an account.
-fn no_remote_control(word: &str) -> String {
-    format!("{word} turns on Claude Code's Remote Control, which lets claude.ai or the Claude app drive the chat; that is not supported on an agent account. Run Claude Code in a terminal without it. If {word} is part of your prompt, put the prompt in quotes with other words; not starting the harness")
-}
+// C47 and the Remote Control refusal: `driven.rs`, shared with macOS
+// (G2b PA-1).
+use super::driven::{no_codex_driver, no_remote_control};
 
 /// Whether a program drives the chat, or why such a chat does not start on an
 /// account: Codex's words for it (C47), and a driven Claude Code chat, which
@@ -1048,32 +1041,9 @@ pub(crate) fn sign_in_route_lines(
     out
 }
 
-/// Puts derm's gate words before the harness's own (request PA-2): for
-/// Codex past a session subcommand, beside the tap's and the export's `-c`
-/// pairs, so every `-c` derm adds is on one side of it (case 184).
-///
-/// Returns where the words after derm's start (F-1 puts its route pairs
-/// there).
-pub(crate) fn place_gate_args(
-    args: &mut Vec<String>,
-    words_at: Option<usize>,
-    harness: &str,
-    gate: &[String],
-) -> usize {
-    let mut at = words_at.unwrap_or(0).min(args.len());
-    if gate.is_empty() {
-        return at;
-    }
-    if harness == "codex"
-        && args
-            .get(at)
-            .is_some_and(|w| super::super::tap::CODEX_SESSION_SUBCOMMANDS.contains(&w.as_str()))
-    {
-        at += 1;
-    }
-    args.splice(at..at, gate.iter().cloned());
-    at + gate.len()
-}
+// G2b: `place_gate_args` and `codex_cd` are OS-free and live in
+// `codex_gate`, for macOS too.
+pub(crate) use super::codex_gate::{codex_cd, place_gate_args};
 
 /// F-1 (PG-F2): what the helper's inner stage needs to start a Codex
 /// chat's stdio MCP servers through the tool shell's prefix. The helper's
@@ -1251,43 +1221,6 @@ pub(crate) fn codex_binary_inside(pkg: &Path) -> Result<(), String> {
         "{} is not a plain file inside Codex's package: without it Codex's launcher looks for its native binary outside the package derm checked (a sibling package, or the project home's .node_modules, which the chat writes); reinstall Codex as root with its optional packages (`sudo npm install -g @openai/codex`), then run the chown line derm names, and start the chat again",
         manifest.display()
     ))
-}
-
-/// N-1 (d), review C-4: the folder Codex's `-C`/`--cd` names on the chat's
-/// line, if any (Codex 0.167.2 `utils/cli/src/shared_options.rs:67`, `--cd`,
-/// short `-C`), as written: relative to the chat's folder when not
-/// absolute. The one Codex uses (fix round 2, review RR-3): the last before
-/// `--`, since a subcommand's `-C` wins over the root's
-/// (`apply_subcommand_overrides`, `shared_options.rs:205-207`) and one level
-/// takes one ("cannot be used multiple times"; V by run); clap reads
-/// `-C=DIR` as `DIR` (run). The values of `-c`, `-p` and the feature flags
-/// are skipped, as [`crate::run::user::landlock::codex_mcp::scan_line`]
-/// reads them.
-pub(crate) fn codex_cd(args: &[String]) -> Option<String> {
-    let mut cd = None;
-    let mut i = 0;
-    while i < args.len() {
-        let a = args[i].as_str();
-        match a {
-            "--" => break,
-            "-C" | "--cd" => {
-                cd = args.get(i + 1).cloned();
-                i += 1;
-            }
-            "-c" | "--config" | "-p" | "--profile" | "--enable" | "--disable" => i += 1,
-            _ => {
-                if let Some(v) = a.strip_prefix("--cd=").or_else(|| {
-                    a.strip_prefix("-C")
-                        .filter(|r| !r.is_empty())
-                        .map(|r| r.strip_prefix('=').unwrap_or(r))
-                }) {
-                    cd = Some(v.to_string());
-                }
-            }
-        }
-        i += 1;
-    }
-    cd
 }
 
 /// F-1 fix round 3, review RR2-1: in a Codex chat with the tool shell, the
