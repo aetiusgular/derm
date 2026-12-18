@@ -2,10 +2,12 @@
 // and acceptance line 10). The lift of macOS agent accounts is Tony's yes, one
 // stage at a time, and it is one line: `LIFTED` in
 // crates/derm-cli/src/agents/macos/off.rs. What derm says about macOS
-// accounts follows that line: while stage 1 (Claude Code) is not lifted, the
-// pages say macOS accounts are not ready and the release-note lines wait in
-// contracts/macos-accounts.md; the lift's commit moves them into the release
-// notes and rewords the pages, or this file fails. The limits page names
+// accounts follows that line: while it lifts no stage, the pages (the limits
+// page too, L1 section 5 item 3's preview label) say macOS accounts are not
+// ready and the release-note lines wait in contracts/macos-accounts.md; a
+// commit that lifts any stage (by number, in no fixed order: G2b v5 may lift
+// stage 3 before stage 2) rewords the pages and puts a release-note line for
+// each lifted stage into the notes, or this file fails. The limits page names
 // what stays open on macOS accounts in every state (PA-15).
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
@@ -38,7 +40,18 @@ const OPEN: [string, RegExp][] = [
   ["the rg exemption reading the config folder (2.9)", /`rg`.*config folder/],
   ["Claude Code's lost shell shadows (2.9)", /`pkill`/],
   ["mktemp and the account's own temp folder (fix 6)", /`mktemp`.*_CS_DARWIN_USER_TEMP_DIR/s],
+  // G2b L-E fix 1 (review B F-2): the settings port's 2.9 (b) names the
+  // working folder's configs, and the project's cache folder holds tool
+  // settings too (docs/security-limits.md's cache-folder section).
+  [
+    "the working folder's and the cache folder's tool settings, run by later chats (2.9 (b))",
+    /working folder and its cache folder hold tool settings.*`\.git\/config`.*`CARGO_HOME\/config\.toml`/s,
+  ],
 ];
+
+// G2b PA-13's stages (off.rs STAGES), for the release-note line each lift
+// adds.
+const STAGE: Record<string, number> = { "claude-code": 1, codex: 2, pi: 3 };
 
 const section = (text: string, head: RegExp): string => {
   const m = text.match(head);
@@ -57,10 +70,12 @@ describe("the lift is one line, and what derm says follows it", () => {
     for (const h of lifted()) expect(["claude-code", "codex"], `${h} is lifted`).toContain(h);
   });
 
-  it("while stage 1 is not lifted, the pages say macOS accounts are not ready; with it, they do not", () => {
-    const stage1 = lifted().includes("claude-code");
-    for (const f of ["README.md", "docs/install/macos.md", "contracts/macos-accounts.md"]) {
-      expect(read(f).includes("macOS agent accounts are not ready"), f).toBe(!stage1);
+  it("while no stage is lifted, the pages say macOS accounts are not ready; with any, they do not", () => {
+    // G2b L-E fix 1 (review A L-5, review B F-3): keyed on every stage named
+    // in LIFTED, not on stage 1 alone; the limits page is one of the pages.
+    const any = lifted().length > 0;
+    for (const f of ["README.md", "docs/install/macos.md", "contracts/macos-accounts.md", "docs/security-limits.md"]) {
+      expect(read(f).includes("macOS agent accounts are not ready"), f).toBe(!any);
     }
   });
 
@@ -70,13 +85,16 @@ describe("the lift is one line, and what derm says follows it", () => {
     for (const [what, re] of OPEN) expect(page, what).toMatch(re);
   });
 
-  it("the release-note lines wait in the contract until stage 1 lifts, then are in the release notes", () => {
-    const stage1 = lifted().includes("claude-code");
+  it("the release-note lines wait in the contract until a stage lifts, then are in the release notes, a line per lifted stage", () => {
+    const any = lifted().length > 0;
     const waiting = section(read("contracts/macos-accounts.md"), /^## The lift \(G2b line 10\)$/m);
     expect(waiting, "the contract's lift section").not.toBe("");
     const notes = read("docs/release-notes.md");
     const top = notes.slice(0, notes.indexOf("\n# derm ", 1));
-    const lines = stage1 ? top : waiting;
+    const lines = any ? top : waiting;
     for (const [what, re] of OPEN) expect(lines, what).toMatch(re);
+    for (const h of lifted()) {
+      expect(top, `${h}'s stage in the release notes`).toMatch(new RegExp(`macOS agent accounts, stage ${STAGE[h] ?? "(none)"}`));
+    }
   });
 });

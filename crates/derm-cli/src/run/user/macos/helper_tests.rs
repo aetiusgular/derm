@@ -2808,3 +2808,109 @@ fn g2b_e_the_helper_holds_a_start_and_a_sign_in_to_the_table_after_the_pin() {
     assert!(why.contains("G2b stage 1"), "{why}");
     assert_eq!(h.calls, ["clear_env", "audit_uid", "account", "harness"]);
 }
+
+/// G2b L-E fix 1 (review A L-2): the table through the path the helper
+/// runs in a build that opens some harness (`main` refuses before
+/// `run_mode` only in one that opens none): `run_steps` and `run_login`,
+/// right after the pin, for every list of lifted stages and a test build,
+/// for Claude Code's and Codex's chat start and sign-in, and Pi's start. A
+/// harness the build does not open is refused there with its stage named,
+/// nothing made or read for the account; one it opens goes past the table;
+/// Codex's sign-out goes past it in every build.
+#[test]
+fn g2b_e_the_helper_holds_every_lifted_build_to_its_table_through_run() {
+    use crate::agents::macos::off::{stage, Build};
+    const PINNED: [&str; 4] = ["clear_env", "audit_uid", "account", "harness"];
+    let pi = {
+        let args = vec!["-p".to_string(), "hi".to_string()];
+        let roots = vec![WORK.to_string(), CFG.to_string(), R3_CACHE.to_string()];
+        let spec = super::super::LaunchSpec {
+            account: "derm-max",
+            home: HOME,
+            chat: "c1",
+            chat_dir: DIR,
+            helper: "/usr/local/lib/derm/bin/derm-macos-account",
+            harness: "/usr/local/lib/derm/bin/pi",
+            harness_args: &args,
+            profile: super::super::ProfileArgs {
+                write_roots: &roots,
+                ..super::super::ProfileArgs::default()
+            },
+        };
+        super::super::helper_argv(&spec, PLAN, &format!("{HOME}/signin/pi"), false).unwrap()[4..]
+            .to_vec()
+    };
+    let lines: [(&str, &str, Vec<String>); 5] = [
+        ("claude-code", "start", argv(true)),
+        ("claude-code", "sign-in", login_args()),
+        ("codex", "start", codex_argv()),
+        (
+            "codex",
+            "sign-in",
+            b3_login(1, CODEX, &["login", "--device-auth"]),
+        ),
+        ("pi", "start", pi),
+    ];
+    let lifts: [&[&str]; 5] = [
+        &["claude-code"],
+        &["codex"],
+        &["claude-code", "codex"],
+        &["claude-code", "codex", "pi"],
+        &["pi"],
+    ];
+    let mut builds: Vec<Build<'static>> = lifts
+        .iter()
+        .map(|lifted| Build {
+            test: false,
+            lifted,
+        })
+        .collect();
+    builds.push(Build {
+        test: true,
+        lifted: &[],
+    });
+    let mut seen = 0;
+    for b in builds {
+        if !b.any() {
+            // `main` refuses before any step (`off_refusal`, le_tests).
+            continue;
+        }
+        for (id, what, line) in &lines {
+            let at = format!("{b:?}, {id} {what}");
+            let mut h = Fake::new();
+            h.build = b;
+            let why = run(&mut h, line);
+            if b.opens(id) {
+                assert!(
+                    !why.contains("has not lifted") && !why.contains("G2b stage"),
+                    "{at}: {why}"
+                );
+                assert!(
+                    h.calls.len() > PINNED.len() && h.calls[..4] == PINNED,
+                    "{at}: {:?}",
+                    h.calls
+                );
+            } else {
+                let n = stage(id).expect("a stage");
+                assert!(
+                    why.starts_with("derm-macos-account: refused: ")
+                        && why.contains(crate::agents::macos::off::NOT_READY)
+                        && why.contains(&format!("G2b stage {n}")),
+                    "{at}: {why}"
+                );
+                assert_eq!(h.calls, PINNED, "{at}");
+                assert!(h.exec.is_none(), "{at}");
+                seen += 1;
+            }
+        }
+        let mut h = Fake::new();
+        h.build = b;
+        let why = run(&mut h, &b3_login(1, CODEX, &["logout"]));
+        assert!(!why.contains("G2b stage"), "{b:?}, codex sign-out: {why}");
+        assert!(h.calls.len() > PINNED.len(), "{b:?}: {:?}", h.calls);
+    }
+    // Pi in each of the five builds that open some harness; Codex's start
+    // and sign-in where only Claude Code is lifted, and Claude Code's where
+    // only Codex is (the list of Pi alone opens none).
+    assert_eq!(seen, 5 + 2 + 2, "the refusals checked");
+}
