@@ -1591,6 +1591,389 @@ STANDINS = {
 }
 
 
+# G2a line 6 on the Mac runner (Tony's option (a), 18 Dec 2026; status doc
+# g2a_bridge_step.md): the root step g2a-bridge and the runner step
+# g2a-bridge-result. On Linux, with stand-ins for macOS's commands; what
+# only a Mac shows is in scripts/auto/ci/mac-runner.sh and the step's first
+# run on Tony's Mac.
+BRIDGE = HERE / "steps/g2a-bridge"
+BRIDGE_RESULT = HERE / "steps/g2a-bridge-result"
+BRIDGE_COMMIT = "1" * 40
+
+
+def bridge_bundle(d, commit=BRIDGE_COMMIT, facts_rc=0, tests="pass", leave=None):
+    """A stand-in artifact: the zip GitHub serves, holding bridge-mac.tar,
+    whose files say what they were given. Returns (zip path, size, sha256)."""
+    import hashlib
+    import tarfile
+    import zipfile
+
+    src = Path(d, "bundle")
+    (src / "bin").mkdir(parents=True)
+    (src / "scripts/auto/ci").mkdir(parents=True)
+    (src / "MANIFEST").write_text(f"commit {commit}\nbuilt xcode-27 run 1\n")
+    for n in ("derm", "derm-daemon"):
+        (src / "bin" / n).write_text("#!/bin/sh\nexit 0\n")
+    (src / "bin/bridge-facts").write_text(
+        f'#!/bin/sh\necho "facts: args $*"\necho "facts: exit {facts_rc}"\nexit {facts_rc}\n'
+    )
+    fail = "1" if tests == "fail" else "0"
+    left = f'mkdir -p "{leave}"\n' if leave else ""
+    (src / "scripts/auto/ci/bridge-mac.sh").write_text(
+        "#!/bin/bash\n"
+        f'echo "ran SUDO_USER=$SUDO_USER DERM_CI_DERM=$DERM_CI_DERM T=$DERM_ROOT_MACOS_TEST" >>"{d}/tests-ran"\n'
+        f"{left}"
+        'echo "== G2a line 6: the daemon bridge"\n'
+        'echo "  pass: control: this chat\'s hook gets the daemon\'s allow (test 6)"\n'
+        'echo "  secret-looking line that is not a result line"\n'
+        f'[ {fail} = 1 ] && echo "  FAIL: test 7"\n'
+        f'echo "bridge-mac: 7 passed, {fail} failed"\n'
+        f"exit {fail}\n"
+    )
+    for p in src.rglob("*"):
+        if p.is_file():
+            p.chmod(0o755)
+    tar = Path(d, "bridge-mac.tar")
+    with tarfile.open(tar, "w") as t:
+        for p in sorted(src.iterdir()):
+            t.add(p, arcname=p.name)
+    z = Path(d, "artifact.zip")
+    with zipfile.ZipFile(z, "w") as zf:
+        zf.write(tar, "bridge-mac.tar")
+    data = z.read_bytes()
+    return z, len(data), hashlib.sha256(data).hexdigest()
+
+
+class Bridge(unittest.TestCase):
+    """The step runs what root's pin names and nothing a request could name;
+    it refuses before any fetch when a check fails; a pinned artifact that
+    differs is never opened; the tests run only when the kernel facts hold;
+    the switch file is never written; the verdict needs the inventory equal."""
+
+    def setUp(self):
+        t = tempfile.TemporaryDirectory()
+        self.addCleanup(t.cleanup)
+        self.d = Path(os.path.realpath(t.name))
+        os.chmod(self.d, 0o755)
+        d = self.d
+        self.assertTrue(BRIDGE.exists(), "no step g2a-bridge")
+        self.lib = d / "lib"
+        (self.lib / "lib").mkdir(parents=True)
+        shutil.copy(LIB, self.lib / "lib/inventory.sh")
+        self.etc = d / "etc"
+        self.etc.mkdir()
+        self.pin = self.etc / "g2a-bridge.pin"
+        self.result = d / "db/derm-g2a-bridge.txt"
+        self.result.parent.mkdir()
+        self.lock = d / "db/derm-g2a-bridge.lock"
+        self.work = d / "root"
+        self.work.mkdir()
+        self.tmp = d / "tmp"
+        self.tmp.mkdir()
+        self.switch = d / "etc-derm/test-bridge-walls-off"
+        self.switch.parent.mkdir()
+        self.derm = [d / "usr-local-lib-derm", d / "etc-derm-root", d / "var-lib-derm"]
+        self.home = d / "home"
+        self.home.mkdir()
+        self.bin = d / "bin"
+        self.bin.mkdir()
+        self.calls = d / "calls"
+        fakes = {
+            "ls": FAKE_LS,
+            "csrutil": '#!/bin/sh\nprintf "%s\\n" "${FAKE_SIP-System Integrity Protection status: enabled.}"\n',
+            "curl": (
+                "#!/bin/sh\n"
+                f'echo "curl $*" >>"{self.calls}"\n'
+                'o=""; while [ $# -gt 0 ]; do case $1 in --output) o=$2; shift ;; esac; shift; done\n'
+                '[ -n "${FAKE_ZIP-}" ] && cp "$FAKE_ZIP" "$o" && printf 200 && exit 0\n'
+                "printf 401; exit 22\n"
+            ),
+            "sudo": '#!/bin/sh\n[ "$1" = -n ] && shift\n[ "$1" = -u ] && shift 2\nexec "$@"\n',
+            "dscl": f'#!/bin/sh\ncase "$*" in *NFSHomeDirectory*) echo "NFSHomeDirectory: {self.home}" ;; esac\nexit 0\n',
+            "id": '#!/bin/sh\n[ "$1" = -u ] && [ "${2-}" = derm-runner ] && { echo 1234; exit 0; }\nexec /usr/bin/id "$@"\n',
+            "sw_vers": "#!/bin/sh\necho 27.2.1\n",
+        }
+        for name, text in fakes.items():
+            (self.bin / name).write_text(text)
+            (self.bin / name).chmod(0o755)
+        self.step = d / "g2a-bridge"
+        text = BRIDGE.read_text()
+        for name, value in (
+            ("LIB", self.lib),
+            ("PIN", self.pin),
+            ("RESULT", self.result),
+            ("LOCK", self.lock),
+            ("WORKTOP", self.work),
+            ("TMPTOP", self.tmp),
+            ("SWITCH", self.switch),
+            ("DERM_DIRS", '"' + " ".join(map(str, self.derm)) + '"'),
+            ("API", "https://api.example.invalid"),
+            ("ROOT_UID", os.getuid()),
+            ("WAIT", 30),
+            ("TEST_LIMIT", 60),
+            ("PATH", f"{self.bin}:/usr/local/bin:/usr/bin:/bin"),
+        ):
+            text, n = re.subn(rf"(?m)^{name}=.*$", f"{name}={value}", text)
+            self.assertEqual(n, 1, name)
+        self.step.write_text(text)
+        self.step.chmod(0o755)
+        self.rstep = d / "g2a-bridge-result"
+        text = BRIDGE_RESULT.read_text()
+        for name, value in (("RESULT", self.result), ("LOCK", self.lock)):
+            text, n = re.subn(rf"(?m)^{name}=.*$", f"{name}={value}", text)
+            self.assertEqual(n, 1, name)
+        self.rstep.write_text(text)
+        self.rstep.chmod(0o755)
+
+    def write_pin(self, size, sha, commit=BRIDGE_COMMIT, artifact="5150", repo="opone111/derm"):
+        self.pin.write_text(f"repo {repo}\ncommit {commit}\nartifact {artifact}\nbytes {size}\nsha256 {sha}\n")
+
+    def run_step(self, *args, **env):
+        e = {"PATH": "/usr/bin:/bin", "LC_ALL": "C", **{k: str(v) for k, v in env.items()}}
+        p = subprocess.run(
+            ["/bin/sh", str(self.step), *args],
+            capture_output=True,
+            text=True,
+            timeout=90,
+            env=e,
+            stdin=subprocess.DEVNULL,
+        )
+        return p.returncode, p.stdout + p.stderr
+
+    def nothing_happened(self):
+        self.assertFalse(self.calls.exists(), "a fetch was made")
+        self.assertFalse(self.lock.exists(), "a run was started")
+        self.assertFalse(self.result.exists(), "a result was written")
+        self.assertEqual(list(self.work.iterdir()), [], "a work folder was made")
+        self.assertFalse(self.switch.exists())
+
+    def test_g2a_bridge_is_listed_as_a_root_step_and_its_result_as_a_runner_step(self):
+        listed = (HERE / "steps.list").read_text()
+        self.assertIn("g2a-bridge root /usr/local/lib/derm-auto/steps/g2a-bridge\n", listed)
+        self.assertIn("g2a-bridge-result runner /usr/local/lib/derm-auto/steps/g2a-bridge-result\n", listed)
+
+    def test_the_block_installs_both_steps_and_root_s_pin_and_reads_them_back(self):
+        body = (HERE / "block-body.sh").read_text()
+        mk = (HERE / "make-block.sh").read_text()
+        self.assertIn("emit g2a-bridge steps/g2a-bridge", mk)
+        self.assertIn("emit g2a-bridge-result steps/g2a-bridge-result", mk)
+        self.assertIn("emit g2a-bridge.pin g2a-bridge.pin", mk)
+        self.assertIn('install -o root -g wheel -m 0755 "$t/g2a-bridge" "$LIB/steps/g2a-bridge"', body)
+        self.assertIn('install -o root -g wheel -m 0755 "$t/g2a-bridge-result" "$LIB/steps/g2a-bridge-result"', body)
+        self.assertIn('install -o root -g wheel -m 0644 "$t/g2a-bridge.pin" "$ETC/g2a-bridge.pin"', body)
+        back = body.split("# 8. Read back")[1]
+        for f in ('"$LIB/steps/g2a-bridge"', '"$LIB/steps/g2a-bridge-result"', '"$ETC/g2a-bridge.pin"'):
+            self.assertIn(f, back.split('echo "== the key')[0])
+        # The pin in the repository is the one the block carries, and its shape.
+        pin = (HERE / "g2a-bridge.pin").read_text()
+        self.assertRegex(
+            pin,
+            r"\Arepo opone111/derm\ncommit [0-9a-f]{40}\nartifact [1-9][0-9]*\nbytes [1-9][0-9]*\nsha256 [0-9a-f]{64}\n\Z",
+        )
+        self.assertIn(pin, (HERE / "root-block.sh").read_text())
+
+    def test_the_undo_removes_the_steps_result_and_lock(self):
+        undo = (HERE / "steps/undo").read_text()
+        self.assertIn("rm -f /private/var/db/derm-g2a-bridge.txt /private/var/db/derm-g2a-bridge.txt.part", undo)
+        self.assertIn("rm -rf /private/var/db/derm-g2a-bridge.lock", undo)
+
+    def test_refused_before_any_fetch_without_roots_pin_of_its_shape(self):
+        rc, out = self.run_step()
+        self.assertEqual(rc, 64, out)
+        self.assertIn("refused: no pin at", out)
+        self.nothing_happened()
+        good = ["repo opone111/derm", f"commit {BRIDGE_COMMIT}", "artifact 5150", "bytes 10", "sha256 " + "a" * 64]
+        bad = [
+            "repo opone111/../x",
+            "commit " + "1" * 39,
+            "artifact 0150",
+            "bytes 1e9",
+            "sha256 " + "A" * 64,
+        ]
+        for i, b in enumerate(bad):
+            with self.subTest(line=i):
+                lines = list(good)
+                lines[i] = b
+                self.pin.write_text("\n".join(lines) + "\n")
+                rc, out = self.run_step()
+                self.assertEqual(rc, 64, out)
+                self.assertIn("refused: the pin's", out)
+                self.nothing_happened()
+        self.pin.write_text("\n".join(good + ["extra x"]) + "\n")
+        rc, out = self.run_step()
+        self.assertIn("refused: the pin is not five lines", out)
+        self.pin.write_text("\n".join(good) + "\n")
+        rc, out = self.run_step(FAKE_OTHER=str(self.pin))
+        self.assertEqual(rc, 64, out)
+        self.assertIn(f"refused: {self.pin} is not root's alone", out)
+        self.nothing_happened()
+
+    def test_refused_before_any_fetch_with_sip_off_a_switch_file_or_derm_installed(self):
+        self.write_pin(10, "a" * 64)
+        for sip in ("System Integrity Protection status: disabled.", "", "csrutil: unknown"):
+            with self.subTest(sip=sip):
+                rc, out = self.run_step(FAKE_SIP=sip)
+                self.assertEqual(rc, 64, out)
+                self.assertIn("refused: SIP is not enabled", out)
+                self.nothing_happened()
+        self.switch.write_text("uid\n")
+        rc, out = self.run_step()
+        self.assertEqual(rc, 64, out)
+        self.assertIn("switch file", out)
+        self.switch.unlink()
+        self.nothing_happened()
+        for d in self.derm:
+            with self.subTest(derm=d.name):
+                d.mkdir()
+                rc, out = self.run_step()
+                self.assertEqual(rc, 64, out)
+                self.assertIn("derm is installed on this Mac", out)
+                d.rmdir()
+                self.nothing_happened()
+
+    def test_a_request_carries_nothing_the_step_takes_no_argument(self):
+        self.write_pin(10, "a" * 64)
+        for args in (["x"], ["--finish", "x"], ["--pin", "/tmp/p"], ["--finish"]):
+            with self.subTest(args=args):
+                rc, out = self.run_step(*args)
+                self.assertEqual(rc, 64, out)
+                self.assertIn("refused: no argument is taken", out)
+                self.nothing_happened()
+        # Changed nowhere else: the step reads no variable a caller could set.
+        text = BRIDGE.read_text()
+        for var in ("SSH_ORIGINAL_COMMAND", "SUDO_COMMAND", "${PIN:-", "${API:-", "${1:-"):
+            self.assertNotIn(var, text)
+
+    def test_the_pinned_artifact_runs_tests_6_to_12_as_derm_runners_and_passes(self):
+        z, size, sha = bridge_bundle(self.d)
+        self.write_pin(size, sha)
+        rc, out = self.run_step(FAKE_ZIP=z)
+        self.assertEqual(rc, 0, out)
+        res = self.result.read_text()
+        self.assertEqual(res.splitlines()[-1], "g2a-bridge: end: PASS (7 passed, 0 failed; inventory equal)")
+        self.assertIn(res, out)
+        calls = self.calls.read_text().splitlines()
+        self.assertEqual(len(calls), 1, calls)
+        self.assertIn(" https://api.example.invalid/repos/opone111/derm/actions/artifacts/5150/zip", calls[0])
+        for w in ("--proto =https", "--proto-redir =https", f"--max-filesize {size}"):
+            self.assertIn(w, calls[0])
+        self.assertNotRegex(calls[0], r"(?i)authorization|--user|-u |--netrc|-H |--header|token")
+        ran = Path(self.d, "tests-ran").read_text()
+        self.assertRegex(ran, rf"^ran SUDO_USER=derm-runner DERM_CI_DERM={re.escape(str(self.work))}/derm-g2a-bridge\.\w+/b/bin/derm T=1\n$")
+        self.assertIn("facts: args derm-runner nobody", res)
+        self.assertIn("  pass: control: this chat's hook gets the daemon's allow (test 6)", res)
+        self.assertNotIn("secret-looking line", res)
+        self.assertIn(f"pin: repo opone111/derm, commit {BRIDGE_COMMIT}, artifact 5150, {size} bytes, sha256 {sha}", res)
+        self.assertEqual(list(self.work.iterdir()), [], "the work folder is left")
+        self.assertFalse(self.lock.exists(), "the lock is left")
+        self.assertFalse(self.switch.exists())
+        self.assertEqual(list(self.tmp.iterdir()), [], "the step's copy is left")
+        # The result step reads it back, as derm-runner would.
+        p = subprocess.run(["/bin/sh", str(self.rstep)], capture_output=True, text=True, timeout=30, env={"PATH": "/usr/bin:/bin"})
+        self.assertEqual(p.returncode, 0, p.stdout)
+        self.assertEqual(p.stdout, res)
+
+    def test_an_artifact_that_is_not_its_pin_is_never_opened(self):
+        z, size, sha = bridge_bundle(self.d)
+        for pin_size, pin_sha in ((size, "0" * 64), (size + 1, sha)):
+            with self.subTest(size=pin_size):
+                self.write_pin(pin_size, pin_sha)
+                rc, out = self.run_step(FAKE_ZIP=z)
+                self.assertEqual(rc, 1, out)
+                self.assertEqual(self.result.read_text().splitlines()[-1], "g2a-bridge: end: FAIL (the artifact is not its pin)")
+                self.assertFalse(Path(self.d, "tests-ran").exists())
+                self.assertNotIn("facts:", self.result.read_text())
+                self.assertEqual(list(self.work.iterdir()), [])
+
+    def test_a_fetch_refused_without_a_credential_says_so_and_runs_nothing(self):
+        self.write_pin(10, "a" * 64)
+        rc, out = self.run_step()
+        self.assertEqual(rc, 1, out)
+        res = self.result.read_text()
+        self.assertIn("http 401", res)
+        self.assertEqual(res.splitlines()[-1], "g2a-bridge: end: FAIL (the artifact could not be fetched)")
+        self.assertFalse(Path(self.d, "tests-ran").exists())
+
+    def test_an_artifact_built_from_another_commit_runs_nothing(self):
+        z, size, sha = bridge_bundle(self.d, commit="2" * 40)
+        self.write_pin(size, sha)
+        rc, out = self.run_step(FAKE_ZIP=z)
+        self.assertEqual(rc, 1, out)
+        self.assertIn("MANIFEST does not name the pin's commit", self.result.read_text())
+        self.assertFalse(Path(self.d, "tests-ran").exists())
+
+    def test_n3_no_test_runs_when_the_kernel_facts_are_not_as_the_bridge_needs(self):
+        z, size, sha = bridge_bundle(self.d, facts_rc=1)
+        self.write_pin(size, sha)
+        rc, out = self.run_step(FAKE_ZIP=z)
+        self.assertEqual(rc, 1, out)
+        res = self.result.read_text()
+        self.assertIn("facts: exit 1", res)
+        self.assertIn("(N3)", res.splitlines()[-1])
+        self.assertFalse(Path(self.d, "tests-ran").exists())
+
+    def test_a_failed_test_or_anything_left_is_a_fail(self):
+        z, size, sha = bridge_bundle(self.d, tests="fail")
+        self.write_pin(size, sha)
+        rc, out = self.run_step(FAKE_ZIP=z)
+        self.assertEqual(rc, 1, out)
+        self.assertEqual(
+            self.result.read_text().splitlines()[-1],
+            "g2a-bridge: end: FAIL (7 passed, 1 failed, tests exit 1; inventory equal: yes)",
+        )
+        Path(self.d, "tests-ran").unlink()
+        z, size, sha = bridge_bundle(Path(self.d, "b2"), leave=self.derm[2])
+        self.write_pin(size, sha)
+        rc, out = self.run_step(FAKE_ZIP=z)
+        self.assertEqual(rc, 1, out)
+        res = self.result.read_text()
+        self.assertIn(f"diff > {self.derm[2]} present", res)
+        self.assertEqual(res.splitlines()[-1], "g2a-bridge: end: FAIL (7 passed, 0 failed, tests exit 0; inventory equal: no)")
+
+    def test_n2_the_switch_file_is_never_written(self):
+        text = BRIDGE.read_text()
+        uses = [x.strip() for x in text.splitlines() if "$SWITCH" in x]
+        for u in uses:
+            self.assertNotRegex(u, r">\s*\"?\$SWITCH|touch|install |cp |mv |ln |tee ", u)
+        self.assertNotIn("test-bridge-walls-off\"", text.replace("SWITCH=/private/etc/derm/test-bridge-walls-off", ""))
+
+    def test_one_run_at_a_time_and_a_dead_runs_lock_is_cleared(self):
+        z, size, sha = bridge_bundle(self.d)
+        self.write_pin(size, sha)
+        self.lock.mkdir()
+        (self.lock / "pid").write_text(f"{os.getpid()}\n")
+        rc, out = self.run_step(FAKE_ZIP=z)
+        self.assertEqual(rc, 64, out)
+        self.assertIn("a run is going", out)
+        self.assertFalse(self.calls.exists())
+        p = subprocess.Popen(["/bin/true"])
+        p.wait()
+        (self.lock / "pid").write_text(f"{p.pid}\n")
+        rc, out = self.run_step(FAKE_ZIP=z)
+        self.assertEqual(rc, 0, out)
+        self.assertIn("left", out)
+
+    def test_the_start_waits_less_than_the_rigs_step_limit(self):
+        text = BRIDGE.read_text()
+        wait = int(re.search(r"(?m)^WAIT=(\d+)$", text)[1])
+        # The rig's auto-mac kills a step at STEP_LIMIT = 900 s (lane/auto-tests
+        # scripts/auto/lib/autolib/mac.py); mac-run's own checks come first.
+        self.assertLessEqual(wait + 60, 900)
+
+    def test_the_result_step_says_when_there_is_none_or_a_run_is_going(self):
+        p = subprocess.run(["/bin/sh", str(self.rstep)], capture_output=True, text=True, timeout=30, env={"PATH": "/usr/bin:/bin"})
+        self.assertEqual(p.returncode, 3)
+        self.assertIn("g2a-bridge-result: no result yet", p.stdout)
+        self.lock.mkdir()
+        Path(str(self.result) + ".part").write_text("a\nb\n")
+        p = subprocess.run(["/bin/sh", str(self.rstep)], capture_output=True, text=True, timeout=30, env={"PATH": "/usr/bin:/bin"})
+        self.assertEqual(p.returncode, 3)
+        self.assertIn("g2a-bridge-result: a run is going", p.stdout)
+        self.assertIn("b\n", p.stdout)
+        text = BRIDGE_RESULT.read_text()
+        self.assertNotRegex(text, r"sudo|>>?\s*[/$\w]|\brm\b|\bmv\b|\bcp\b|chmod|tee\b")
+
+
 def check_body(mode="check"):
     """The pasted block's body, as root's bash gets it, with Tony's lines set."""
     paste = (HERE / "root-block.sh").read_text().splitlines(True)
