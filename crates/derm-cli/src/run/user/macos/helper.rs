@@ -1334,6 +1334,23 @@ pub(crate) fn main(args: &[String]) -> std::process::ExitCode {
     std::process::ExitCode::from(code)
 }
 
+/// G2b PA-13: the helper's refusal, before any step, of a line build `b`
+/// does not open: in a build that opens no account, every line but
+/// [`stays_on`]'s; else a chat start or a sign-in of a harness `b` does not
+/// open (a sign-out stays on).
+pub(crate) fn off_refusal(
+    b: &crate::agents::macos::off::Build<'_>,
+    args: &[String],
+) -> Option<String> {
+    // L-E red: the base's behaviour.
+    (!b.test && !stays_on(args)).then(|| {
+        format!(
+            "derm-macos-account: refused: {}",
+            crate::agents::macos::off::NOT_READY
+        )
+    })
+}
+
 /// What the helper still does while macOS accounts are off (C18 (b)): the
 /// two modes that start no harness, and a sign-out. A chat start, a sign-in
 /// and a line that does not parse are refused.

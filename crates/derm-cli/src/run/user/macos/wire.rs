@@ -176,6 +176,19 @@ fn ready(
     proxy_ready(plan_env, route)
 }
 
+/// [`ready`] in build `b` (G2b PA-13): a harness `b` does not open refuses
+/// with its stage's words.
+pub(crate) fn ready_in(
+    b: &crate::agents::macos::off::Build<'_>,
+    id: &str,
+    plan_env: &[(String, String)],
+    route: &[(String, String)],
+) -> Result<(), String> {
+    // L-E red: the base's behaviour (the build is not read).
+    let _ = b;
+    ready(id, plan_env, route)
+}
+
 /// G2b PA-10: the only proxy a macOS account chat may hold is its own
 /// sign-in route (`route`, [`sign_in_into`]'s four variables, exactly as
 /// `derm run` made them). Any other name ending `_proxy` refuses (the
@@ -289,6 +302,9 @@ pub(crate) struct Wrap<'a> {
     pub sign_in_sink: Option<derm_egress::Sink>,
     /// Step S3: the renewal ask the chat's tunnel holds a CONNECT for.
     pub renewal: Option<crate::agents::tunnel::RenewalGate>,
+    /// G2b PA-13: the build whose readiness table the start is held to
+    /// (`off::THIS` in `derm run`; a test makes the others).
+    pub build: crate::agents::macos::off::Build<'a>,
 }
 
 /// G2b PA-10: a macOS account chat's sign-in route, its own per-chat tunnel

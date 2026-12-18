@@ -67,6 +67,12 @@ fn wrap_no_daemon(p: &mut Plan, words: &[String]) -> String {
         harness_args_at: Some(0),
         sign_in_sink: None,
         renewal: None,
+        // G2b L-E (PA-13): the test build these tests read (a new field;
+        // no assertion changed).
+        build: crate::agents::macos::off::Build {
+            test: true,
+            lifted: &[],
+        },
     };
     let (code, why) = wrap(p, &w).expect_err("no daemon: wrap refuses");
     assert_eq!(code, 1, "{why}");

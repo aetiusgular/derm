@@ -7,6 +7,13 @@
 #
 #   sudo DERM_ROOT_MACOS_TEST=1 DERM_CI_DERM=<default build> DERM_CI_DERM_TEST=<macos-accounts-test build> scripts/auto/ci/macos-accounts-off.sh
 #
+# G2b L-E (PA-13): the off-check is a check of the readiness table each
+# build prints (`derm agents macos-ready`). A default build refuses every
+# harness its table does not lift, with the words above; one it lifts (G2b
+# line 10, Tony's yes, `LIFTED` in agents/macos/off.rs) gets past the table.
+# While the default build lifts nothing, every check below is the off-check
+# as before.
+#
 # Never run it on a person's Mac. Written for /bin/bash 3.2.
 set -u
 export LC_ALL=C PATH=/usr/bin:/bin:/usr/sbin:/sbin
@@ -52,6 +59,21 @@ DERM_CI_DERM="$S/built/derm" DERM_CI_DERM_TEST="$S/built/derm-test"
 if ! grep -qaF test-bridge-walls-off "$DERM_CI_DERM" && grep -qaF test-bridge-walls-off "$DERM_CI_DERM_TEST"; then ok "the default build holds no bridge mutation switch; the test build does (line 6)"; else
 	bad "the mutation switch's path: default build $(grep -caF test-bridge-walls-off "$DERM_CI_DERM"), test build $(grep -caF test-bridge-walls-off "$DERM_CI_DERM_TEST")"
 fi
+# G2b L-E (PA-13): each build's readiness table, a line per stage. Pi is off
+# in both (stage 3, its own lift); the test build opens Claude Code and
+# Codex; the default build opens only what it lifts.
+TAB_D="$("$DERM_CI_DERM" agents macos-ready 2>&1)" TAB_T="$("$DERM_CI_DERM_TEST" agents macos-ready 2>&1)"
+on() { printf '%s\n' "$1" | grep -q "^$2: stage [0-9], on"; }
+stages() { printf '%s\n' "$1" | grep -c '^[a-z-]*: stage [0-9], o[nf]'; }
+if [ "$(stages "$TAB_D")" = 3 ] && [ "$(stages "$TAB_T")" = 3 ]; then ok "both builds print the readiness table, three stages (PA-13)"; else
+	bad "the readiness tables: default: $(printf '%s' "$TAB_D" | tr '\n' ';' | cut -c1-300); test: $(printf '%s' "$TAB_T" | tr '\n' ';' | cut -c1-300)"
+fi
+printf '%s\n' "$TAB_D" | grep -q '^pi: stage 3, off' && printf '%s\n' "$TAB_T" | grep -q '^pi: stage 3, off' && ok "Pi is stage 3 and off in both builds (PA-13)" || bad "Pi's line: default: $(printf '%s\n' "$TAB_D" | grep '^pi:'); test: $(printf '%s\n' "$TAB_T" | grep '^pi:')"
+on "$TAB_T" claude-code && on "$TAB_T" codex && ok "the test build opens Claude Code and Codex" || bad "the test build's table: $(printf '%s' "$TAB_T" | tr '\n' ';')"
+LIFTED=""
+for h in claude-code codex; do on "$TAB_D" "$h" && LIFTED="$LIFTED $h"; done
+echo "  note: the default build lifts:${LIFTED:- nothing} (G2b line 10)"
+lifted() { case " $LIFTED " in *" $1 "*) true ;; *) false ;; esac; }
 install -d -o "$P" -m 0755 "$S/web" "$S/log"
 [ -f "$SET" ] && cp "$SET" "$S/settings.before"
 trap cleanup EXIT
@@ -99,16 +121,52 @@ runs() { # the spellings of an account chat, $1 where
 	settings ""
 }
 
+# G2b L-E: $1 what, then the command, for a harness the default build lifts:
+# the table is not what stops it. Nothing ran as the person, nothing on the
+# system changed, and what it said is not the refusal above.
+opened() {
+	local what="$1" out code; shift
+	rm -f "$S/log/ran"; system_now >"$S/before"
+	out="$("$@" 2>&1)"; code=$?
+	system_now >"$S/after"
+	if [ ! -e "$S/log/ran" ] && cmp -s "$S/before" "$S/after" && case "$out" in *"$OFF"*) false ;; *) true ;; esac; then ok "$what: past the table (lifted), exit $code"; else
+		bad "$what: exit $code, ran as: $(cat "$S/log/ran" 2>/dev/null | tr '\n' ' '), system changed: $(cmp -s "$S/before" "$S/after" && echo no || echo yes)"
+		printf '%s\n' "$out" | tail -3 | cut -c1-400 | sed 's/^/    /'
+	fi
+}
+# The default build with a lifted stage (I until the lift's own CI run): each
+# harness it does not lift is refused as before; each it lifts gets past the
+# table; making an account opens.
+lifted_checks() {
+	echo "== the default build lifts:$LIFTED (G2b line 10)"
+	settings ""
+	for h in claude-code codex pi; do
+		if lifted "$h"; then
+			opened "$h: --account" derm "$D" run "$h" --account "$SLUG" --boundary none --no-daemon
+			opened "$h: derm agents login" derm "$D" agents login "$h" --account "$SLUG"
+		else
+			off "$h: --account" derm "$D" run "$h" --account "$SLUG" --boundary none --no-daemon
+			off "$h: --account, --dry-run" derm "$D" run "$h" --account "$SLUG" --boundary none --no-daemon --dry-run
+		fi
+	done
+	off "pi: derm agents login" derm "$D" agents login pi --account "$SLUG"
+	off "another program: --account" derm "$D" run --account "$SLUG" --boundary none -- other
+	opened "derm agents add --print" derm "$D" agents add "$SLUG" --subscription CI --print
+}
+
 echo "== macOS agent accounts are off (G1 line 5)"
 rm -f "$S/log/ran"; settings ""
 derm "$D" run claude-code --boundary none --no-daemon >"$S/control"
 [ "$(cat "$S/log/ran" 2>/dev/null)" = "$P" ] && ok "control: a chat with no account still runs as the person" || { bad "control: no chat ran"; tail -4 "$S/control" | cut -c1-400; }
+if [ -n "$LIFTED" ]; then lifted_checks; else
 runs "no account here"
 off "derm agents add" derm "$D" agents add "$SLUG" --subscription CI
 off "derm agents add --print" derm "$D" agents add "$SLUG" --subscription CI --print
 off "derm agents login" derm "$D" agents login codex --account "$SLUG"
+off "derm agents login pi" derm "$D" agents login pi --account "$SLUG"
 off "derm agents macos-install, as root" "$D" agents macos-install --account "$SLUG" --subscription CI
 off "install.sh with a default build" sh "$PKG/install.sh" --account "$SLUG" --subscription CI --derm "$D" --yes
+fi
 undo >/dev/null
 
 # An account a test build made (as derm-m1 on Tony's Mac).

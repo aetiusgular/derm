@@ -69,6 +69,11 @@ pub(crate) use launch::ProfileArgs;
 #[path = "g2b_root_tests.rs"]
 mod g2b_root_tests;
 
+/// G2b lane L-E's tests (the lift's machinery; design `lane_3_g2b_design.md`
+/// sections 3.5 and 6), on every system.
+#[cfg(test)]
+#[path = "le_tests.rs"]
+mod le_tests;
 /// G2b lane L-F's red tests (the settings port; design
 /// `g2b_settings_port_design.md` section 4), on every system.
 #[cfg(test)]

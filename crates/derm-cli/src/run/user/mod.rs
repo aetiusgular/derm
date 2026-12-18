@@ -289,6 +289,7 @@ pub(crate) fn wrap_with(launch: &mut Plan, ctx: &Context) -> Result<Option<Value
                 harness_args_at: ctx.harness_args_at,
                 sign_in_sink: ctx.sign_in_sink.clone(),
                 renewal: ctx.renewal.clone(),
+                build: crate::agents::macos::off::THIS,
             },
         )
         .map(Some);

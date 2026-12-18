@@ -23,6 +23,92 @@ pub(crate) const NOT_READY: &str = "macOS agent accounts are not ready (goal G2)
 /// given before it changes anything. A test build prints the verb.
 pub(crate) const ASK: &str = "macos-accounts-test";
 
+/// G2b PA-13 (decisions 15 and 16, L1 v5): every harness with a macOS
+/// account stage, in the order its lift comes. Stage 1 is Claude Code; stage
+/// 2 Codex, after the launch; stage 3 Pi, its own lift on its own yes, after
+/// its own acceptance (G2b lines 11 to 18). Each stage lifts on its own yes.
+pub(crate) const STAGES: [(&str, u8); 3] = [("claude-code", 1), ("codex", 2), ("pi", 3)];
+
+/// The harnesses derm's gate runs for in a macOS account chat (G2b PA-13's
+/// readiness table): Claude Code, by derm's `--settings` block, and Codex,
+/// by derm's hooks on its own command line. An allowlist: a harness that is
+/// not here refuses in every build, a test build and a lifted one too,
+/// until it has a gate (Pi: stage 3's lanes).
+pub(crate) const GATED: [&str; 2] = ["claude-code", "codex"];
+
+/// **The lift** (G2b acceptance line 10, class C: Tony's yes, one stage at a
+/// time). The harnesses whose macOS account chats a default build starts,
+/// signs in and makes accounts for. Empty: macOS agent accounts are off in
+/// every default build. Stage 1's lift is `&["claude-code"]`, in a commit of
+/// its own after Tony's yes, which also changes what
+/// `packaging/macos-accounts-lift.test.ts` ties to this line (the not-ready
+/// texts and the release notes) and `TONYS_YES` in
+/// `run/user/macos/le_tests.rs`. Stage 1 does not lift before G2b line 8's
+/// end eval, lines 1 to 4, 7 and 19, and M13 green on both images.
+pub(crate) const LIFTED: &[&str] = &[];
+
+/// What a build opens: a test build (`macos-accounts-test`), or a default
+/// build with its lifted stages. [`THIS`] is this build; the tests make the
+/// others.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Build<'a> {
+    pub(crate) test: bool,
+    pub(crate) lifted: &'a [&'a str],
+}
+
+/// This build.
+pub(crate) const THIS: Build<'static> = Build {
+    test: TEST_BUILD,
+    lifted: LIFTED,
+};
+
+/// `harness`'s stage (G2b PA-13), if it has one.
+pub(crate) fn stage(harness: &str) -> Option<u8> {
+    STAGES.iter().find(|(h, _)| *h == harness).map(|(_, s)| *s)
+}
+
+impl Build<'_> {
+    /// Whether a macOS account chat of `harness` starts, and `harness`
+    /// signs in, in this build.
+    pub(crate) fn opens(&self, harness: &str) -> bool {
+        // L-E red: the base's behaviour (the lift is not read).
+        self.test && GATED.contains(&harness)
+    }
+
+    /// Whether this build makes, installs and offers an account at all.
+    pub(crate) fn any(&self) -> bool {
+        // L-E red: the base's behaviour.
+        self.test
+    }
+
+    /// The refusal for a chat or a sign-in of `harness` this build does
+    /// not open.
+    pub(crate) fn not_ready(&self, harness: &str) -> String {
+        // L-E red: the base's words.
+        let _ = harness;
+        NOT_READY.to_string()
+    }
+
+    /// `derm agents macos-ready`: the readiness table, a line per stage.
+    pub(crate) fn table(&self) -> String {
+        // L-E red: the base has no table.
+        String::new()
+    }
+}
+
+/// `derm agents <args>` on macOS: the refusal before anything runs, if
+/// this build does not open what the words ask for.
+pub(crate) fn agents_refusal(b: &Build<'_>, args: &[String]) -> Option<String> {
+    // L-E red: the base's behaviour.
+    (!b.test && verb(args.first().map(String::as_str))).then(|| NOT_READY.to_string())
+}
+
+/// `derm run <argv>` on macOS, before anything else but help: the refusal
+/// of an account chat when this build opens none.
+pub(crate) fn run_refusal(b: &Build<'_>, argv: &[String]) -> Option<String> {
+    (!b.test && named(argv)).then(|| format!("{NOT_READY}; not starting the harness"))
+}
+
 /// The `derm agents` verbs that make an account or sign one in, and the
 /// installer's root-only copy of a harness (G2a line 4, review E2).
 pub(crate) fn verb(verb: Option<&str>) -> bool {
