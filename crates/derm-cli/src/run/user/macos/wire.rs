@@ -723,6 +723,11 @@ pub(crate) fn codex_gate(
     Ok(json!({"expected": false, "how": derm_core::policy::GATE_ROUTE_SESSION_FLAGS}))
 }
 
+/// G2b P-A (PI-2 (3)): derm's words on a macOS account Pi chat's own line.
+/// Red stub (P-A's red commit): does nothing yet.
+#[allow(dead_code)]
+pub(crate) fn pi_line(_args: &mut [String], _at: Option<usize>) {}
+
 /// `run.start`'s `agentUser` for a macOS account chat: Linux's keys
 /// (`user`, `uid`, `how`, `account` the slug; `run/user/chat.rs`), which
 /// the daemon's join routes on (B3-R6, `auto_A2B_p4b.md` Look out 1), plus

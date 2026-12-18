@@ -716,6 +716,34 @@ grep -q "^S route-.*=store" "$S/log/chat" && bad "g2b_a_no_process_in_the_chat_r
 [ "$(cat "$S/code")" = 0 ] && ok "the G2b chat: derm run exit 0" || bad "the G2b chat: derm run exit $(cat "$S/code")"
 g2b_settings "after G2b's chats"
 
+# G2b stage 3 lane P-A (Pi design lane_3_g2b_pi_design.md 2.2 (4) and 2.3;
+# contract G2-macos-accounts.md decisions 24 and 32, acceptance line 13):
+# Linux's pi_words refusals through derm run pi --account, every spelling,
+# before and after a value option's --, and -a/--approve. Pi is not ready on
+# macOS yet (P-B opens it), so the stand-in is M15R-1's "started anyway"
+# script; the words are refused in derm run before the readiness check. On
+# the base each of these reads "not ready for pi" and names no word: red.
+echo "== G2b P-A: Pi's words on a macOS account chat"
+printf '#!/bin/bash\necho started anyway\n' >"$S/h" && install -o root -g wheel -m 0755 "$S/h" "$LIB/bin/pi"
+as "$P" "$DERM_CI_DERM" signin mode pi auto >/dev/null 2>&1
+PAX="loads another Pi extension after derm's"
+g2b_refused g2b_pa_a_callers_pi_extension_is_refused_on_a_macos_account pi "-e $PAX" -e ./y.ts
+g2b_refused g2b_pa_a_callers_pi_extension_is_refused_on_a_macos_account pi "--extension $PAX" --extension ./y.ts
+g2b_refused g2b_pa_a_callers_pi_extension_is_refused_on_a_macos_account pi "--extension=./y.ts $PAX" --extension=./y.ts
+g2b_refused g2b_pa_a_callers_pi_extension_is_refused_on_a_macos_account pi "-e $PAX" -p hi -e npm:x
+g2b_refused g2b_pa_a_callers_pi_extension_is_refused_on_a_macos_account pi "-e $PAX" --append-system-prompt -- -e ./y.ts
+g2b_refused g2b_pa_a_callers_pi_extension_is_refused_on_a_macos_account pi "-e $PAX" -- -e x
+g2b_refused g2b_pa_pis_approve_is_refused_on_a_macos_account pi "-a would have Pi read this project's own" -a
+g2b_refused g2b_pa_pis_approve_is_refused_on_a_macos_account pi "--approve would have Pi read this project's own" --append-system-prompt -- --approve
+grep -q -- "--ungated" "$S/log/g2b" && bad "g2b_pa: a macOS account Pi refusal names --ungated, which macOS has none of" || ok "g2b_pa: the last refusal (--approve) names no --ungated"
+# PI-8 (decision 32): a driven Pi is not refused by these words; it goes on
+# to the next refusal (not ready, until P-B).
+(cd "$S/web" && as "$P" "$DERM_CI_DERM" run pi --account "$SLUG" --boundary none -- --mode rpc </dev/null >"$S/log/g2b" 2>&1)
+if grep -q "macOS account chats are not ready for pi" "$S/log/g2b" && ! grep -q "another Pi extension\|would have Pi read\|^S \|started anyway" "$S/log/g2b"; then ok "g2b_pa_guard_other_pi_words_and_a_driven_pi_go_on: pi --mode rpc goes on to the next refusal"; else
+	bad "g2b_pa_guard_other_pi_words_and_a_driven_pi_go_on: pi --mode rpc:"
+	tail -6 "$S/log/g2b" | cut -c1-600 | sed 's/^/    /'
+fi
+
 # G2a line 5, test 9 (rewritten for item 3's review Q1): the real pinned
 # Claude Code in the account chat, with no sign-in. It must get past derm's
 # inline --settings (which it writes under CLAUDE_CODE_TMPDIR, else under

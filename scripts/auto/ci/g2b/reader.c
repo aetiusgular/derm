@@ -22,7 +22,11 @@ static void run(const char *what, const char *path, char *const argv[]) {
 	printf("S %s: exit=%d\n", what, WIFEXITED(st) ? WEXITSTATUS(st) : -1); fflush(stdout);
 }
 int main(int argc, char **argv) {
-	const char *self = "/usr/local/lib/derm/bin/claude";
+	/* G2b P-A (PA-16 strict for Pi): G2B_SELF names the path this copy sits
+	 * at when it stands for another harness's program (Pi's store reader);
+	 * unset, Claude Code's, as before. */
+	const char *self = getenv("G2B_SELF");
+	if (!self || !*self) self = "/usr/local/lib/derm/bin/claude";
 	if (argc > 1 && !strcmp(argv[1], "inner")) {
 		char buf[64] = {0}; const char *r = buf;
 		const char *store = getenv("G2B_STORE");
