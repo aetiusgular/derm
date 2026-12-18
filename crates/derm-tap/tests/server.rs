@@ -1027,3 +1027,161 @@ fn mw5_33_a_call_is_stamped_when_its_item_ends_not_when_the_reply_does() {
     );
     assert!(late <= request);
 }
+
+/// T3 end to end: the provider's request id is read from the header each
+/// vendor's own client reads (`request-id` for Anthropic,
+/// `@anthropic-ai/sdk` 1.22.0 `src/internal/parse.ts:160`; `x-request-id`
+/// for the Responses API, Codex 0.163.0 `codex-api/src/sse/responses.rs:35,
+/// 59-63`), kept only as an id (case 114, C-G5-7); `firstByteMs` is the time
+/// to the reply's first body byte, never past `durationMs`; and the cache
+/// split and the stop reason reach the record. The SDK's recorded-format
+/// fixture is the body.
+#[test]
+fn t3_the_request_record_has_the_split_the_stop_reason_the_id_and_the_first_byte() {
+    let root = concat!(env!("CARGO_MANIFEST_DIR"), "/../../contracts/fixtures/tap/");
+    let text =
+        std::fs::read_to_string(format!("{root}anthropic-sdk.message-delta-fields.sse")).unwrap();
+    let pieces: Vec<Vec<u8>> = text
+        .lines()
+        .map(|l| format!("{l}\n").into_bytes())
+        .chain(std::iter::once(b"\n".to_vec()))
+        .collect();
+    let reply = |id: &'static str| Reply {
+        status: 200,
+        headers: vec![
+            ("content-type", "text/event-stream"),
+            ("request-id", id),
+            ("x-request-id", "req_not_the_anthropic_one"),
+            ("anthropic-organization-id", "org-SECRET-ORG"),
+        ],
+        pieces: pieces.clone(),
+        cut: false,
+    };
+    let rig = rig(
+        vec![
+            reply("req_018EeWyXxfu5pfWkrYcMdjWG"),
+            reply("Bearer sk-ant-oat01-SECRET-TOKEN"),
+        ],
+        false,
+        None,
+    );
+    let path = format!("/r/{}/anthropic/v1/messages", rig.route);
+    let body = json!({"model":"claude-sonnet-4-5","stream":true,"messages":[]});
+    for _ in 0..2 {
+        let (status, _, _, ended) = send(
+            rig.tap.port(),
+            "POST",
+            &path,
+            &[],
+            body.to_string().as_bytes(),
+        );
+        assert_eq!(status, 200);
+        assert!(ended);
+    }
+    let ev = wait_events(&rig, 2);
+    let reqs: Vec<&Event> = ev.iter().filter(|e| e.kind == "tap.request").collect();
+    assert_eq!(reqs.len(), 2, "{ev:?}");
+    let d = &reqs[0].detail;
+    assert_eq!(d["inputTokens"], 59, "{d}");
+    assert_eq!(d["cacheReadTokens"], 7, "{d}");
+    assert_eq!(d["cacheWriteTokens"], 12, "{d}");
+    assert_eq!(d["outputTokens"], 8, "{d}");
+    assert_eq!(d["stopReason"], "end_turn", "{d}");
+    assert_eq!(
+        d["providerRequestId"], "req_018EeWyXxfu5pfWkrYcMdjWG",
+        "{d}"
+    );
+    let first = d["firstByteMs"].as_u64().expect("firstByteMs");
+    assert!(first <= d["durationMs"].as_u64().unwrap(), "{d}");
+    // A header value that is no id is not kept, and no other header is.
+    let d = &reqs[1].detail;
+    assert_eq!(d["providerRequestId"], Value::Null, "{d}");
+    let all = serde_json::to_string(&ev).unwrap();
+    assert!(!all.contains("SECRET"), "{all}");
+    assert!(!all.contains("req_not_the_anthropic_one"), "{all}");
+}
+
+/// The Responses API's id comes from `x-request-id`, as Codex reads it.
+#[test]
+fn t3_a_responses_reply_takes_its_id_from_x_request_id() {
+    let events = [
+        json!({"type":"response.created","response":{"id":"resp_1"}}),
+        json!({"type":"response.completed","response":{"id":"resp_1","usage":{"input_tokens":100,"input_tokens_details":{"cached_tokens":40,"cache_write_tokens":60},"output_tokens":10,"output_tokens_details":{"reasoning_tokens":5},"total_tokens":110}}}),
+    ];
+    let rig = rig_for(
+        "codex",
+        vec![Reply {
+            status: 200,
+            headers: vec![
+                ("content-type", "text/event-stream"),
+                ("x-request-id", "req_9f2c4e1b6a7d4c3e8f0a1b2c3d4e5f60"),
+                ("request-id", "req_not_the_openai_one"),
+            ],
+            pieces: sse(&events),
+            cut: false,
+        }],
+        false,
+        None,
+    );
+    let path = format!("/r/{}/openai/responses", rig.route);
+    let body = json!({"model":"gpt-5.6-luna","stream":true,"input":[]});
+    let (status, _, _, _) = send(
+        rig.tap.port(),
+        "POST",
+        &path,
+        &[],
+        body.to_string().as_bytes(),
+    );
+    assert_eq!(status, 200);
+    let ev = wait_events(&rig, 1);
+    let d = &ev.iter().find(|e| e.kind == "tap.request").unwrap().detail;
+    assert_eq!(
+        d["providerRequestId"], "req_9f2c4e1b6a7d4c3e8f0a1b2c3d4e5f60",
+        "{d}"
+    );
+    assert_eq!(d["inputTokens"], 100, "{d}");
+    assert_eq!(d["cacheReadTokens"], 40, "{d}");
+    assert_eq!(d["cacheWriteTokens"], 60, "{d}");
+    assert_eq!(d["stopReason"], "completed", "{d}");
+    assert!(d["firstByteMs"].is_u64(), "{d}");
+}
+
+/// An upstream that does not answer: no first byte, no id, no stop reason.
+#[test]
+fn t3_no_answer_means_no_first_byte_and_no_id() {
+    let dead = TcpListener::bind("127.0.0.1:0").unwrap();
+    let base = format!("http://{}", dead.local_addr().unwrap());
+    drop(dead);
+    let events = Arc::new(Mutex::new(Vec::new()));
+    let sink = events.clone();
+    let route = route::of_token(TOKEN);
+    let want = route.clone();
+    let mut config = Config::new(
+        Arc::new(move |r: &str| {
+            (r == want).then(|| Chat {
+                id: "chat-t".into(),
+                harness: "claude-code".into(),
+            })
+        }),
+        Arc::new(move |e: Vec<Event>| sink.lock().unwrap().extend(e)),
+    );
+    let mut table = BTreeMap::new();
+    table.insert("anthropic".to_string(), Upstream { base, local: false });
+    config.upstreams = table;
+    let tap = Tap::start(config).unwrap();
+    let path = format!("/r/{route}/anthropic/v1/messages");
+    let (status, _, _, _) = send(tap.port(), "POST", &path, &[], b"{\"model\":\"m\"}");
+    assert_eq!(status, 502);
+    let mut d = Value::Null;
+    for _ in 0..200 {
+        if let Some(e) = events.lock().unwrap().first() {
+            d = e.detail.clone();
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert_eq!(d["firstByteMs"], Value::Null, "{d}");
+    assert_eq!(d["providerRequestId"], Value::Null, "{d}");
+    assert_eq!(d["stopReason"], Value::Null, "{d}");
+    assert_eq!(d["cacheReadTokens"], Value::Null, "{d}");
+}

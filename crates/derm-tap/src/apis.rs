@@ -296,6 +296,9 @@ pub struct ResponseInfo {
     pub calls: Vec<Call>,
     pub input_tokens: Option<u64>,
     pub output_tokens: Option<u64>,
+    pub cache_read_tokens: Option<u64>,
+    pub cache_write_tokens: Option<u64>,
+    pub stop_reason: Option<String>,
     /// The response reached its last event, or was a whole JSON body.
     pub complete: bool,
     /// The body could not be read (too big, not JSON, an event too long).

@@ -251,6 +251,27 @@ describe("wave 5 contracts", () => {
     }
   });
 
+  // T3 (plans/telemetry_gaps_plan.md section 4): the rest of the usage block.
+  // A provider request id and a stop reason are short words, so a header
+  // value or prose never fits (case 114, C-G5-7); every new field may be null.
+  it("T3: a tap.request keeps the cache split, stop reason, request id and first byte, and refuses a header value in them", () => {
+    const req = (read("fixtures/tap/records.json") as { kind: string; detail: Record<string, unknown> }[]).find((r) => r.kind === "tap.request")!;
+    expect(req.detail).toMatchObject({ cacheReadTokens: 900, cacheWriteTokens: 200, stopReason: "tool_use", providerRequestId: "req_01FIXTURE0000000000000001", firstByteMs: 640 });
+    const nulls = { cacheReadTokens: null, cacheWriteTokens: null, stopReason: null, providerRequestId: null, firstByteMs: null };
+    expect(check("wave5-records.schema.json", [{ ...req, detail: { ...req.detail, ...nulls } }])).toEqual([]);
+    for (const bad of [
+      { providerRequestId: "Bearer sk-ant-oat01-x" },
+      { providerRequestId: "req_1\r\nset-cookie: a" },
+      { providerRequestId: "r".repeat(129) },
+      { stopReason: "end turn" },
+      { stopReason: "x".repeat(65) },
+      { cacheReadTokens: -1 },
+      { firstByteMs: 1.5 },
+    ]) {
+      expect([bad, check("wave5-records.schema.json", [{ ...req, detail: { ...req.detail, ...bad } }])]).not.toEqual([bad, []]);
+    }
+  });
+
   it("refuses a tap record from the wrong source, a header in a detail, and a candidate set with no candidate", () => {
     const [call] = read("fixtures/tap/anthropic.expected.json") as Record<string, unknown>[];
     expect(check("wave5-records.schema.json", [{ ...call, source: "adapter" }])).not.toEqual([]);

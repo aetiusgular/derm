@@ -460,3 +460,365 @@ fn tools_in_an_additional_tools_item_are_counted() {
         2
     );
 }
+
+// T3 (`plans/telemetry_gaps_plan.md` section 4): the rest of the usage block.
+// Every stream below is the vendor's own: Anthropic's from the Python SDK's
+// recorded-format test fixtures (anthropic-sdk-python v2.22.0,
+// `tests/lib/streaming/fixtures/`, copied whole into `contracts/fixtures/tap/`,
+// fed one line at a time with `\n` as the SDK's own `get_response` helper
+// feeds them), Codex's from its own test helpers at `rust-v0.163.0`
+// (`codex-rs/core/tests/common/responses.rs`, `codex-rs/codex-api/src/sse/responses.rs`).
+// No recording of a real Claude Code 2.1.348 or Codex 0.163.0 stream exists
+// in either repository (searched 18 Dec 2026), so these stand in for one
+// (rules 9.12; the status doc lists it under Not verified).
+
+/// A fixture from `contracts/fixtures/tap/`, fed as the SDK's helper feeds
+/// it: each line with `\n`, then the blank line that ends the last event.
+fn sdk_stream(name: &str) -> Vec<u8> {
+    let root = concat!(env!("CARGO_MANIFEST_DIR"), "/../../contracts/fixtures/tap/");
+    let text = std::fs::read_to_string(format!("{root}{name}")).unwrap();
+    let mut out = Vec::new();
+    for line in text.lines() {
+        out.extend_from_slice(line.as_bytes());
+        out.push(b'\n');
+    }
+    out.push(b'\n');
+    out
+}
+
+/// The stream up to (not including) its first event named `before`.
+fn cut_before(stream: &[u8], before: &str) -> Vec<u8> {
+    let text = std::str::from_utf8(stream).unwrap();
+    let at = text.find(&format!("event: {before}\n")).unwrap();
+    text[..at].as_bytes().to_vec()
+}
+
+/// The Python SDK's `assert_message_delta_fields_response`: a final
+/// `message_delta` that carries every usage counter overwrites the
+/// `message_start` ones (cumulative totals, "overwrite when present and
+/// never add", `@anthropic-ai/sdk` 1.22.0 `src/lib/MessageStream.ts:651-663`).
+#[test]
+fn t3_anthropic_sdk_stream_keeps_cache_read_and_write_apart() {
+    let info = parse_split(
+        Api::AnthropicMessages,
+        true,
+        &sdk_stream("anthropic-sdk.message-delta-fields.sse"),
+    );
+    assert!(info.complete);
+    assert_eq!(info.cache_read_tokens, Some(7));
+    assert_eq!(info.cache_write_tokens, Some(12));
+    // The sum stays for old readers: input + cache read + cache write
+    // (https://platform.claude.com/docs/en/build-with-claude/prompt-caching).
+    assert_eq!(info.input_tokens, Some(40 + 7 + 12));
+    assert_eq!(info.output_tokens, Some(8));
+    assert_eq!(info.stop_reason.as_deref(), Some("end_turn"));
+}
+
+/// The SDK's `assert_message_delta_omitted_usage_response`: a delta that
+/// leaves out the optional counters keeps the `message_start` values.
+#[test]
+fn t3_a_delta_that_omits_the_cache_counters_keeps_message_starts() {
+    let info = parse_split(
+        Api::AnthropicMessages,
+        true,
+        &sdk_stream("anthropic-sdk.message-delta-omitted-usage.sse"),
+    );
+    assert_eq!(info.cache_read_tokens, Some(5));
+    assert_eq!(info.cache_write_tokens, Some(10));
+    assert_eq!(info.input_tokens, Some(25 + 5 + 10));
+    assert_eq!(info.output_tokens, Some(8));
+    assert_eq!(info.stop_reason.as_deref(), Some("end_turn"));
+}
+
+/// Each counter is overwritten on its own (the SDK's rule above): a delta
+/// with `input_tokens` and no cache counters keeps the cache counts in the
+/// sum. Derived from the omitted-usage fixture by adding `input_tokens` to
+/// its delta; before T3 the sum dropped the cache counts here.
+#[test]
+fn t3_a_delta_with_input_and_no_cache_counters_keeps_the_cache_in_the_sum() {
+    let text = String::from_utf8(sdk_stream("anthropic-sdk.message-delta-omitted-usage.sse"))
+        .unwrap()
+        .replace(
+            r#""usage":{"output_tokens":8}"#,
+            r#""usage":{"input_tokens":30,"output_tokens":8}"#,
+        );
+    assert!(text.contains(r#""input_tokens":30"#));
+    let info = parse_split(Api::AnthropicMessages, true, text.as_bytes());
+    assert_eq!(info.input_tokens, Some(30 + 5 + 10));
+    assert_eq!(info.cache_read_tokens, Some(5));
+    assert_eq!(info.cache_write_tokens, Some(10));
+}
+
+/// The plan's red test: a stream cut before `message_delta` keeps the input
+/// split from `message_start` and has no stop reason.
+#[test]
+fn t3_a_stream_cut_before_message_delta_keeps_the_split_and_no_stop_reason() {
+    let whole = sdk_stream("anthropic-sdk.message-delta-fields.sse");
+    let info = parse_split(
+        Api::AnthropicMessages,
+        true,
+        &cut_before(&whole, "message_delta"),
+    );
+    assert!(!info.complete);
+    assert_eq!(info.cache_read_tokens, Some(5));
+    assert_eq!(info.cache_write_tokens, Some(10));
+    assert_eq!(info.input_tokens, Some(25 + 5 + 10));
+    assert_eq!(info.output_tokens, Some(1));
+    assert_eq!(info.stop_reason, None);
+
+    // The SDK's tool-use fixture, cut the same way: the call is whole, the
+    // reply is not, and zero cache counts are zeros, not unknowns.
+    let tool = sdk_stream("anthropic-sdk.tool-use.sse");
+    let info = parse_split(
+        Api::AnthropicMessages,
+        true,
+        &cut_before(&tool, "message_delta"),
+    );
+    assert_eq!(info.calls.len(), 1);
+    assert!(!info.calls[0].incomplete);
+    assert_eq!(
+        (
+            info.input_tokens,
+            info.cache_read_tokens,
+            info.cache_write_tokens
+        ),
+        (Some(377), Some(0), Some(0))
+    );
+    assert_eq!(info.stop_reason, None);
+    let info = parse_split(Api::AnthropicMessages, true, &tool);
+    assert_eq!(info.stop_reason.as_deref(), Some("tool_use"));
+    assert_eq!(info.output_tokens, Some(65));
+}
+
+/// A `message_start` with no cache counters at all (the streaming guide's
+/// first example, https://platform.claude.com/docs/en/build-with-claude/streaming):
+/// the split is unknown, not zero.
+#[test]
+fn t3_no_cache_counters_means_unknown_not_zero() {
+    let info = parse_split(
+        Api::AnthropicMessages,
+        true,
+        &sse(&[(
+            "message_start",
+            json!({"type": "message_start", "message": {"id": "msg_1nZdL29xx5MUA1yADyHTEsnR8uuvGzszyY", "type": "message", "role": "assistant", "content": [], "model": "claude-opus-5-5", "stop_reason": null, "stop_sequence": null, "usage": {"input_tokens": 25, "output_tokens": 1}}}),
+        )]),
+    );
+    assert_eq!(info.input_tokens, Some(25));
+    assert_eq!(
+        (info.cache_read_tokens, info.cache_write_tokens),
+        (None, None)
+    );
+}
+
+/// A whole Messages body: `stop_reason` and the cache counters from its
+/// `usage` (the base's fixture, with the counters added).
+#[test]
+fn t3_a_whole_anthropic_body_gives_the_split_and_stop_reason() {
+    let body = json!({"id":"msg_01","type":"message","role":"assistant","model":"claude-fixture","content":[],"stop_reason":"max_tokens","usage":{"input_tokens":12,"cache_read_input_tokens":900,"cache_creation_input_tokens":300,"output_tokens":40}});
+    let info = parse_split(Api::AnthropicMessages, false, body.to_string().as_bytes());
+    assert_eq!(info.input_tokens, Some(1212));
+    assert_eq!(info.cache_read_tokens, Some(900));
+    assert_eq!(info.cache_write_tokens, Some(300));
+    assert_eq!(info.stop_reason.as_deref(), Some("max_tokens"));
+}
+
+/// Codex 0.163.0 reads `usage.input_tokens_details.cached_tokens` and
+/// `.cache_write_tokens` from `response.completed`
+/// (`codex-rs/codex-api/src/sse/responses.rs:119-152`, the usage of its own
+/// test `parses_cache_write_token_usage`, lines 868-878), and
+/// `input_tokens` already holds the cached tokens (`non_cached_input` is
+/// `input_tokens - cached_input`, `protocol/src/protocol.rs:2552-2554`), so
+/// the sum is `input_tokens` itself.
+#[test]
+fn t3_codex_responses_usage_keeps_cached_and_cache_write_apart() {
+    let events = [
+        (
+            "response.created",
+            json!({"type": "response.created", "response": {"id": "resp_1"}}),
+        ),
+        (
+            "response.output_item.done",
+            json!({"type": "response.output_item.done", "item": {"type": "function_call", "call_id": "call_1", "name": "shell", "arguments": "{\"command\":[\"ls\"]}"}}),
+        ),
+        (
+            "response.completed",
+            json!({"type": "response.completed", "response": {"id": "resp_1", "usage": {
+                "input_tokens": 100,
+                "input_tokens_details": {"cached_tokens": 40, "cache_write_tokens": 60},
+                "output_tokens": 10,
+                "output_tokens_details": {"reasoning_tokens": 5},
+                "total_tokens": 110,
+                "codex_rollout_budget_units": 2.5
+            }}}),
+        ),
+    ];
+    let info = parse_split(Api::OpenAiResponses, true, &sse(&events));
+    assert!(info.complete);
+    assert_eq!(info.input_tokens, Some(100));
+    assert_eq!(info.cache_read_tokens, Some(40));
+    assert_eq!(info.cache_write_tokens, Some(60));
+    assert_eq!(info.output_tokens, Some(10));
+    // Codex reads the end from the event's kind, not from a `status` field
+    // (its fixtures carry none): `response.completed` is a completed reply.
+    assert_eq!(info.stop_reason.as_deref(), Some("completed"));
+    assert_eq!(info.calls.len(), 1);
+
+    // `ev_completed` (`core/tests/common/responses.rs:773-781`): details null.
+    let info = parse_split(
+        Api::OpenAiResponses,
+        true,
+        &sse(&[(
+            "response.completed",
+            json!({"type": "response.completed", "response": {"id": "r", "usage": {"input_tokens":0,"input_tokens_details":null,"output_tokens":0,"output_tokens_details":null,"total_tokens":0}}}),
+        )]),
+    );
+    assert_eq!(info.input_tokens, Some(0));
+    assert_eq!(
+        (info.cache_read_tokens, info.cache_write_tokens),
+        (None, None)
+    );
+    // A details block without `cache_write_tokens` (the public API before
+    // it; Codex's serde default makes it 0, derm keeps it unknown).
+    let info = parse_split(
+        Api::OpenAiResponses,
+        true,
+        &sse(&[(
+            "response.completed",
+            json!({"type": "response.completed", "response": {"id": "r", "status": "completed", "usage": {"input_tokens": 900, "input_tokens_details": {"cached_tokens": 512}, "output_tokens": 20, "total_tokens": 920}}}),
+        )]),
+    );
+    assert_eq!(
+        (
+            info.input_tokens,
+            info.cache_read_tokens,
+            info.cache_write_tokens
+        ),
+        (Some(900), Some(512), None)
+    );
+}
+
+/// `response.incomplete` carries `incomplete_details.reason`, which Codex
+/// reads (`responses.rs:419-431`); `response.failed` ends the reply with an
+/// error (`responses.rs:412-416`). Shapes from openai-python 3.73.0
+/// (`types/responses/response.py:65-75, 625-630`: the reasons and the
+/// statuses).
+#[test]
+fn t3_responses_stop_reason_from_incomplete_and_failed() {
+    let incomplete = sse(&[(
+        "response.incomplete",
+        json!({"type": "response.incomplete", "sequence_number": 9, "response": {"id": "resp_2", "object": "response", "status": "incomplete", "incomplete_details": {"reason": "max_output_tokens"}, "usage": {"input_tokens": 50, "input_tokens_details": {"cached_tokens": 0}, "output_tokens": 64, "total_tokens": 114}}}),
+    )]);
+    let info = parse_split(Api::OpenAiResponses, true, &incomplete);
+    assert_eq!(info.stop_reason.as_deref(), Some("max_output_tokens"));
+    assert_eq!(info.cache_read_tokens, Some(0));
+    let no_reason = sse(&[(
+        "response.incomplete",
+        json!({"type": "response.incomplete", "response": {"id": "resp_3", "status": "incomplete", "incomplete_details": null}}),
+    )]);
+    assert_eq!(
+        parse_split(Api::OpenAiResponses, true, &no_reason)
+            .stop_reason
+            .as_deref(),
+        Some("incomplete")
+    );
+    // Codex's own `response.failed` test event (`responses.rs:1159`).
+    let failed = format!(
+        "event: response.failed\ndata: {}\n\n",
+        r#"{"type":"response.failed","sequence_number":3,"response":{"id":"resp_5c66275b97b9baef1ed95550adb3b7ec13b17aafd1d2f11b","object":"response","created_at":1759510079,"status":"failed","background":false,"error":{"code":"context_length_exceeded","message":"Your input exceeds the context window of this model. Please adjust your input and try again."},"usage":null,"user":null,"metadata":{}}}"#
+    );
+    let info = parse_split(Api::OpenAiResponses, true, failed.as_bytes());
+    assert_eq!(info.stop_reason.as_deref(), Some("failed"));
+    // Cut before its end: no stop reason.
+    let cut = sse(&[(
+        "response.created",
+        json!({"type": "response.created", "response": {"id": "resp_4"}}),
+    )]);
+    assert_eq!(
+        parse_split(Api::OpenAiResponses, true, &cut).stop_reason,
+        None
+    );
+    // A whole Responses body: its `status`, or the incomplete reason.
+    let whole = json!({"id":"resp_5","status":"incomplete","incomplete_details":{"reason":"content_filter"},"output":[],"usage":{"input_tokens":3,"input_tokens_details":{"cached_tokens":2},"output_tokens":1,"total_tokens":4}});
+    let info = parse_split(Api::OpenAiResponses, false, whole.to_string().as_bytes());
+    assert_eq!(info.stop_reason.as_deref(), Some("content_filter"));
+    assert_eq!(info.cache_read_tokens, Some(2));
+    let whole = json!({"id":"resp_6","status":"completed","output":[],"usage":{"input_tokens":3,"output_tokens":1,"total_tokens":4}});
+    let info = parse_split(Api::OpenAiResponses, false, whole.to_string().as_bytes());
+    assert_eq!(info.stop_reason.as_deref(), Some("completed"));
+}
+
+/// Chat Completions as llama.cpp serves it (the usage block recorded through
+/// llama-swap on 28 Oct 2026, `tests/measure/results/requests.jsonl` line 1,
+/// the 3090 box; `server-task.cpp` `usage_json_oaicompat`): `prompt_tokens`
+/// holds the cached ones (1932 = 1419 cached + 513 processed, its
+/// `timings.prompt_n`), and `finish_reason` ends the choice.
+#[test]
+fn t3_chat_usage_cached_tokens_and_finish_reason() {
+    let chunks = [
+        json!({"model":"qwen27b-q4","choices":[{"index":0,"delta":{"role":"assistant","content":"ok"}}]}),
+        json!({"choices":[{"index":0,"delta":{},"finish_reason":"tool_calls"}],"usage":{"completion_tokens": 79, "prompt_tokens": 1932, "total_tokens": 2011, "prompt_tokens_details": {"cached_tokens": 1419}, "timings": {"cache_n": 1419, "prompt_n": 513, "prompt_ms": 747.215, "predicted_n": 79}}}),
+    ];
+    let mut bytes = Vec::new();
+    for c in &chunks {
+        bytes.extend_from_slice(format!("data: {c}\n\n").as_bytes());
+    }
+    bytes.extend_from_slice(b"data: [DONE]\n\n");
+    let info = parse_split(Api::OpenAiChat, true, &bytes);
+    assert_eq!(info.input_tokens, Some(1932));
+    assert_eq!(info.cache_read_tokens, Some(1419));
+    assert_eq!(info.cache_write_tokens, None);
+    assert_eq!(info.output_tokens, Some(79));
+    assert_eq!(info.stop_reason.as_deref(), Some("tool_calls"));
+}
+
+/// llama.cpp's Anthropic endpoint (`tools/server/server-task.cpp` on master,
+/// read 18 Dec 2026; the box's build not read): `message_start` gives
+/// `cache_read_input_tokens` and `input_tokens` without the cached ones, no
+/// `cache_creation_input_tokens`, and `message_delta` gives only
+/// `output_tokens` beside a `timings` object.
+#[test]
+fn t3_llama_cpp_anthropic_usage_has_no_cache_write() {
+    let events = [
+        (
+            "message_start",
+            json!({"type":"message_start","message":{"id":"chatcmpl-1","type":"message","role":"assistant","content":[],"model":"qwen27b-q4","stop_reason":null,"stop_sequence":null,"usage":{"cache_read_input_tokens":12952,"input_tokens":85,"output_tokens":0}}}),
+        ),
+        (
+            "message_delta",
+            json!({"type":"message_delta","delta":{"stop_reason":"end_turn","stop_sequence":null},"usage":{"output_tokens":289},"timings":{"cache_n":12952,"prompt_n":85}}),
+        ),
+        ("message_stop", json!({"type":"message_stop"})),
+    ];
+    let info = parse_split(Api::AnthropicMessages, true, &sse(&events));
+    assert_eq!(info.input_tokens, Some(12952 + 85));
+    assert_eq!(info.cache_read_tokens, Some(12952));
+    assert_eq!(info.cache_write_tokens, None);
+    assert_eq!(info.stop_reason.as_deref(), Some("end_turn"));
+}
+
+/// A stop reason is the upstream's text: kept only as a short word, so a
+/// hostile upstream cannot write prose, markup or a secret into the record.
+#[test]
+fn t3_a_stop_reason_that_is_not_a_word_is_kept_as_other() {
+    for bad in [
+        "end turn",
+        "end_turn\n",
+        "<b>x</b>",
+        "Bearer sk-ant-0123",
+        "",
+        &"x".repeat(65),
+    ] {
+        let body = json!({"type":"message","content":[],"stop_reason":bad,"usage":{"input_tokens":1,"output_tokens":1}});
+        let info = parse_split(Api::AnthropicMessages, false, body.to_string().as_bytes());
+        assert_eq!(info.stop_reason.as_deref(), Some("other"), "{bad:?}");
+    }
+    let body = json!({"type":"message","content":[],"stop_reason":"model_context_window_exceeded"});
+    let info = parse_split(Api::AnthropicMessages, false, body.to_string().as_bytes());
+    assert_eq!(
+        info.stop_reason.as_deref(),
+        Some("model_context_window_exceeded")
+    );
+    let body = json!({"type":"message","content":[],"stop_reason":null});
+    let info = parse_split(Api::AnthropicMessages, false, body.to_string().as_bytes());
+    assert_eq!(info.stop_reason, None);
+}

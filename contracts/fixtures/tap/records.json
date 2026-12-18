@@ -2,7 +2,7 @@
   {
     "id": "tap-req-chat-fixture-0001", "at": 1793000000000, "chatId": "chat-fixture", "harness": "claude-code",
     "source": "tap", "kind": "tap.request", "summary": "claude-fixture, 1 tool call",
-    "detail": { "trust": "daemon", "api": "anthropic-messages", "upstream": "api.anthropic.com", "model": "claude-fixture", "status": 200, "inputTokens": 1200, "outputTokens": 40, "durationMs": 2100, "toolsOffered": 14, "toolCalls": 1, "incomplete": false }
+    "detail": { "trust": "daemon", "api": "anthropic-messages", "upstream": "api.anthropic.com", "model": "claude-fixture", "status": 200, "inputTokens": 1200, "outputTokens": 40, "cacheReadTokens": 900, "cacheWriteTokens": 200, "stopReason": "tool_use", "providerRequestId": "req_01FIXTURE0000000000000001", "firstByteMs": 640, "durationMs": 2100, "toolsOffered": 14, "toolCalls": 1, "incomplete": false }
   },
   {
     "id": "tap-chat-fixture-toolu_01FIXTURECUT", "at": 1793000001000, "chatId": "chat-fixture", "harness": "claude-code",

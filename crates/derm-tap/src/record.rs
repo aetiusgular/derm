@@ -396,6 +396,11 @@ pub struct RequestRecord {
     pub status: Option<u16>,
     pub input_tokens: Option<u64>,
     pub output_tokens: Option<u64>,
+    pub cache_read_tokens: Option<u64>,
+    pub cache_write_tokens: Option<u64>,
+    pub stop_reason: Option<String>,
+    pub provider_request_id: Option<String>,
+    pub first_byte_ms: Option<u64>,
     pub duration_ms: u64,
     pub tools_offered: u64,
     pub tool_calls: u64,
@@ -456,6 +461,11 @@ impl RequestRecord {
             approval_id: None,
         }
     }
+}
+
+/// T3 red-test stub.
+pub fn provider_request_id(_value: &str) -> Option<String> {
+    None
 }
 
 /// `text` cut to at most `max` bytes on a character boundary.
@@ -572,6 +582,69 @@ mod tests {
         let got =
             serde_json::to_value(rec.event("chat-fixture", "codex", 1_793_000_000_000)).unwrap();
         assert_eq!(got, read("openai-responses.expected.json")[0]);
+    }
+
+    /// T3: the request record keeps the cache split, the stop reason, the
+    /// provider's request id and the time to the first byte, each `null`
+    /// when unknown; `inputTokens` stays the sum for old readers.
+    #[test]
+    fn t3_a_request_record_carries_the_rest_of_the_usage_block() {
+        let rec = RequestRecord {
+            id: "tap-req-c-1".into(),
+            api: Some(Api::AnthropicMessages),
+            upstream: "api.anthropic.com".into(),
+            model: "claude-x".into(),
+            status: Some(200),
+            input_tokens: Some(1212),
+            output_tokens: Some(40),
+            cache_read_tokens: Some(900),
+            cache_write_tokens: Some(300),
+            stop_reason: Some("tool_use".into()),
+            provider_request_id: Some("req_018EeWyXxfu5pfWkrYcMdjWG".into()),
+            first_byte_ms: Some(812),
+            duration_ms: 2400,
+            ..Default::default()
+        };
+        let d = rec.event("c", "claude-code", 0).detail;
+        assert_eq!(d["inputTokens"], 1212);
+        assert_eq!(d["cacheReadTokens"], 900);
+        assert_eq!(d["cacheWriteTokens"], 300);
+        assert_eq!(d["stopReason"], "tool_use");
+        assert_eq!(d["providerRequestId"], "req_018EeWyXxfu5pfWkrYcMdjWG");
+        assert_eq!(d["firstByteMs"], 812);
+        let d = RequestRecord::default().event("c", "claude-code", 0).detail;
+        for k in [
+            "cacheReadTokens",
+            "cacheWriteTokens",
+            "stopReason",
+            "providerRequestId",
+            "firstByteMs",
+        ] {
+            assert_eq!(d.get(k), Some(&Value::Null), "{k}");
+        }
+    }
+
+    /// Case 114 and C-G5-7: a provider request id is kept only as an id;
+    /// a header value that is not one is never kept.
+    #[test]
+    fn t3_only_an_id_shaped_value_is_a_provider_request_id() {
+        for ok in [
+            "req_018EeWyXxfu5pfWkrYcMdjWG",
+            "req_9f2c4e1b6a7d4c3e8f0a1b2c3d4e5f60",
+            "0b4f5f0e-6c1d-4b8e-9a43-0f1e2d3c4b5a",
+        ] {
+            assert_eq!(provider_request_id(ok).as_deref(), Some(ok));
+        }
+        for bad in [
+            "",
+            "Bearer sk-ant-oat01-SECRET",
+            "req_1, req_2",
+            "req_1\r\nx",
+            "req_\u{e9}",
+            &"r".repeat(129),
+        ] {
+            assert_eq!(provider_request_id(bad), None, "{bad:?}");
+        }
     }
 
     #[test]
