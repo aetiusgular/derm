@@ -1748,8 +1748,10 @@ fn run_io(argv: &[String], env: &RunEnv, filter: Option<StdioFilter>) -> Result<
             .iter()
             .take_while(|a| *a != "--")
             .any(|a| a == "--help" || a == "-h");
-        if !off::TEST_BUILD && !help && off::named(argv) {
-            return Err((1, format!("{}; not starting the harness", off::NOT_READY)));
+        if !help {
+            if let Some(why) = off::run_refusal(&off::THIS, argv) {
+                return Err((1, why));
+            }
         }
     }
     if let Some(early) = before_the_probes(argv) {
@@ -1786,6 +1788,16 @@ fn run_io(argv: &[String], env: &RunEnv, filter: Option<StdioFilter>) -> Result<
     let account = user::chat_account(a.boundary.name(), a.account.as_deref(), &home)?;
     // P3B-R4: on macOS the account comes from C1 the same way, before the
     // gate and the export, which both change for an account chat.
+    // G2b PA-13: a chat that names an account, for a harness this build
+    // does not open (in a build that opens some).
+    #[cfg(target_os = "macos")]
+    if let Some(why) = crate::agents::macos::off::harness_refusal(
+        &crate::agents::macos::off::THIS,
+        a.harness.id,
+        crate::agents::macos::off::named(argv),
+    ) {
+        return Err((1, why));
+    }
     #[cfg(target_os = "macos")]
     let mac_account = user::macos::wire::chat_account(
         a.boundary.name(),

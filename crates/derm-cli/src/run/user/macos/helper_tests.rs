@@ -78,6 +78,8 @@ struct Fake {
     prefs_uid: Option<u32>,
     /// G2b PA-6: `codex_home`'s arguments.
     codex_asked: Option<(String, String, String, Vec<String>)>,
+    /// G2b L-E (PA-13): the build the host says it is (a test build).
+    build: crate::agents::macos::off::Build<'static>,
 }
 
 impl Fake {
@@ -95,6 +97,10 @@ impl Fake {
         .unwrap();
         Fake {
             calls: vec![],
+            build: crate::agents::macos::off::Build {
+                test: true,
+                lifted: &[],
+            },
             fail: Fail::None,
             auid: PERSON,
             acct: Account {
@@ -156,6 +162,12 @@ impl Fake {
 }
 
 impl Host for Fake {
+    // G2b L-E (PA-13): the test build these tests read (a new method of
+    // the host; no assertion changed).
+    fn build(&self) -> crate::agents::macos::off::Build<'static> {
+        self.build
+    }
+
     fn clear_env(&mut self) {
         self.calls.push("clear_env".into());
     }
@@ -2770,4 +2782,29 @@ fn g2b_f_r5_root_macos_codex_line_takes_the_cache_root() {
         script.contains(&format!("1:*\"{words}\"*)")),
         "root-macos.sh's case does not match the helper's words"
     );
+}
+
+/// G2b L-E (PA-13): in a default build that lifts only Codex, the helper
+/// refuses a Claude Code chat start and sign-in by its readiness table,
+/// right after the harness's pin check and before anything is made or read
+/// for the account; the sign-out stays on.
+#[test]
+fn g2b_e_the_helper_holds_a_start_and_a_sign_in_to_the_table_after_the_pin() {
+    let only_codex = crate::agents::macos::off::Build {
+        test: false,
+        lifted: &["codex"],
+    };
+    let mut h = Fake::new();
+    h.build = only_codex;
+    let why = run(&mut h, &argv(true));
+    assert!(
+        why.contains("claude-code is G2b stage 1, which this build has not lifted"),
+        "{why}"
+    );
+    assert_eq!(h.calls, ["clear_env", "audit_uid", "account", "harness"]);
+    let mut h = Fake::new();
+    h.build = only_codex;
+    let why = run(&mut h, &login_args());
+    assert!(why.contains("G2b stage 1"), "{why}");
+    assert_eq!(h.calls, ["clear_env", "audit_uid", "account", "harness"]);
 }

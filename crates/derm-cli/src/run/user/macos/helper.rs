@@ -174,6 +174,9 @@ pub(crate) trait Host {
     /// root copy with this derm's pinned bytes, or in a test build its own
     /// stand-in; no pin refuses (`agents::macos::harness_pins`).
     fn harness(&mut self, program: &str) -> Result<(), String>;
+    /// G2b PA-13: the build whose readiness table the helper holds a chat
+    /// start and a sign-in to (`off::THIS`; a test's host makes its own).
+    fn build(&self) -> crate::agents::macos::off::Build<'static>;
     /// G2b PA-3, as root before anything is made for the chat: whether
     /// anything is at `path` (`lstat`, no link followed, never opened).
     fn managed_plist(&mut self, path: &str) -> Result<bool, String>;
@@ -735,6 +738,10 @@ fn run_steps(host: &mut dyn Host, argv: &[String]) -> Result<Never, String> {
     // G2a line 4: the harness's pin, as root, before anything is made or
     // read for the account.
     host.harness(&a.harness)?;
+    // G2b PA-13: then the build's readiness table.
+    if let Some(why) = table_refusal(&host.build(), launch::harness_entry(&a.harness)?.0) {
+        return Err(why);
+    }
     // G2a line 6: the bridge the profile admits is the caller's own.
     check_bridge(host, &a, caller)?;
     // G2b PA-3, as root before anything is made for the chat: managed
@@ -1146,6 +1153,15 @@ fn run_login(host: &mut dyn Host, argv: &[String]) -> Result<Never, String> {
     let (caller, acct) = caller_and_account(host, &a.account, &a.home)?;
     // G2a line 4: as a chat's.
     host.harness(&a.harness)?;
+    // G2b PA-13: a sign-in, as a chat's; a sign-out stays on in every
+    // build (C18 (b)).
+    let signs_out = crate::agents::harness::find(a.store_id)
+        .is_some_and(|h| !h.logout.is_empty() && ends_with(&a.words, h.logout));
+    if !signs_out {
+        if let Some(why) = table_refusal(&host.build(), a.store_id) {
+            return Err(why);
+        }
+    }
     same_real_path(host, "home", &a.home)?;
     same_real_path(host, "store", &a.store)?;
     match host.lstat(&a.store)? {
@@ -1322,9 +1338,11 @@ pub(crate) fn load_macos_registry() -> Result<crate::run::user::accounts::Regist
 /// `--present` and `--sweep-only` exit as their docs say.
 pub(crate) fn main(args: &[String]) -> std::process::ExitCode {
     use crate::agents::macos::off;
-    if !off::TEST_BUILD && !stays_on(args) {
-        eprintln!("derm-macos-account: refused: {}", off::NOT_READY);
-        return std::process::ExitCode::from(1);
+    if !off::THIS.any() {
+        if let Some(why) = off_refusal(&off::THIS, args) {
+            eprintln!("{why}");
+            return std::process::ExitCode::from(1);
+        }
     }
     let mut host = RealHost;
     let (code, why) = run_mode(&mut host, args);
@@ -1334,21 +1352,38 @@ pub(crate) fn main(args: &[String]) -> std::process::ExitCode {
     std::process::ExitCode::from(code)
 }
 
-/// G2b PA-13: the helper's refusal, before any step, of a line build `b`
-/// does not open: in a build that opens no account, every line but
-/// [`stays_on`]'s; else a chat start or a sign-in of a harness `b` does not
-/// open (a sign-out stays on).
+/// G2b PA-13: the helper's refusal of a line build `b` does not open. In a
+/// build that opens no account, every line but [`stays_on`]'s, before any
+/// step ([`main`]); else a chat start or a sign-in of a harness `b` does
+/// not open ([`table_refusal`], which the chat start and the sign-in run
+/// right after the harness's pin check; a sign-out stays on). A line that
+/// does not parse is left to the mode's own parse, which refuses it.
 pub(crate) fn off_refusal(
     b: &crate::agents::macos::off::Build<'_>,
     args: &[String],
 ) -> Option<String> {
-    // L-E red: the base's behaviour.
-    (!b.test && !stays_on(args)).then(|| {
-        format!(
+    if stays_on(args) {
+        return None;
+    }
+    if !b.any() {
+        return Some(format!(
             "derm-macos-account: refused: {}",
             crate::agents::macos::off::NOT_READY
-        )
-    })
+        ));
+    }
+    let id = match args.first().map(String::as_str) {
+        Some(LOGIN) => parse_login(&args[1..]).ok().map(|a| a.store_id),
+        _ => parse_args(args)
+            .ok()
+            .and_then(|a| launch::harness_entry(&a.harness).ok().map(|(id, _)| id)),
+    };
+    id.and_then(|id| table_refusal(b, id))
+}
+
+/// G2b PA-13: a chat start or a sign-in of harness `id` that build `b`
+/// does not open.
+pub(crate) fn table_refusal(b: &crate::agents::macos::off::Build<'_>, id: &str) -> Option<String> {
+    (!b.opens(id)).then(|| format!("derm-macos-account: refused: {}", b.not_ready(id)))
 }
 
 /// What the helper still does while macOS accounts are off (C18 (b)): the
@@ -1387,6 +1422,10 @@ fn mode_bits(mode: libc::mode_t) -> u32 {
 pub(crate) struct RealHost;
 
 impl Host for RealHost {
+    fn build(&self) -> crate::agents::macos::off::Build<'static> {
+        crate::agents::macos::off::THIS
+    }
+
     fn lstat(&mut self, path: &str) -> Result<Option<FileStat>, String> {
         use std::os::unix::fs::MetadataExt as _;
         match std::fs::symlink_metadata(path) {

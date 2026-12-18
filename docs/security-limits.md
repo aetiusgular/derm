@@ -98,3 +98,19 @@ The folder stays from one chat to the next, so every later chat of the project r
 What runs this way runs inside the chat's sandbox, as the agent account, with the reach any command in the chat already has. Another project's chats cannot read or write the folder, and derm's gate does not run through these tools.
 
 **What you can do.** Treat the cache folder as part of the project, as you treat its working folder. Before you approve a build, install or test command in a project, remember that an earlier chat of any harness may have changed what it runs.
+
+## On a Mac agent account, what derm does not wall off
+
+macOS agent accounts start only for the harnesses a build lifts, one stage at a time: Claude Code first, then Codex; Pi is refused until its own stage. `derm agents macos-ready` prints the table for the derm you run. In a chat on a Mac agent account, these stay open:
+
+- **Chats of one project see each other.** Every chat of a project runs as the same account, so a command in one chat can read another chat's process arguments, environment and open files. derm runs one project's chats at a time on an account, so what a chat can see this way is its own project's.
+- **DNS and ICMP are not held by the account's firewall.** The pf table keeps the account to loopback, but ICMP and the system's resolver are not covered, and a network extension in front of pf (a VPN client, say) may answer a DNS lookup. `derm run`'s start line says when DNS is open past pf.
+- **The harness's own process can carry its sign-in out.** In a chat, only `sandbox-exec` or the harness itself may run the harness program, so no other command can read the sign-in store through it. The harness's own process still reads the store, and what it does with what it read is held only by derm's gate on its tool calls.
+- **Codex's own edits.** Codex's `apply_patch` runs inside Codex itself, so it can write Codex's home (`.env`, `config.toml`) or move a sign-in file, and only derm's gate on its paths stands there, which lets a call through when it cannot ask you. Another chat of the same project can write Codex's `.env` in the moment between derm's check at the start and Codex's read of it.
+- **Codex's search of past sessions does not work:** it needs an `rg` program that the chat does not have.
+- **Managed settings that arrive during a chat are not seen.** derm refuses the start when Claude Code's or Codex's managed preferences are present, but one that arrives while a chat runs is read only at the next start.
+- **Claude Code's own `rg` can read the project's Claude Code config folder.** Claude Code runs its embedded `rg` as itself, which the rule above allows, so its Grep and Glob tools can read that folder, which no other command in the chat can.
+- **Claude Code's command shadows are gone.** The chat's shell snapshot folder is read-only, so Claude Code cannot save its `rg`, `find`, `grep`, `pkill` and `pgrep` shadows, and commands run the system's programs instead.
+- **Tools that write the account's own temporary or cache folder fail.** `mktemp` with no template, or with `-t`, writes the folder `confstr(_CS_DARWIN_USER_TEMP_DIR)` names whatever `TMPDIR` says, and the chat's sandbox refuses it, as it refuses any tool that writes that folder or `_CS_DARWIN_USER_CACHE_DIR`'s. derm sets `TMPDIR` to the chat's own folder: `mktemp "$TMPDIR/x.XXXXXX"` and tools that read `TMPDIR` work. derm does not widen the sandbox for it.
+
+**What you can do.** Run one project's chats at a time on an account, keep an account's projects to work you would let any of its chats see, and answer derm's asks about paths in a Codex chat's own home with care.

@@ -488,7 +488,7 @@ pub(crate) fn take_main(args: &[String], err: &mut dyn std::io::Write) -> u8 {
         let _ = writeln!(err, "derm agents: macos-harness-take is for macOS");
         return 2;
     }
-    if !super::off::TEST_BUILD {
+    if !super::off::THIS.any() {
         let _ = writeln!(err, "derm agents: {}", super::off::NOT_READY);
         return 1;
     }

@@ -1,10 +1,10 @@
-//! macOS agent accounts are off (Tony's C18 (b), 6 Dec 2026: "macOS account
-//! chats refuse at start and in the installer with 'not ready'"; goal G2
-//! turns them on). Decided when derm is built, by the Cargo feature
-//! `macos-accounts-test`: no flag, variable or setting opens them. What
-//! reads or removes an account stays: `derm agents list|status|check|
-//! logout`, the undo, and the root helper's `--present`, `--sweep-only` and
-//! sign-out.
+//! macOS agent accounts are off (Tony's C18 (b), 6 Dec 2026) but for the
+//! stages G2b's lift opens ([`LIFTED`], Tony's yes, line 10; none yet) and
+//! a test build (`macos-accounts-test`). Decided when derm is built: no
+//! flag, variable or setting opens them. The readiness table (PA-13) is
+//! [`Build`]. What reads or removes an account stays: `derm agents
+//! list|status|check|logout`, the undo, and the root helper's `--present`,
+//! `--sweep-only` and sign-out.
 
 #[cfg(all(feature = "macos-accounts-test", not(debug_assertions)))]
 compile_error!("macos-accounts-test is for tests: a release build never has it");
@@ -69,44 +69,107 @@ pub(crate) fn stage(harness: &str) -> Option<u8> {
 
 impl Build<'_> {
     /// Whether a macOS account chat of `harness` starts, and `harness`
-    /// signs in, in this build.
+    /// signs in, in this build: derm gates it there ([`GATED`]), and this is
+    /// a test build or the build lifts its stage.
     pub(crate) fn opens(&self, harness: &str) -> bool {
-        // L-E red: the base's behaviour (the lift is not read).
-        self.test && GATED.contains(&harness)
+        GATED.contains(&harness) && (self.test || self.lifted.contains(&harness))
     }
 
-    /// Whether this build makes, installs and offers an account at all.
+    /// Whether this build makes, installs and offers an account at all: it
+    /// opens some harness.
     pub(crate) fn any(&self) -> bool {
-        // L-E red: the base's behaviour.
-        self.test
+        STAGES.iter().any(|(h, _)| self.opens(h))
     }
 
     /// The refusal for a chat or a sign-in of `harness` this build does
-    /// not open.
+    /// not open: [`NOT_READY`], then why, naming its stage.
     pub(crate) fn not_ready(&self, harness: &str) -> String {
-        // L-E red: the base's words.
-        let _ = harness;
-        NOT_READY.to_string()
+        match (stage(harness), GATED.contains(&harness)) {
+            (Some(n), true) => {
+                format!("{NOT_READY}. {harness} is G2b stage {n}, which this build has not lifted")
+            }
+            (Some(n), false) => format!(
+                "{NOT_READY}. macOS account chats are not ready for {harness}: it is G2b stage \
+                 {n}, its own lift, and derm has no gate for it there yet, so its tool calls \
+                 would run unchecked. They are ready on Linux"
+            ),
+            (None, _) => format!(
+                "{NOT_READY}. macOS account chats are not ready for {harness}: derm has no gate \
+                 for it there. They are ready on Linux"
+            ),
+        }
     }
 
-    /// `derm agents macos-ready`: the readiness table, a line per stage.
+    /// `derm agents macos-ready`: the readiness table, a line per stage,
+    /// `<harness>: stage <n>, on|off (<why>)`.
     pub(crate) fn table(&self) -> String {
-        // L-E red: the base has no table.
-        String::new()
+        let mut out = String::from(
+            "# macOS agent accounts in this build, by G2b stage (each lifts on its own yes)\n",
+        );
+        for (h, n) in STAGES {
+            let why = if !GATED.contains(&h) {
+                "derm has no gate for it in a macOS account chat yet"
+            } else if self.test {
+                "a test build"
+            } else if self.lifted.contains(&h) {
+                "lifted"
+            } else {
+                "not lifted in this build"
+            };
+            let state = if self.opens(h) { "on" } else { "off" };
+            out.push_str(&format!("{h}: stage {n}, {state} ({why})\n"));
+        }
+        out
     }
+}
+
+/// `derm agents login`'s harness word: the first word after `login` that is
+/// not `--account` or its value.
+fn login_harness(rest: &[String]) -> Option<&str> {
+    let mut words = rest.iter();
+    while let Some(w) = words.next() {
+        if w == "--account" {
+            words.next();
+        } else if !w.starts_with("--account=") {
+            return Some(w);
+        }
+    }
+    None
 }
 
 /// `derm agents <args>` on macOS: the refusal before anything runs, if
-/// this build does not open what the words ask for.
+/// this build does not open what the words ask for. `add`,
+/// `macos-install` and `macos-harness-take` need a build that opens some
+/// harness; `login` needs one that opens the harness it names (a word that
+/// names no harness derm knows goes on to `login`'s own refusal, or is
+/// refused here in a build that opens none). Every other verb stays on.
 pub(crate) fn agents_refusal(b: &Build<'_>, args: &[String]) -> Option<String> {
-    // L-E red: the base's behaviour.
-    (!b.test && verb(args.first().map(String::as_str))).then(|| NOT_READY.to_string())
+    let first = args.first().map(String::as_str);
+    if first == Some("login") {
+        if let Some(h) = login_harness(&args[1..]) {
+            if stage(h).is_some() {
+                return (!b.opens(h)).then(|| b.not_ready(h));
+            }
+        }
+    }
+    (!b.any() && verb(first)).then(|| NOT_READY.to_string())
 }
 
 /// `derm run <argv>` on macOS, before anything else but help: the refusal
-/// of an account chat when this build opens none.
+/// of an account chat (`--account`, in any spelling) when this build opens
+/// none.
 pub(crate) fn run_refusal(b: &Build<'_>, argv: &[String]) -> Option<String> {
-    (!b.test && named(argv)).then(|| format!("{NOT_READY}; not starting the harness"))
+    (!b.any() && named(argv)).then(|| format!("{NOT_READY}; not starting the harness"))
+}
+
+/// `derm run`, once its words are read: the refusal of a chat that names
+/// an account (`named`) for a harness this build does not open, in a build
+/// that opens some ([`run_refusal`] refused the rest already). A chat that
+/// takes its account from `agents.default` is held by `wire::wrap`'s table
+/// check.
+pub(crate) fn harness_refusal(b: &Build<'_>, harness: &str, named: bool) -> Option<String> {
+    (named && !b.opens(harness))
+        .then(|| format!("{}; not starting the harness", b.not_ready(harness)))
 }
 
 /// The `derm agents` verbs that make an account or sign one in, and the

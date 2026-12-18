@@ -323,6 +323,10 @@ fn g2b_e_pa_17_a_chat_never_writes_the_account_home_or_its_home() {
         let mut line = ok.clone();
         let i = line.iter().position(|w| w == CACHE).expect("a write root");
         line[i] = bad.to_string();
-        assert!(parse_args(&line).is_err(), "{bad} as a write root");
+        let why = parse_args(&line).expect_err("refused");
+        assert!(
+            why.contains(&format!("{bad:?}")),
+            "{bad} as a write root: {why}"
+        );
     }
 }

@@ -43,7 +43,7 @@ pub(crate) fn chat_account(
     }
     use crate::agents::macos::install::{agents_path, Os};
     let file = Path::new(agents_path(Os::MacOs));
-    if !crate::agents::macos::off::TEST_BUILD {
+    if !crate::agents::macos::off::THIS.any() {
         let accounts = match std::fs::symlink_metadata(file) {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(0),
             _ => accounts::load_registry(file, Path::new("/"), 0, Os::MacOs)
@@ -149,44 +149,44 @@ fn harness_of(launch: &Plan) -> Result<(&'static str, &'static str), String> {
         })
 }
 
-/// The harnesses derm's gate runs for in a macOS account chat: Claude Code,
-/// by derm's `--settings` block, and Codex. An allowlist, so a harness added to
-/// [`launch::HARNESSES`] refuses until it has a gate here.
-/// G2b (PA-6 to PA-8, PA-18): Codex too, by derm's hooks on its own command
-/// line ([`codex_gate`]); its lift in a default build is L-E's (PA-9).
-const GATED: [&str; 2] = ["claude-code", "codex"];
-
-/// What a macOS account chat is not ready for (M1-4's review). M15R-1: a
-/// harness with no derm gate; `--ungated` does not open one here. M15R-2: a
-/// proxy in the plan; the broker does not know a macOS account, so its
-/// derm-egress would admit every host past pf. `route`: the chat's own
-/// sign-in route's variables (G2b PA-10), the only proxy it may hold.
+/// What a macOS account chat is not ready for (M1-4's review), in a test
+/// build: [`ready_in`] with the test build's table.
+#[cfg(test)]
 fn ready(
     id: &str,
     plan_env: &[(String, String)],
     route: &[(String, String)],
 ) -> Result<(), String> {
-    if !GATED.contains(&id) {
-        return Err(format!(
-            "derm run: macOS account chats are not ready for {id}: derm has no gate for it there \
-             yet, so its tool calls would run unchecked. They are ready on Linux; on macOS only \
-             claude-code and codex start as an account"
-        ));
-    }
-    proxy_ready(plan_env, route)
+    use crate::agents::macos::off::Build;
+    ready_in(
+        &Build {
+            test: true,
+            lifted: &[],
+        },
+        id,
+        plan_env,
+        route,
+    )
 }
 
-/// [`ready`] in build `b` (G2b PA-13): a harness `b` does not open refuses
-/// with its stage's words.
+/// What a macOS account chat is not ready for in build `b` (M1-4's review;
+/// G2b PA-13). M15R-1: a harness `b` does not open, by its readiness table
+/// (`off::GATED`, an allowlist: a harness with no derm gate there refuses in
+/// every build, and `--ungated` does not open one here; and a default build
+/// opens only the stages it lifts). M15R-2: a proxy in the plan; the broker
+/// does not know a macOS account, so its derm-egress would admit every host
+/// past pf. `route`: the chat's own sign-in route's variables (G2b PA-10),
+/// the only proxy it may hold.
 pub(crate) fn ready_in(
     b: &crate::agents::macos::off::Build<'_>,
     id: &str,
     plan_env: &[(String, String)],
     route: &[(String, String)],
 ) -> Result<(), String> {
-    // L-E red: the base's behaviour (the build is not read).
-    let _ = b;
-    ready(id, plan_env, route)
+    if !b.opens(id) {
+        return Err(format!("derm run: {}", b.not_ready(id)));
+    }
+    proxy_ready(plan_env, route)
 }
 
 /// G2b PA-10: the only proxy a macOS account chat may hold is its own
@@ -383,7 +383,7 @@ pub(crate) fn wrap(launch: &mut Plan, w: &Wrap<'_>) -> Result<Value, (u8, String
     // G2b PA-1: a chat a program drives is refused first, by the words
     // Linux refuses it with, whatever the readiness table says.
     driven_refusal(store_id, w.words).map_err(|why| (1, why))?;
-    ready(store_id, &launch.env_set, &[]).map_err(fail)?;
+    ready_in(&w.build, store_id, &launch.env_set, &[]).map_err(fail)?;
     if store_id == "claude-code" {
         claude_words(launch, w)?;
     }

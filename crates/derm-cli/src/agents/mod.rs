@@ -241,13 +241,16 @@ pub type Record = std::sync::Arc<dyn Fn(&derm_core::event::Event) -> Result<(), 
 
 pub fn main(args: &[String]) -> u8 {
     let verb = args.first().map(String::as_str);
-    if verb == Some(macos::off::ASK) && args.len() == 1 && macos::off::TEST_BUILD {
+    // G2b PA-13: a build that opens a macOS account for some harness (a
+    // test build, or a default build with a lifted stage) answers the
+    // installer's ask.
+    if verb == Some(macos::off::ASK) && args.len() == 1 && macos::off::THIS.any() {
         println!("{}", macos::off::ASK);
         return 0;
     }
     #[cfg(target_os = "macos")]
-    if !macos::off::TEST_BUILD && macos::off::verb(verb) {
-        eprintln!("derm agents: {}", macos::off::NOT_READY);
+    if let Some(why) = macos::off::agents_refusal(&macos::off::THIS, args) {
+        eprintln!("derm agents: {why}");
         return 1;
     }
     let home = std::env::var("HOME").unwrap_or_default();
@@ -296,7 +299,7 @@ pub fn main(args: &[String]) -> u8 {
 /// password itself).
 pub(crate) fn add_asked(slug: &str, label: &str) -> u8 {
     #[cfg(target_os = "macos")]
-    if !macos::off::TEST_BUILD {
+    if !macos::off::THIS.any() {
         eprintln!("derm agents: {}", macos::off::NOT_READY);
         return 1;
     }
@@ -632,6 +635,11 @@ pub(crate) fn run(ctx: &mut Ctx<'_>, args: &[String]) -> u8 {
     if verb == Some("macos-harness-pins") && args.len() == 1 {
         use macos::harness_pins::{pins_here, pins_text};
         let _ = write!(ctx.out, "{}", pins_text(&pins_here()));
+        return 0;
+    }
+    // G2b PA-13: the readiness table, a line per stage, in every build.
+    if verb == Some("macos-ready") && args.len() == 1 {
+        let _ = write!(ctx.out, "{}", macos::off::THIS.table());
         return 0;
     }
     if verb == Some("macos-harness-take") {

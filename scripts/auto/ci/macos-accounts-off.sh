@@ -171,9 +171,12 @@ undo >/dev/null
 
 # An account a test build made (as derm-m1 on Tony's Mac).
 sh "$PKG/install.sh" --account "$SLUG" --subscription CI --derm "$DERM_CI_DERM_TEST" ${HCARGS[@]+"${HCARGS[@]}"} --yes >"$S/install.out" 2>&1 && ok "a test build's install: exit 0" || { bad "a test build's install"; tail -6 "$S/install.out"; }
+# G2b L-E: with a lifted stage these are lifted_checks' (I until the lift).
+if [ -z "$LIFTED" ]; then
 runs "an account is here"
 off "an account is here: no --account, no default" derm "$D" run claude-code --boundary none --no-daemon
 off "install.sh over it with a default build" sh "$PKG/install.sh" --account "$SLUG" --subscription CI --derm "$D" --yes
+fi
 # The default build as the root copies too: what it still does there.
 for f in derm derm-macos-account; do install -o root -g wheel -m 0755 "$D" "$LIB/bin/$f"; done
 shasum -a 256 "$LIB/bin/derm" "$LIB/bin/derm-macos-account" "$LIB/agent-user/uninstall.sh" >"$REG/install.sha256"
