@@ -5,12 +5,13 @@
 //!   cargo build -p derm-tap --example tap_dev
 //!   tap_dev --token <64 hex> --chat <id> --harness <id> --records <file>
 //!           --upstream <key>=<base>[,local] ... [--content <dir> --days <n>]
-//!           [--launch <harness>]
+//!           [--row '<the harness's preset row, JSON>']
 //!
-//! It prints `listening <endpoint>` on its first line; with `--launch`, a
-//! second line holds the JSON of `derm_tap::launch` for that harness's row
-//! as `derm run` would build it (read from the preset table passed with
-//! `--row`). It stops when its stdin closes.
+//! It prints `listening <endpoint>` on its first line; with `--row`, a
+//! second line holds the JSON of `derm_tap::launch` for that preset row
+//! as `derm run` would build it. There is no `--launch`: an argument it
+//! does not know stops it. Any `--upstream` replaces the whole built-in
+//! table. It stops when its stdin closes.
 
 use std::collections::BTreeMap;
 use std::io::{BufRead, Write};

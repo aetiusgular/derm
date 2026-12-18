@@ -1223,7 +1223,7 @@ fn one_anthropic_request(rig: &Rig) -> Value {
 /// waits 1.5 s (`PAUSE`), then the rest: the first byte comes at least a
 /// second before the end.
 #[test]
-fn b1_first_byte_comes_before_a_pause_in_the_body_not_at_its_end() {
+fn b1_hand_shaped_stand_in_first_byte_comes_before_a_pause_in_the_body_not_at_its_end() {
     let rig = rig(vec![sse_reply(timed_stream(1), false)], false, None);
     let d = one_anthropic_request(&rig);
     let first = d["firstByteMs"].as_u64().expect("firstByteMs");
@@ -1236,7 +1236,7 @@ fn b1_first_byte_comes_before_a_pause_in_the_body_not_at_its_end() {
 /// upstream sends its head, waits 1.5 s, then the body: `firstByteMs` is
 /// at least a second, never 0.
 #[test]
-fn b1_first_byte_counts_a_pause_before_the_body() {
+fn b1_hand_shaped_stand_in_first_byte_counts_a_pause_before_the_body() {
     let rig = rig(vec![sse_reply(timed_stream(0), false)], false, None);
     let d = one_anthropic_request(&rig);
     let first = d["firstByteMs"].as_u64().expect("firstByteMs");
@@ -1248,7 +1248,7 @@ fn b1_first_byte_counts_a_pause_before_the_body() {
 /// (openai-python 3.73.0 `_response.py:282`), not `request-id`.
 /// Hand-shaped chunks in llama.cpp's recorded usage form.
 #[test]
-fn b3_a_chat_completions_reply_takes_its_id_from_x_request_id() {
+fn b3_hand_shaped_stand_in_a_chat_completions_reply_takes_its_id_from_x_request_id() {
     let chunks = [
         json!({"model":"qwen27b-q4","choices":[{"index":0,"delta":{"role":"assistant","content":"ok"}}]}),
         json!({"choices":[{"index":0,"delta":{},"finish_reason":"stop"}],"usage":{"completion_tokens":3,"prompt_tokens":50,"total_tokens":53,"prompt_tokens_details":{"cached_tokens":32}}}),
@@ -1297,7 +1297,7 @@ fn b3_a_chat_completions_reply_takes_its_id_from_x_request_id() {
 /// Review B B4: a stream cut after `message_start` keeps, end to end, the
 /// id and the first byte, has no stop reason, and is `incomplete`.
 #[test]
-fn b4_a_cut_stream_keeps_the_id_and_first_byte_and_has_no_stop_reason() {
+fn b4_hand_shaped_stand_in_a_cut_stream_keeps_the_id_and_first_byte_and_has_no_stop_reason() {
     let pieces = anthropic_tool_stream()[..3].to_vec();
     let rig = rig(
         vec![Reply {
@@ -1346,7 +1346,7 @@ const F1_GATEWAY: &str = "gwlive_Zq7Xw3Lp9mT2vBZq7Xw3Lp9mT2vBZq7Xw3Lp9mT2vBZq7Xw
 /// credential as `request-id` (a debug proxy, a local gateway) gets
 /// nothing into the record, bare key or not.
 #[test]
-fn f1_an_upstream_that_echoes_the_key_as_request_id_records_no_id() {
+fn f1_hand_shaped_stand_in_an_upstream_that_echoes_the_key_as_request_id_records_no_id() {
     assert!(F1_OAUTH.len() >= 100 && F1_OAUTH.len() <= 128);
     let reply = |id: &'static str| Reply {
         status: 200,
