@@ -1,6 +1,7 @@
 """Which installs derm's gate reads in a shell text, and so which
 `install.call` records it must have written: derm's own parser
-(crates/derm-core/src/installs/parse.rs at ff625db), in Python, for tapcmp's
+(crates/derm-core/src/installs/parse.rs at main 0348587d, with the
+here-document cutting of shell_text.rs it calls), in Python, for tapcmp's
 judge (C22V-1). The lists are that file's. The self-test runs derm's own cases
 (contracts/fixtures/installs) through it, so a change there shows here.
 
@@ -21,7 +22,8 @@ CORE = "/crates/derm-core/src/"
 CLI = "/crates/derm-cli/src/"
 # sha256 of what this file is a port of: a whole file, or one function of it.
 PORTED = {
-    (CORE + "installs/parse.rs", None): "2feaf08c93758d8b7626090e821027bc7471962679b5c760c718a0f96ac6a5d9",
+    (CORE + "installs/parse.rs", None): "6c613b8db0a546be2ddbd78e07088adb7d7c43568649022dc9c50556dd05b372",
+    (CORE + "shell_text.rs", None): "1d6800f18e5e61c4e20c52b03712f8a8ad702c4575cc48806515001ff9f35f23",
     (CORE + "policy.rs", "fold_text"): "146683d6bd6551f85a1bc365058e0be78568a5e2e19e336a26210678c0438d64",
     (CORE + "policy.rs", "decode_escapes"): "71a0029b42a46e0ab859bfff6dfa57754eff47e57b17f78b06e8e8285cb9ac35",
     (CORE + "installs/mod.rs", "install_call_details"): "b21c7c23c8fc770ec3b3b519d7c97084459f7f3f8d326f78ea6e46fde24f8ebe",
@@ -236,9 +238,115 @@ STDIN, SPACE = "\0stdin\0", " \t\n\v\f\r"
 MOST = 8  # records for one call (gate/core.rs:32)
 
 
+def delimiter(text, n):
+    """shell_text.rs `delimiter`: the word after `<<` or `<<-` without its quotes, and where it ends."""
+    out, quote = "", None
+    while n < len(text):
+        c = text[n]
+        if quote:
+            if c == quote:
+                quote = None
+            else:
+                out += c
+        elif c in "'\"":
+            quote = c
+        elif c == "\\":
+            if n + 1 < len(text):
+                out += text[n + 1]
+                n += 1
+        elif c in " \t\n;&|<>()":
+            break
+        else:
+            out += c
+        n += 1
+    return out, n
+
+
+def cut_up(text, cut=False, depth=0):
+    """shell_text.rs `segments`, each with whether it runs to the end of the
+    text. Of a text cut short, a body's last line has no newline the text
+    does not have."""
+    outer, bodies, pending, quote, start, n = [], [], [], None, True, 0
+    while n < len(text):
+        c = text[n]
+        if quote:
+            outer.append(c)
+            if quote == '"' and c == "\\" and n + 1 < len(text):
+                outer.append(text[n + 1])
+                n += 2
+                continue
+            quote = None if c == quote else quote
+            n += 1
+            continue
+        if c == "\\":
+            outer.append(text[n:n + 2])
+            n, start = n + 2, False
+            continue
+        if c == "#" and start:
+            end = text.find("\n", n) % (len(text) + 1)
+            outer.append(text[n:end])
+            n = end
+            continue
+        if text.startswith("<<<", n):  # a here-string
+            while text[n:n + 1] == "<":
+                outer.append("<")
+                n += 1
+            start = True
+            continue
+        if text.startswith("<<", n):
+            at = n + 2 + (text[n + 2:n + 3] == "-")
+            while text[at:at + 1] in (" ", "\t"):
+                at += 1
+            delim, end = delimiter(text, at)
+            outer.append(text[n:end])
+            pending += [(delim, text[n + 2:n + 3] == "-")] if delim else []
+            n, start = end, False
+            continue
+        if c == "\n" and pending:
+            outer.append(c)
+            n += 1
+            for delim, strip in pending:
+                body, whole = [], False
+                while n < len(text):
+                    end = text.find("\n", n) % (len(text) + 1)
+                    line, n = text[n:end], min(end + 1, len(text))
+                    if (line.lstrip("\t") if strip else line) == delim:
+                        whole = True
+                        break
+                    body.append(line + "\n" * (end < len(text) or not cut))
+                bodies.append(("".join(body), not whole))
+            pending, start = [], True
+            continue
+        if c in "'\"":
+            quote = c
+        outer.append(c)
+        start = c in " \t\n;&|()<>"  # not \r: bash reads it as part of a word
+        n += 1
+    out = [("".join(outer), not any(last for _, last in bodies))]
+    for body, last in bodies:
+        out += [(s, last and end) for s, end in cut_up(body, cut, depth + 1)] if depth < 4 else [(body, last)]
+        lines = [x.removesuffix("\r") for x in body.split("\n")]  # Rust's str::lines
+        lines = lines[:-1] if lines[-1] == "" else lines
+        out += [(x, last and k == len(lines) - 1 and not body.endswith("\n")) for k, x in enumerate(lines)]
+    return out
+
+
+def segments(text):
+    """shell_text.rs `segments`: the text without its here-document bodies,
+    then every body, then every body line."""
+    return [s for s, _ in cut_up(text)]
+
+
 def commands(text, cut=False):
-    """Simple commands, each a list of words. Of a text cut short, without the
-    last: more of it may follow."""
+    """Simple commands, each a list of words (parse.rs `commands`): of each
+    segment, split on its own. Of a text cut short, without the last of what
+    runs to the cut: more of it may follow."""
+    return [c for s, end in cut_up(text, cut) for c in commands_in(s, cut and end)]
+
+
+def commands_in(text, cut=False):
+    """parse.rs `commands_in`: one segment's simple commands. Of a text cut
+    short, without the last."""
     out, words, word, quote, skip, n = [], [], None, None, False, 0
 
     def end_word():
@@ -261,8 +369,15 @@ def commands(text, cut=False):
         if quote:
             if c == quote:
                 quote = None
+            elif quote == '"' and c == "\\" and text[n + 1:n + 2] in ("$", "`", '"', "\\", "\n"):
+                word += text[n + 1].strip("\n")
+                n += 1
             else:
                 word += c
+        elif c == "\\":  # escapes the next character; a backslash-newline joins lines
+            if text[n + 1:n + 2] != "\n":
+                word = (word or "") + (text[n + 1:n + 2] or c)
+            n += 1
         elif c in "'\"":
             quote, word = c, word or ""
         elif c == "#" and word is None:

@@ -2335,12 +2335,20 @@ class TapCmp(unittest.TestCase):
             ("installs/mod.rs", ".take(256)", ".take(8)"),
             ("../../derm-cli/src/gate/core.rs", ".take(MAX_INSTALL_RECORDS)", ".take(9)"),
             ("../../derm-cli/src/gate/core.rs", "MAX_INSTALL_RECORDS: usize = 8", "MAX_INSTALL_RECORDS: usize = 9"),
+            ("shell_text.rs", "const MAX_DEPTH: usize = 4;", "const MAX_DEPTH: usize = 3;"),
             ("installs/parse.rs", None, None),
+            ("shell_text.rs", None, None),
         ):
             with self.subTest(name, new=new), tempfile.TemporaryDirectory() as d, mock.patch.object(st.di, "SRC", d):
                 for f in ("installs", "../../derm-cli/src/gate"):
                     os.makedirs(os.path.normpath(f"{d}/{core}{f}"))
-                for f in ("installs/parse.rs", "policy.rs", "installs/mod.rs", "../../derm-cli/src/gate/core.rs"):
+                for f in (
+                    "installs/parse.rs",
+                    "shell_text.rs",
+                    "policy.rs",
+                    "installs/mod.rs",
+                    "../../derm-cli/src/gate/core.rs",
+                ):
                     text = (REPO / core / f).read_text()
                     if f == name and old:
                         self.assertIn(old, text)
@@ -2398,6 +2406,64 @@ class TapCmp(unittest.TestCase):
                     self.assertEqual(got, want)
                 texts += 1
         self.assertGreaterEqual(texts, 120)
+
+    def test_c22w2_here_document_bodies_and_backslashes_are_read_as_derm_reads_them(self):
+        """derm's parser at main 0348587d (ff32e233, G6 part 0): a here-document's
+        body is taken out and split on its own, as one text and line by line
+        (shell_text.rs `segments`), so a quote in it cannot hide the lines
+        after it; a backslash escapes as bash's does. Each want is what derm's
+        own parse_installs gave for the text (cargo test on 0348587d, 18 Dec 2026)."""
+        pip, npm = ("pip", "add", False), ("npm", "add", False)
+        for text, want in (
+            ("cat > /tmp/n <<'eof'\nit's\neof\nnpm install left-pad", [(*npm, [("left-pad", None)], [])]),
+            ("bash <<eof\npip install requests\neof", [(*pip, [("requests", None)], [])] * 2),
+            ("npm install left\\-pad", [(*npm, [("left-pad", None)], [])]),
+            ("npm install \\\nleft-pad", [(*npm, [("left-pad", None)], [])]),
+            ('npm install "a\\"b" left-pad', [(*npm, [("left-pad", None)], ["spec"])]),
+            ('npm install "left\\pad"', [(*npm, [], ["spec"])]),
+            ("npm install x\\", [(*npm, [], ["spec"])]),
+            ("cat <<eof\nnpm install a\nnpm install b", [(*npm, [(x, None)], []) for x in "abab"]),
+            (
+                "cat <<a\ncat <<b\nyarn add c\nb\na\npnpm add d",
+                [("pnpm", "add", False, [("d", None)], [])] + [("yarn", "add", False, [("c", None)], [])] * 3,
+            ),
+            (
+                'cat <<"e f"\nnpm i z\ne f\nbun add w',
+                [("bun", "add", False, [("w", None)], [])] + [(*npm, [("z", None)], [])] * 2,
+            ),
+            ("echo 'a<<b' # <<x\nls", []),
+        ):
+            with self.subTest(text=text):
+                got = [(x["manager"], x["form"], x["global"], x["packages"], x["unseen"]) for x in st.di.read(text)]
+                self.assertEqual(got, want)
+        # shell_text.rs's own tests.
+        s = st.di.segments("cat > /tmp/n <<'eof'\nit's\neof\nrm -rf /etc\necho 'x'")
+        self.assertEqual(s[0], "cat > /tmp/n <<'eof'\nrm -rf /etc\necho 'x'")
+        self.assertIn("it's\n", s)
+        self.assertIn("it's", s)
+        self.assertEqual(st.di.segments("echo 'a<<b' # <<x\nls"), ["echo 'a<<b' # <<x\nls"])
+        self.assertEqual(st.di.segments("cat <<< 'x'\nls"), ["cat <<< 'x'\nls"])
+        s = st.di.segments("cat <<'a' <<-b\nx\na\n\ty\n\tb\nls")
+        self.assertEqual(s[0], "cat <<'a' <<-b\nls")
+        self.assertIn("x\n", s)
+        self.assertIn("\ty\n", s)
+        s = st.di.segments("cat <<eof\n$x\nrm -rf /")
+        self.assertEqual(s[0], "cat <<eof\n")
+        self.assertIn("rm -rf /", s)
+
+    def test_c22w2_a_text_cut_short_in_a_body_reads_only_its_whole_commands(self):
+        """A body that runs to the cut has its last line cut too, in the body and
+        as a line: what follows the cut may have more of it."""
+        for text, want in (
+            ("cat <<eof\nnpm install a\nnpm install b", ["a", "a"]),
+            ("cat <<eof\nnpm install a\nnpm install b\n", ["a", "b", "a", "b"]),
+            ("cat <<eof\nnpm i a\neof\nnpm i b", ["a", "a"]),
+            ("cat <<eof\nnpm i a\neof\nnpm i b\n", ["b", "a", "a"]),
+            ("cat <<e\nx <<i\nnpm i q", []),
+            ("cat <<e\nnpm i q \\", []),
+        ):
+            with self.subTest(text=text):
+                self.assertEqual([p for x in st.di.read(text, cut=True) for p, _ in x["packages"]], want)
 
     def test_c22v3_two_calls_at_once_recorded_the_wrong_way_round(self):
         """The first is recorded as refused, and its hook allowed it. Root can
