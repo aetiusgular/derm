@@ -81,3 +81,18 @@ If two Claude Code chats run on the same agent account at the same time, one can
 A Claude Code or Codex chat that another program drives does not start on an agent account. Your own Claude Code chats on an account are as before: a chat beside one can still leave an organization's settings file there, and derm sees it only at the next start.
 
 **What you can do.** Run one chat at a time on an agent account.
+
+## On Linux, what a program reads and writes through io_uring is not recorded
+
+io_uring lets a program queue file and network work without the system calls auditd watches. derm's audit rules file has `always,io_uring` rules, so the opens, renames, deletes, links and connects a program makes through io_uring are recorded and credited to the call that made them, as their system calls are. But Linux does not audit io_uring's reads and writes themselves (on kernel 7.0 the kernel skips them: `READ`, `WRITE`, `SEND`, `RECV` and others carry `audit_skip`). derm records that a file was opened through io_uring, not what was read from it or written to it, and not how much.
+
+Also on io_uring, and because the kernel's record does not say:
+
+- An open is recorded as a write, whatever its flags: the record does not show whether the file was opened to read or to write. A read through io_uring shows as a write (`flagsKnown: false`), and a read of a secret file through io_uring is not told apart as a read.
+- An open, rename or connect that failed is recorded as made: the record gives the queued call's return, not its result.
+- A name relative to a folder is not placed in your project, even when it is in it: the record does not give the folder the program named. Such a write is flagged as a write outside.
+- On kernels before 7.0, a file created through io_uring is recorded without its name (`?(null)`).
+- A connect that io_uring hands to a worker thread is recorded without its address (`?:0`).
+- The rules need kernel 5.16 or later and an auditd built with io_uring support (Ubuntu's 24.04 and later are). Rules files made by derm before this release do not have them: print and install the rules file again.
+
+**What you can do.** On Linux, run agents under `--boundary srt` where your harness allows it: its filter refuses io_uring altogether on x86_64 and aarch64. Read an io_uring write's record as "this file was opened", not "this file was changed".
