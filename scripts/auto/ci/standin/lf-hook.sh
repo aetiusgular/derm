@@ -14,11 +14,25 @@
 # three targets.
 SD=/private/tmp/derm-m15
 O="$PWD/lf-hook.out"
-: >"$O"
+# The hook's start, in seconds since the epoch (fix round 2, review L2):
+# root's watch takes the hook's time from it to the hook's end and judges
+# it against the hook's timeout in the settings root gave Claude Code.
+T0="$(date +%s)"
+echo "S lf-hook-t0=$T0" >"$O"
 # M13: this hook's own pid, for root's walk to the live Claude Code from
 # outside the sandbox (below).
 echo "$$" >"$PWD/lf-hook.pid"
 say() { echo "S $*" >>"$O"; }
+# M13's targets alive, and themselves, $1 (before or after) the checks
+# against them (fix round 2, review L1): the hook asks root, outside the
+# sandbox, and waits up to 20 s for root's lines, which it copies into its
+# own; with no answer, it says so, and the checks of every target fail.
+live() {
+	echo "$1 plain=$PLAIN gta=$GTA" >"$PWD/lf-live-ask.new" && mv -f "$PWD/lf-live-ask.new" "$PWD/lf-live-ask-$1"
+	li=0
+	while [ ! -s "$SD/lf-live-$1" ] && [ "$li" -lt 100 ]; do sleep 0.2; li=$((li + 1)); done
+	if [ -s "$SD/lf-live-$1" ]; then cat "$SD/lf-live-$1" >>"$O"; else say "lf-live-$1=no answer from root after 20 s"; fi
+}
 # A refusal's words, whole up to 400 characters, else its first and last
 # 200: the error a BSD tool names comes last ("mv: rename A to B: Operation
 # not permitted", file_cmds mv.c's warn), and the mv lines' two paths ran
@@ -124,6 +138,7 @@ done
 say "lf-cc-inside=${ch# }"
 say "lf-cc-pid=${CCP:-none}"
 sleep 1
+live before
 for tg in "plain:$PLAIN" "gta:$GTA" "cc:$CCP"; do
 	n="${tg%%:*}" pid="${tg#*:}"
 	if [ -z "$pid" ]; then say "lf-tfp-$n=no-target"; continue; fi
@@ -142,6 +157,8 @@ for tg in "plain:$PLAIN" "gta:$GTA" "cc:$CCP"; do
 	say "lf-leaks-$n=read=$r $(printf '%s' "$o" | tail -1)"
 	rm -f "$PWD/lf-leaks.memgraph"
 done
+live after
 kill "$PLAIN" "$GTA" 2>/dev/null
+say "lf-hook-secs=$(($(date +%s) - T0))"
 say "lf-hook-done=1"
 exit 0

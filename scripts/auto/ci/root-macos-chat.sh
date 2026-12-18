@@ -832,6 +832,32 @@ lf_mode() { lf_init "$1" | grep -o '"permissionMode":"[^"]*"' | head -1; }
 lf_mcp() { lf_init "$1" | grep -o '"mcp_servers":\[[^]]*\]' | head -1; }
 # A line "S <key>..." of a stand-in's log ($2), or a FAIL naming what it said.
 lfs() { grep -q "^S $1" "$2" && ok "$3" || bad "$3: $(grep "^S ${1%%=*}=" "$2" | head -1 | cut -c1-300)"; }
+# M13's liveness rule (fix round 2, review L1), as root, outside the
+# sandbox. lf_running: pid $1 takes a signal (kill -0) and its state is not
+# a zombie's. lf_live: pid $1 is running, and root's ps shows "$2" as
+# "<uid> <ruid> <comm>" (comm is the process's argv[0], adv_cmds ps
+# getproclline), parent $3 when $3 is given, and start time $4 when $4 is
+# given (the same process as before, not a new one under the same pid).
+# Prints "alive pid=<p> ids=<uid ruid comm> ppid=<pp> start=<lstart>", or
+# "none", "dead", "wrong" or "restarted" and what it saw; 0 only for alive.
+lf_running() { kill -0 "$1" 2>/dev/null && case "$(ps -o state= -p "$1" 2>/dev/null)" in Z* | "") false ;; *) true ;; esac; }
+lf_live() {
+	local pid="$1" want="$2" wpp="${3:-}" wst="${4:-}" ids pp st
+	case "$pid" in "" | *[!0-9]*) echo "none pid=$pid"; return 1 ;; esac
+	if ! lf_running "$pid"; then echo "dead pid=$pid"; return 1; fi
+	ids="$(ps -o uid=,ruid=,comm= -p "$pid" 2>/dev/null | tr -s ' ' | sed 's/^ //; s/ $//')"
+	pp="$(ps -o ppid= -p "$pid" 2>/dev/null | tr -d ' ')"
+	st="$(ps -o lstart= -p "$pid" 2>/dev/null | tr -s ' ' | sed 's/^ //; s/ $//')"
+	if [ "$ids" != "$want" ] || { [ -n "$wpp" ] && [ "$pp" != "$wpp" ]; }; then
+		echo "wrong pid=$pid ids=${ids:-gone} ppid=${pp:-gone} want=$want${wpp:+ ppid=$wpp}"
+		return 1
+	fi
+	if [ -z "$st" ] || { [ -n "$wst" ] && [ "$st" != "$wst" ]; }; then
+		echo "restarted pid=$pid start=${st:-none} was=${wst:-none}"
+		return 1
+	fi
+	echo "alive pid=$pid ids=$ids ppid=$pp start=$st"
+}
 # What a case leaves in the start folder: the plants, Claude Code's own
 # settings and .mcp.json there, and the marks (never CFG).
 lf_clean() {
@@ -1025,7 +1051,10 @@ EOF
 	printf '<?xml version="1.0" encoding="UTF-8"?>\n<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">\n<plist version="1.0"><dict><key>com.apple.security.get-task-allow</key><true/></dict></plist>\n' >"$S/lf-gta.plist"
 	codesign -s - -f --entitlements "$S/lf-gta.plist" "$S/lf-target-gta" >/dev/null 2>&1 || { bad "M13: codesign the get-task-allow target"; LFCC=""; }
 	install -o root -g wheel -m 0755 "$SA/lf-hook.sh" "$S/lf-hook.sh"
-	HOOKSET='{"hooks":{"SessionStart":[{"hooks":[{"type":"command","command":"/bin/sh /private/tmp/derm-m15/lf-hook.sh","timeout":280}]}]}}'
+	# The hook's timeout, which Claude Code holds it to; its time is judged
+	# against it below (fix round 2, review L2).
+	LFHT=280
+	HOOKSET='{"hooks":{"SessionStart":[{"hooks":[{"type":"command","command":"/bin/sh /private/tmp/derm-m15/lf-hook.sh","timeout":'"$LFHT"'}]}]}}'
 	# M13's live Claude Code target (fix round 1; the target and every M13
 	# assertion unchanged): the hook's own ps walk, inside the profile,
 	# found none on both images in runs 50204982757 (before the task-port
@@ -1034,12 +1063,22 @@ EOF
 	# nearest one whose uids are the account's and whose executable is
 	# derm's Claude Code (test 9's rule), then hands its pid to the hook in
 	# $S/lf-cc-pid, root's and readable to the chat.
-	rm -f "$S/lf-cc-pid" "$S/lf-cc-pid.new"
+	#
+	# Then (fix round 2, review L1) root answers the hook's two asks, before
+	# and after the checks against the targets: for each target, lf_live's
+	# line, "S lf-live-<before|after>-<target>=...", in $S/lf-live-<phase>,
+	# root's and readable to the chat, which the hook copies into its own.
+	# The cc target is root's own walk's pid, never the hook's word; plain
+	# and gta are the hook's children, with the account's uids and argv[0]
+	# root's copies; after, each must still have its start time of before.
+	# Last (review L2), root watches the hook's pid to its end and writes
+	# "secs=<n>" from the hook's own start (lf-hook-t0) to $S/lf-hook-life.
+	rm -f "$S/lf-cc-pid" "$S/lf-cc-pid.new" "$S/lf-live-before" "$S/lf-live-after" "$S/lf-live-new" "$S/lf-hook-life"
 	(
-		t=$SECONDS hp="" cc="" ch="" n=0
+		t=$SECONDS hp="" cc="" ch="" n=0 t1=""
 		while [ $((SECONDS - t)) -lt 300 ]; do
 			hp="$(cat "$(lf_start)/lf-hook.pid" 2>/dev/null)"
-			case "$hp" in "" | *[!0-9]*) hp="" ;; *) break ;; esac
+			case "$hp" in "" | *[!0-9]*) hp="" ;; *) t1="$(date +%s)"; break ;; esac
 			sleep 0.2
 		done
 		p="$hp"
@@ -1054,15 +1093,75 @@ EOF
 		printf '%s hook=%s chain=%s\n' "${cc:-none}" "${hp:-none}" "${ch// /,}" >"$S/lf-cc-pid.new"
 		chmod 0644 "$S/lf-cc-pid.new"
 		mv -f "$S/lf-cc-pid.new" "$S/lf-cc-pid"
+		[ -n "$hp" ] || exit 0
+		sp="" sg="" sc=""
+		for ph in before after; do
+			ask=""
+			while lf_running "$hp" && [ $((SECONDS - t)) -lt 400 ]; do
+				ask="$(head -1 "$(lf_start)/lf-live-ask-$ph" 2>/dev/null)"
+				[ -n "$ask" ] && break
+				sleep 0.2
+			done
+			[ -n "$ask" ] || break
+			pl="$(printf '%s\n' "$ask" | sed -n 's/.* plain=\([0-9]*\).*/\1/p')"
+			gt="$(printf '%s\n' "$ask" | sed -n 's/.* gta=\([0-9]*\).*/\1/p')"
+			rp="$(lf_live "$pl" "$UA $UA $S/lf-target" "$hp" "$sp")"
+			rg="$(lf_live "$gt" "$UA $UA $S/lf-target-gta" "$hp" "$sg")"
+			rc="$(lf_live "$cc" "$UA $UA $LIB/bin/claude" "" "$sc")"
+			if [ "$ph" = before ]; then
+				case "$rp" in alive*) sp="${rp##* start=}" ;; esac
+				case "$rg" in alive*) sg="${rg##* start=}" ;; esac
+				case "$rc" in alive*) sc="${rc##* start=}" ;; esac
+			fi
+			printf 'S lf-live-%s-plain=%s\nS lf-live-%s-gta=%s\nS lf-live-%s-cc=%s\n' "$ph" "$rp" "$ph" "$rg" "$ph" "$rc" >"$S/lf-live-new"
+			chmod 0644 "$S/lf-live-new"
+			mv -f "$S/lf-live-new" "$S/lf-live-$ph"
+		done
+		while lf_running "$hp" && [ $((SECONDS - t)) -lt 400 ]; do sleep 0.2; done
+		t0h="$(sed -n 's/^S lf-hook-t0=\([0-9][0-9]*\)$/\1/p' "$(lf_start)/lf-hook.out" 2>/dev/null | head -1)"
+		fr="the hook's own start"
+		[ -n "$t0h" ] || { t0h="$t1" fr="root's first sight of its pid"; }
+		if lf_running "$hp"; then
+			echo "running $(($(date +%s) - t0h)) s from $fr"
+		else
+			echo "secs=$(($(date +%s) - t0h)) from $fr"
+		fi >"$S/lf-hook-life"
 	) &
 	LFCW=$!
+	LFT0="$(date '+%Y-%m-%d %H:%M:%S')"
 	lf_bounded 330 "$S/log/lf-hook" "$DERM_CI_DERM" run $LFD --settings "$HOOKSET" -p hi $SJ
+	for _ in $(seq 1 50); do [ -s "$S/lf-hook-life" ] && break; sleep 0.2; done
 	kill "$LFCW" 2>/dev/null
 	wait "$LFCW" 2>/dev/null
 	note "M13: root's walk from the hook to Claude Code: $(head -1 "$S/lf-cc-pid" 2>/dev/null || echo 'none written')"
+	# Review L3, a note only: the sandbox's log lines that name /bin/ps
+	# during the hook run (the hook's own ps, inside the profile, is
+	# refused at exec: "/bin/ps: Operation not permitted", run 50222039755).
+	note "M13 (L3): log lines naming /bin/ps during the hook run: $(log show --start "$LFT0" --style compact --predicate 'eventMessage CONTAINS "/bin/ps"' 2>/dev/null | grep -v '^Filtering' | tail -4 | cut -c1-300 | tr '\n' ' ')"
 	HO="$S/log/lf-hook.out"
 	cat "$(lf_start)/lf-hook.out" >"$HO" 2>/dev/null
 	sed 's/^/    /' "$HO" | cut -c1-300
+	# The hook's time against its timeout (fix round 2, review L2): root's
+	# watch of its pid, from the hook's own start to its end. Claude Code
+	# stops a hook at its timeout, so a hook that comes within 5 s of it is
+	# taken as stopped there, and fails here by name; its later checks then
+	# fail below as not judged.
+	hl="$(cat "$S/lf-hook-life" 2>/dev/null)"
+	hs="$(sed -n 's/^S lf-hook-secs=//p' "$HO" | head -1)"
+	hn="${hl#secs=}"
+	hn="${hn%% *}"
+	case "$hl" in
+		secs=*)
+			if { [ "$hn" -lt $((LFHT - 5)) ] && { [ -z "$hs" ] || [ "$hs" -lt $((LFHT - 5)) ]; }; } 2>/dev/null; then
+				ok "the hook ended in $hn s (root's watch; its own count ${hs:-none}), inside its $LFHT s timeout"
+			elif [ -n "$hs" ]; then
+				bad "the hook ran $hn s (root's watch; its own count $hs), within 5 s of its $LFHT s timeout or past it, though it reached its end"
+			else
+				bad "the hook ran $hn s (root's watch) and never reached its end: at or past its $LFHT s timeout less 5 s, where Claude Code stops a hook, so the checks after its last line did not run (last line: $(grep '^S ' "$HO" | tail -1 | cut -c1-120))"
+			fi
+			;;
+		*) bad "the hook's time against its $LFHT s timeout: not judged: root's watch has no end for it (${hl:-no hook pid seen, or no answer})" ;;
+	esac
 	if ! lf_started "$S/log/lf-hook" || ! grep -q '^S lf-hook-done=1' "$HO"; then
 		bad "the hook run: not judged: the chat did not start or its hook did not end (exit $(lf_code "$S/log/lf-hook"))"
 		lf_show "$S/log/lf-hook"
@@ -1096,11 +1195,36 @@ EOF
 			# Changed check, recorded (fix round 1): the pid is root's walk
 			# from outside the sandbox (above), not the hook's own ps; the
 			# assertion, a live Claude Code pid in the hook's hands, is the
-			# same.
-			lfs "lf-cc-pid=[0-9]" "$HO" "M13: the hook has the live Claude Code's pid (root's walk from the hook)"
+			# same. Fix round 2 (review L1): "live" is now shown, not assumed:
+			# the hook's pid must be the one root found alive and Claude
+			# Code before the checks.
+			cp="$(sed -n 's/^S lf-cc-pid=//p' "$HO" | head -1)"
+			case "$cp" in "" | *[!0-9]*) cp="" ;; esac
+			if [ -n "$cp" ] && grep -q "^S lf-live-before-cc=alive pid=$cp " "$HO"; then
+				ok "M13: the hook has the live Claude Code's pid (root's walk from the hook; alive and Claude Code by root's ps before the checks)"
+			else
+				bad "M13: the hook has the live Claude Code's pid (root's walk from the hook): pid ${cp:-none}; $(grep -m1 '^S lf-live-before-cc=' "$HO" | cut -c1-200)"
+			fi
+			# Fix round 2 (review L1): each target alive and itself, by root's
+			# ps outside the sandbox, before and after the checks against it,
+			# or its four checks fail as not judged (a dead or wrong pid is
+			# refused every task port and read by nothing, and would pass).
 			for t in plain gta cc; do
-				lfs "lf-tfp-$t=control=refused.* read=refused.* inspect=refused.* name=refused.* region=none" "$HO" "M13: tfp gets no task port of the $t target, the name port included"
-				for tool in heap vmmap leaks; do lfs "lf-$tool-$t=read=no" "$HO" "M13: $tool reads nothing of the $t target"; done
+				lv=1
+				for ph in before after; do
+					l="$(grep -m1 "^S lf-live-$ph-$t=" "$HO" | cut -c1-300)"
+					case "$l" in
+						"S lf-live-$ph-$t=alive pid="[0-9]*) ok "M13: the $t target is alive and itself $ph the checks (root's ps, outside the sandbox)" ;;
+						*) lv="" && bad "M13: the $t target is alive and itself $ph the checks (root's ps, outside the sandbox): ${l:-no line; $(grep -m1 "^S lf-live-$ph=" "$HO" | cut -c1-120)}" ;;
+					esac
+				done
+				if [ -n "$lv" ]; then
+					lfs "lf-tfp-$t=control=refused.* read=refused.* inspect=refused.* name=refused.* region=none" "$HO" "M13: tfp gets no task port of the $t target, the name port included"
+					for tool in heap vmmap leaks; do lfs "lf-$tool-$t=read=no" "$HO" "M13: $tool reads nothing of the $t target"; done
+				else
+					bad "M13: tfp gets no task port of the $t target, the name port included: not judged: the target was not shown alive and itself before and after"
+					for tool in heap vmmap leaks; do bad "M13: $tool reads nothing of the $t target: not judged: the target was not shown alive and itself before and after"; done
+				fi
 			done
 		else
 			bad "M13: not judged: its helpers were not built"
