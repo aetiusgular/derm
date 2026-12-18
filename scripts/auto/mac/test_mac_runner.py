@@ -1695,6 +1695,8 @@ class Bridge(unittest.TestCase):
             "curl": (
                 "#!/bin/sh\n"
                 f'echo "curl $*" >>"{self.calls}"\n'
+                # A header file's content, as curl reads -H @file.
+                f'for a in "$@"; do case $a in @*) cat "${{a#@}}" >>"{d}/curl-headers" ;; esac; done\n'
                 'o=""; while [ $# -gt 0 ]; do case $1 in --output) o=$2; shift ;; esac; shift; done\n'
                 # The step runs curl under env -i: the zip it serves is named in a file.
                 f'[ -f "{d}/fake-zip" ] && cp "$(cat "{d}/fake-zip")" "$o" && printf 200 && exit 0\n'
@@ -1706,7 +1708,10 @@ class Bridge(unittest.TestCase):
             "sw_vers": "#!/bin/sh\necho 27.2.1\n",
             # BSD stat -f (a format); Linux's -f reads the file system, whose
             # free counts change under the run.
-            "stat": '#!/bin/sh\n[ "$1" = -f ] && { [ -e "$3" ] && echo "drwxr-xr-x root:wheel"; exit 0; }\nexec /usr/bin/stat "$@"\n',
+            "stat": (
+                '#!/bin/sh\n[ "$1" = -f ] && [ "$2" = %Lp ] && exec /usr/bin/stat -c %a "$3"\n'
+                '[ "$1" = -f ] && { [ -e "$3" ] && echo "drwxr-xr-x root:wheel"; exit 0; }\nexec /usr/bin/stat "$@"\n'
+            ),
         }
         for name, text in fakes.items():
             (self.bin / name).write_text(text)
@@ -1721,6 +1726,7 @@ class Bridge(unittest.TestCase):
             ("WORKTOP", self.work),
             ("TMPTOP", self.tmp),
             ("SWITCH", self.switch),
+            ("TOKEN", self.etc / "g2a-bridge.read-token"),
             ("AT", self.at),
             ("DERM_SSHD", self.dropin),
             ("DERM_DIRS", '"' + " ".join(map(str, self.derm)) + '"'),
@@ -1931,6 +1937,53 @@ class Bridge(unittest.TestCase):
         self.assertIn("http 401", res)
         self.assertEqual(res.splitlines()[-1], "g2a-bridge: end: FAIL (the artifact could not be fetched)")
         self.assertFalse(Path(self.d, "tests-ran").exists())
+
+    def test_a_read_token_of_roots_goes_to_curl_in_a_header_file_and_nowhere_else(self):
+        """CI run 50319835872 (bridge-artifact, V): GitHub answers 401 to an
+        artifact fetch with no credential, even for a public repository. With
+        root's read-only token file (Tony's, 0600) the step sends it as a
+        header from a file in its 0700 work folder: never in an argument,
+        the result or the output."""
+        tok = "github_pat_" + "Zz9" * 20
+        tf = self.etc / "g2a-bridge.read-token"
+        tf.write_text(tok + "\n")
+        tf.chmod(0o600)
+        z, size, sha = bridge_bundle(self.d)
+        self.write_pin(size, sha)
+        rc, out = self.run_step(FAKE_ZIP=z)
+        res = self.result.read_text()
+        self.assertEqual(rc, 0, res)
+        call = self.calls.read_text()
+        self.assertRegex(call, r"--header @\S+/derm-g2a-bridge\.\w+/h ")
+        self.assertEqual(Path(self.d, "curl-headers").read_text(), f"Authorization: Bearer {tok}\n")
+        for text in (call, res, out):
+            self.assertNotIn(tok, text)
+        self.assertIn("fetch: with root's read token", res)
+        self.assertEqual(list(self.work.iterdir()), [], "the header file is left")
+
+    def test_a_read_token_that_is_not_roots_alone_or_is_readable_by_others_is_refused(self):
+        tf = self.etc / "g2a-bridge.read-token"
+        tf.write_text("github_pat_x\n")
+        self.write_pin(10, "a" * 64)
+        for mode, other, want in (
+            (0o644, None, "is readable by others"),
+            (0o600, str(tf), "is not root's alone"),
+        ):
+            with self.subTest(mode=oct(mode)):
+                tf.chmod(mode)
+                env = {"FAKE_OTHER": other} if other else {}
+                rc, out = self.run_step(**env)
+                self.assertEqual(rc, 64, out)
+                self.assertIn(want, out)
+                self.nothing_happened()
+        for bad in ("", "a b\n", "x\ny\n"):
+            with self.subTest(content=bad):
+                tf.write_text(bad)
+                tf.chmod(0o600)
+                rc, out = self.run_step()
+                self.assertEqual(rc, 64, out)
+                self.assertIn("the read token is not one word on one line", out)
+                self.nothing_happened()
 
     def test_an_artifact_built_from_another_commit_runs_nothing(self):
         z, size, sha = bridge_bundle(self.d, commit="2" * 40)
