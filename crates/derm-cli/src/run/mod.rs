@@ -3116,7 +3116,9 @@ fn run_io(argv: &[String], env: &RunEnv, filter: Option<StdioFilter>) -> Result<
     // on only once the daemon lists its own row alive; else it is stopped
     // (SIGTERM to sudo, which passes it to the helper's harness) and
     // refused after its `run.stop`. The account's lock goes here once the
-    // row is listed (and an idle start's helper is past its sweep).
+    // row is listed (and an idle start's helper is past its sweep). A chat
+    // that already ended (its pid is still this run's unreaped child, G2b-F3)
+    // is not refused: it is waited on below and reports its own exit.
     #[cfg(target_os = "macos")]
     let refused_after_start: Option<String> = match user::macos::wire::confirm_started(pid) {
         Ok(()) => None,

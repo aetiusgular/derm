@@ -357,7 +357,7 @@ fn rchk4_2_the_chat_runs_on_only_once_its_own_row_is_listed_alive() {
         running: Some(Ok(vec![row("c1", "derm-max", "web")])),
         ..Fake::default()
     };
-    assert_eq!(confirm_live_row(&mut f, "derm-max", "c1"), Ok(()));
+    assert_eq!(confirm_live_row(&mut f, "derm-max", "c1"), Ok(Live::Alive));
     let mut dead = row("c1", "derm-max", "web");
     dead["alive"] = json!(false);
     for (rows, why) in [

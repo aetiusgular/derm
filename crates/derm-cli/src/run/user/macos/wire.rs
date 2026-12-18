@@ -892,7 +892,9 @@ pub(crate) fn confirm_started(sudo_pid: u32) -> Result<(), String> {
     };
     let (account, chat_id) = (h.account.clone(), h.chat.clone());
     let released = chat::confirm_and_release(&mut seam, &mut h.prepared, &account, &chat_id)?;
-    if !released {
+    // G2b-F3: a chat that already ended keeps the lock until its end, with
+    // nothing to say.
+    if !released && !exited_unreaped(sudo_pid) {
         eprintln!(
             "derm run: {account}'s helper was not seen past its sweep within {} s, so the \
              account stays held by this chat until it ends (another chat of the project waits)",
@@ -1050,6 +1052,34 @@ pub(crate) fn wait_dropped(uid: u32, sudo_pid: u32, wait: Duration) -> bool {
         }
         std::thread::sleep(Duration::from_millis(100));
     }
+}
+
+/// G2b-F3: `pid` is a child of this process that has exited and is not yet
+/// reaped. `waitid(P_PID, pid, WEXITED | WNOHANG | WNOWAIT)` looks only at
+/// this process's own children and leaves the child waitable (XNU
+/// `bsd/kern/kern_exit.c` `waitid_nocancel` at xnu-12377.121.6: it walks
+/// `PCHILDREN_FOREACH`, fills `si_pid` for `SZOMB` and reaps only without
+/// `WNOWAIT`; a pid that is not a child is `ECHILD`; with `WNOHANG` and
+/// the child still running it returns 0 and leaves the siginfo untouched,
+/// so `si_pid` is zeroed first and checked after, as its comment says).
+/// While it is unreaped the pid cannot be given to another process.
+pub(crate) fn exited_unreaped(pid: u32) -> bool {
+    let Ok(p) = libc::pid_t::try_from(pid) else {
+        return false;
+    };
+    // SAFETY: a zeroed siginfo_t is valid; waitid writes at most into it.
+    let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
+    // SAFETY: waitid with WNOWAIT reaps nothing; P_PID names one pid.
+    let r = unsafe {
+        libc::waitid(
+            libc::P_PID,
+            p as libc::id_t,
+            &mut info,
+            libc::WEXITED | libc::WNOHANG | libc::WNOWAIT,
+        )
+    };
+    // SAFETY: si_pid of the siginfo waitid filled (0 when it left it).
+    r == 0 && unsafe { info.si_pid() } == p
 }
 
 #[cfg(test)]

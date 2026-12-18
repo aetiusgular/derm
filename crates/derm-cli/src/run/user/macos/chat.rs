@@ -82,6 +82,14 @@ pub(crate) trait Seam {
     fn helper_dropped(&mut self) -> bool {
         false
     }
+    /// G2b-F3: whether `pid` is the process `derm run` started for this
+    /// chat (sudo) and it has already exited, not yet reaped: `derm run`
+    /// waits on it only after RCHK4-2, so until then the pid is held by
+    /// that exited child and names no other process. `false` when it runs,
+    /// is not that child, or cannot be seen (fail safe: RCHK4-2 refuses).
+    fn ended_unreaped(&mut self, _pid: u32) -> bool {
+        false
+    }
     /// P3B-R1 (C2 (6)'s end-of-chat hygiene): starts
     /// [`super::sweep_only_argv`]'s line and waits for it, bounded; `Ok`
     /// when the helper exited 0, else how it ended (the helper's own lines
@@ -313,7 +321,11 @@ pub(crate) fn confirm_and_release<S: Seam>(
     account: &str,
     chat: &str,
 ) -> Result<bool, String> {
-    confirm_live_row(seam, account, chat)?;
+    if confirm_live_row(seam, account, chat)? == Live::Ended {
+        // G2b-F3: the chat already ended; nothing runs to stop, and the
+        // lock stays until `finish` (the chat's end takes it as it would).
+        return Ok(false);
+    }
     if p.idle && !seam.helper_dropped() {
         return Ok(false);
     }
@@ -328,11 +340,22 @@ pub(crate) fn confirm_and_release<S: Seam>(
 /// row (its 2,048-run cap) or a row not alive gives `Err`: the wiring
 /// (request P3B-R4, a required item) stops the chat and refuses, naming
 /// why, before the lock goes. One read, no retry (fail safe).
+///
+/// G2b-F3: a harness that ends at once (a `codex exec` that fails at
+/// start, a `--version`) can be over before this read. `derm run` has not
+/// waited on its child yet, so the pid is a zombie, which the macOS daemon
+/// reads as gone (`peer::start_time` is `None` for `p_stat == SZOMB`) and
+/// lists `alive: false`. Such a row is [`Live::Ended`], not a refusal,
+/// only when the row is this chat's, names a pid, and that pid is
+/// [`Seam::ended_unreaped`]: the very process `derm run` started, exited
+/// and still unreaped, so it cannot be a reused pid or another process.
+/// A row not alive whose pid runs, is another, or was reaped stays
+/// refused, as does a missing row.
 pub(crate) fn confirm_live_row<S: Seam>(
     seam: &mut S,
     account: &str,
     chat: &str,
-) -> Result<(), String> {
+) -> Result<Live, String> {
     let rows = seam.running().map_err(|why| {
         format!(
             "derm run: cannot read the daemon's list of running chats ({why}) after chat {chat} \
@@ -343,9 +366,16 @@ pub(crate) fn confirm_live_row<S: Seam>(
         r.get("chat").and_then(Value::as_str) == Some(chat)
             && super::row_account_of(r) == Some(account)
     });
-    match own.map(|r| r.get("alive").and_then(Value::as_bool) == Some(true)) {
-        Some(true) => Ok(()),
-        Some(false) => Err(format!(
+    let ended = |seam: &mut S, r: &Value| {
+        r.get("pid")
+            .and_then(Value::as_u64)
+            .and_then(|p| u32::try_from(p).ok())
+            .is_some_and(|p| seam.ended_unreaped(p))
+    };
+    match own.map(|r| (r.get("alive").and_then(Value::as_bool) == Some(true), r)) {
+        Some((true, _)) => Ok(Live::Alive),
+        Some((false, r)) if ended(seam, r) => Ok(Live::Ended),
+        Some((false, _)) => Err(format!(
             "derm run: the daemon lists chat {chat} of {account} as not alive; it is stopped and \
              refused (RCHK4-2)"
         )),
@@ -355,6 +385,16 @@ pub(crate) fn confirm_live_row<S: Seam>(
              hold, so it is stopped and refused (RCHK4-2)"
         )),
     }
+}
+
+/// What RCHK4-2 read of the chat's own row ([`confirm_live_row`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Live {
+    /// Listed alive: the chat runs on.
+    Alive,
+    /// Listed not alive because the chat already ended: the pid is the
+    /// process `derm run` started, exited and not yet reaped (G2b-F3).
+    Ended,
 }
 
 /// The person's files and the daemon.
@@ -502,6 +542,11 @@ impl Seam for RealSeam<'_> {
     fn helper_dropped(&mut self) -> bool {
         self.dropped
             .is_some_and(|(uid, pid, wait)| super::wire::wait_dropped(uid, pid, wait))
+    }
+
+    fn ended_unreaped(&mut self, pid: u32) -> bool {
+        self.dropped
+            .is_some_and(|(_, sudo, _)| sudo == pid && super::wire::exited_unreaped(pid))
     }
 
     fn sweep_only(&mut self, account: &str, home: &str) -> Result<(), SweepFail> {
