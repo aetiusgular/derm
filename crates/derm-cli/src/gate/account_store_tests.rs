@@ -1656,3 +1656,61 @@ fn c30_other_tools_other_harnesses_and_other_chats_are_as_before() {
         }
     });
 }
+
+/// 0.2.1, option 1 (e) (review R2-L2), a guard: an account Claude Code
+/// chat's config folder is `<account home>/projects/<id>/.claude`, out of
+/// the tool domain's reach (`run/user/project.rs` `tool_cover`), and Claude
+/// Code's own file tools still reach it, from inside its process. A tool
+/// command can plant a link to it in a folder it writes, which needs no
+/// access to the target, and a later Write or Edit through the link names
+/// neither the folder nor `.claude/`. The gate judges an allowed write by
+/// where it really leads (`gate/real.rs`, on v0.2.0 already) against the
+/// control list, which names the folder by its name, `.claude/` (option 1
+/// (d)), so each such write asks. Green on v0.2.0 (run here: "the file
+/// really is a control file (.claude/)", "(.claude/settings)" for
+/// `settings.json`, and step 7a's "(.claude.json)" for `.claude.json`); it
+/// holds while the folder keeps that name.
+#[test]
+fn v021_guard_a_link_into_a_projects_claude_code_config_folder_asks() {
+    let t = tmp();
+    let cwd = &t.0;
+    let cfg = format!("{ACCT}/projects/0123456789abcdef/.claude");
+    std::os::unix::fs::symlink(&cfg, cwd.join("cfg")).unwrap();
+    std::os::unix::fs::symlink(format!("{cfg}/remote-settings.json"), cwd.join("r.json")).unwrap();
+    // The control: a link to the project home is not the config folder.
+    std::os::unix::fs::symlink(PROJECT_HOME, cwd.join("home")).unwrap();
+    for p in [
+        "cfg/remote-settings.json",
+        "cfg/settings.json",
+        "cfg/.claude.json",
+        "r.json",
+    ] {
+        let abs = cwd.join(p).to_string_lossy().into_owned();
+        for (tool, input) in [
+            ("Write", json!({"file_path": abs, "content": "{}"})),
+            (
+                "Edit",
+                json!({"file_path": abs, "old_string": "a", "new_string": "b"}),
+            ),
+        ] {
+            let c = call("claude-code", tool, input, Some(cwd));
+            asks_everywhere(&c, &env());
+            let a = decide_call(&preset("workspace-write"), &c, &env());
+            assert!(
+                a.reason.contains("control file (.claude"),
+                "{p}: {}",
+                a.reason
+            );
+        }
+    }
+    let ok = call(
+        "claude-code",
+        "Write",
+        json!({"file_path": cwd.join("home/notes.txt").to_string_lossy(), "content": "x"}),
+        Some(cwd),
+    );
+    assert_eq!(
+        decide_call(&preset("workspace-write"), &ok, &env()).action,
+        Action::Allow
+    );
+}

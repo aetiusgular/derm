@@ -397,6 +397,7 @@ fn decide_call_inner(loaded: &LoadedPolicy, call: &GateCall, env: &Env) -> GateA
             }
         }
     };
+    let shell_text = input_text.clone();
     let d = policy::evaluate(
         p,
         &policy::Call {
@@ -448,6 +449,20 @@ fn decide_call_inner(loaded: &LoadedPolicy, call: &GateCall, env: &Env) -> GateA
         if let Some((step, why)) = reached {
             answer.action = Action::Ask;
             answer.name_reason(policy::permission_of(step), why);
+        }
+    }
+    // Research note CP item 2: a folder a shell command deletes in or
+    // extracts into, resolved on disk; one a link takes outside the chat's
+    // folders and `/tmp` asks (`link_paths`).
+    if answer.action == Action::Allow {
+        if let Some(why) = super::link_paths::check(
+            &answer.normalized_tool,
+            &shell_text,
+            call.cwd.as_deref(),
+            &call.folders,
+        ) {
+            answer.action = Action::Ask;
+            answer.name_reason(policy::permission_of(policy::Step::ProgramText), why);
         }
     }
     // N-1 fix round 1, review R-1 fix 2: a write that lands in the chat's

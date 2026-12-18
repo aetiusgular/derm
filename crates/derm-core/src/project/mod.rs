@@ -108,6 +108,14 @@ pub mod layout {
     /// condition C-1) so the gate's control list (`policy::CONTROL_PATHS`,
     /// step 7a) still names it.
     pub const CODEX_HOME: &str = ".codex";
+    /// 0.2.1 (home collision research, option 1 (b)): an account Claude Code
+    /// chat's own config folder, `<account home>/projects/<id>/.claude`, its
+    /// `CLAUDE_CONFIG_DIR`. Beside `home`, as [`CODEX_HOME`] is, outside the
+    /// project home the chat's tool commands write, so no command writes the
+    /// `settings.json`, `remote-settings.json` or `.claude.json` Claude Code
+    /// reads there. Named `.claude` so the gate's control list
+    /// (`policy::CONTROL_PATHS`, step 7a) still names it.
+    pub const CLAUDE_CONFIG: &str = ".claude";
 
     /// `<account home>/pi-chats/<name>`: each Pi chat's own agent folder
     /// (Tony's call 7a, moved here by call F-5 (a′)), a sibling of
@@ -134,6 +142,12 @@ pub mod layout {
     /// `CODEX_HOME` ([`CODEX_HOME`]).
     pub fn codex_home(account_home: &str, id: &super::ProjectId) -> String {
         format!("{}/{CODEX_HOME}", project_dir(account_home, id))
+    }
+
+    /// `<account home>/projects/<id>/.claude`: an account Claude Code chat's
+    /// `CLAUDE_CONFIG_DIR` ([`CLAUDE_CONFIG`]).
+    pub fn claude_config_dir(account_home: &str, id: &super::ProjectId) -> String {
+        format!("{}/{CLAUDE_CONFIG}", project_dir(account_home, id))
     }
 
     /// `<account home>/signin/<harness>`.

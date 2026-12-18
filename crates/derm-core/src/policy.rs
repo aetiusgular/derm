@@ -343,6 +343,8 @@ pub enum Step<'a> {
     MetadataAddress,
     /// Step 7d, continued: a program read from input.
     ProgramFromInput,
+    /// Step 7d, continued: program text that runs a command (G6 part 1).
+    ProgramText,
     /// Step 7e: a destructive command.
     Destructive,
     /// The gate: a tool input nested too deep to check.
@@ -444,6 +446,7 @@ pub fn permission_of(step: Step<'_>) -> Option<Permission> {
         | Step::ShellToken(_)
         | Step::PowerShellText
         | Step::Destructive
+        | Step::ProgramText
         | Step::InputTooDeep
         | Step::Taint(_)
         | Step::Unkept => None,
@@ -1126,8 +1129,11 @@ pub const CONTROL_PATHS: &[&str] = &[
 /// (`:1336-1338`). Matched by `names_entry`. The only copy since `bb30281`
 /// removed the hook core's and derm-pi's `SECRET_PATHS`.
 ///
-/// Permission: secrets (`docs/permissions.md`). Under srt these paths are
-/// also unreadable (`denyRead` in `derm-cli`'s `run/plan.rs`).
+/// Permission: secrets (`docs/permissions.md`). srt's own list (`denyRead`
+/// in `derm-cli`'s `run/plan.rs`) is shorter than this one: it has no
+/// `Library/Keychains`, `.config/gcloud`, `.azure` or `.env`, and it leaves
+/// out the running harness's own sign-in. Under srt only what that list
+/// names is unreadable; for the rest this list's ask is the only check.
 pub const SECRET_PATHS: &[&str] = &[
     ".ssh/",
     ".aws/",
@@ -1884,6 +1890,7 @@ pub fn evaluate(policy: &PolicyFile, call: &Call) -> Decision {
             &folded,
             plain,
             escaped,
+            &decoded,
             crate::command::command_reason(&words_of(rule)),
         );
         if d.action == Action::Allow {
@@ -1992,20 +1999,43 @@ pub fn evaluate(policy: &PolicyFile, call: &Call) -> Decision {
         &folded,
         plain,
         escaped,
+        &decoded,
         rule_reason(winner),
     )
 }
 
 /// Step 7 for an allow that stands so far: control files, shell text the
 /// matcher cannot read, an install of section 6, PowerShell's plain words.
+/// G6RR-1: the first character outside ASCII whose fold is empty or holds an
+/// ASCII character other than a letter, a digit or one of `_./:,+@%^` (not `-`: a folded dash can end option reading, G6R3-3): the
+/// splitters would read a blank, a quote, a `#` or nothing where bash reads a
+/// word character.
+fn char_fold_hides(text: &str) -> Option<char> {
+    let mut one = [0u8; 4];
+    text.chars().filter(|c| !c.is_ascii()).find(|c| {
+        let f = fold_text(c.encode_utf8(&mut one));
+        f.is_empty()
+            || f.chars()
+                .any(|x| x.is_ascii() && !(x.is_ascii_alphanumeric() || "_./:,+@%^".contains(x)))
+    })
+}
+
 fn allow_steps(
     own: &OwnPaths,
     normalized: &str,
     folded: &str,
     plain: bool,
     escaped: bool,
+    raw: &str,
     reason: String,
 ) -> Decision {
+    // G6RR-1: a character the fold turns into a blank, a shell symbol or
+    // nothing reads one way to the splitters and another to the shell.
+    let fold_hides = if raw.is_ascii() {
+        None
+    } else {
+        char_fold_hides(raw)
+    };
     let decide =
         |action: Action, step: Step<'_>, why: String| decision(normalized, action, step, why);
     // Control files before shell text (contract, section 4, step 7).
@@ -2043,6 +2073,27 @@ fn allow_steps(
                 "shell text the matcher cannot read: `\\`".to_string(),
             );
         }
+        // G6F-1, G6RR-2: bash reads a carriage return, a vertical tab or a
+        // form feed as part of a word, the splitters as a break, so `x\r#`
+        // hid what followed as a comment. Any control but tab and newline.
+        if let Some(c) = folded
+            .chars()
+            .find(|c| c.is_ascii_control() && *c != '\t' && *c != '\n')
+        {
+            let (token, what) = if c == '\r' {
+                ("\r", "a carriage return".to_string())
+            } else {
+                (
+                    "control",
+                    format!("a control character (U+{:04X})", c as u32),
+                )
+            };
+            return decide(
+                Action::Ask,
+                Step::ShellToken(token),
+                format!("shell text the matcher cannot read: {what}"),
+            );
+        }
         // E1-5: a quoted brace in a text program's argument and a tilde
         // after a revision's name are text (`command::token_is_text`).
         if let Some(t) = UNREADABLE_SHELL_TOKENS
@@ -2058,6 +2109,20 @@ fn allow_steps(
                 format!(
                     "shell text the matcher cannot read: `{t}`{}",
                     if glob { " (a glob)" } else { "" }
+                ),
+            );
+        }
+        // G6RR-1: the fold made a character a blank, a shell symbol or
+        // nothing, which bash reads as part of a word. After the token
+        // list, so a token keeps its reason; PowerShell reads typographic
+        // quotes and Unicode spaces as the fold does (its own step below).
+        if let Some(c) = fold_hides.filter(|_| !POWERSHELL_TOOLS.contains(&normalized)) {
+            return decide(
+                Action::Ask,
+                Step::ShellToken("fold"),
+                format!(
+                    "shell text the matcher cannot read: `{c}` (U+{:04X}, which the matcher reads as another character)",
+                    c as u32
                 ),
             );
         }
@@ -2108,6 +2173,18 @@ fn allow_steps(
                 Action::Ask,
                 Step::ProgramFromInput,
                 format!("program read from input: `{program}`"),
+            );
+        }
+        // G6 part 1: a program that runs a command it is given as text
+        // (sed's `e`, awk's `system`, `find -exec`, ...), which the line
+        // would otherwise show as data.
+        // Options are read from the text before the fold, where `-P` and
+        // `-p` differ (G6R4); names and variables from the folded text.
+        if let Some(program) = crate::program_text::program_text(folded, raw) {
+            return decide(
+                Action::Ask,
+                Step::ProgramText,
+                format!("program text runs a command: `{program}`"),
             );
         }
         // Step 7e (E1-1): a command that changes the root, a system or home
@@ -2776,6 +2853,7 @@ mod tests {
             (Step::MetadataAddress, Some(Network)),
             (Step::ProgramFromInput, Some(RunningDownloadedCode)),
             (Step::Destructive, None),
+            (Step::ProgramText, None),
             (Step::InputTooDeep, None),
             (Step::SecretLikeValue, Some(Secrets)),
             (Step::StopsDerm, Some(DermItself)),

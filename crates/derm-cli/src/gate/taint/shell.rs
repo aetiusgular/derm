@@ -25,6 +25,8 @@ use derm_tap::results::hosts;
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Cmd {
     pub words: Vec<String>,
+    /// Files on its input (`< f`, `0< f`, `<> f`; not a here-string).
+    pub inputs: Vec<String>,
 }
 
 /// What [`read`] found in a shell call.
@@ -146,6 +148,10 @@ struct Lex {
     next_is: Option<bool>,
     /// The next word is a here-document's delimiter (`true`: `<<-`).
     delimiter_next: Option<bool>,
+    /// The next target is also read (`<`, `<>`), not a here-string.
+    input_file_next: bool,
+    /// Files on the current command's input.
+    ins: Vec<String>,
 }
 
 impl Lex {
@@ -156,9 +162,20 @@ impl Lex {
                 self.heredocs.push((w, strip));
                 self.next_is = None;
             } else {
+                let input = std::mem::take(&mut self.input_file_next);
                 match self.next_is.take() {
-                    Some(true) => self.outs.push(w),
-                    Some(false) => {}
+                    Some(true) => {
+                        // `<>` opens its file for reading too.
+                        if input {
+                            self.ins.push(w.clone());
+                        }
+                        self.outs.push(w)
+                    }
+                    Some(false) => {
+                        if input {
+                            self.ins.push(w);
+                        }
+                    }
                     None => self.words.push(w),
                 }
             }
@@ -169,9 +186,16 @@ impl Lex {
 
     fn end_cmd(&mut self) {
         self.end_word();
+        let inputs = std::mem::take(&mut self.ins);
         if !self.words.is_empty() {
             let words = std::mem::take(&mut self.words);
-            self.cmds.push(Cmd { words });
+            self.cmds.push(Cmd { words, inputs });
+        } else if !inputs.is_empty() {
+            // `(sh) < x.sh`: a redirect after a group's `)` (G6R8-5).
+            self.cmds.push(Cmd {
+                words: vec![")".to_string()],
+                inputs,
+            });
         }
     }
 }
@@ -283,8 +307,10 @@ pub fn split(text: &str) -> (Vec<Cmd>, Vec<String>) {
                     l.delimiter_next = Some(op == "<<-");
                 } else if op.starts_with('>') || op == "<>" {
                     l.next_is = Some(true);
+                    l.input_file_next = op == "<>";
                 } else {
                     l.next_is = Some(false);
+                    l.input_file_next = op == "<";
                 }
             }
             c if c.is_whitespace() => l.end_word(),
@@ -323,11 +349,11 @@ fn wrapper_values(head: &str) -> Option<&'static [&'static str]> {
         "env" => &["-u", "-C", "--unset", "--chdir"],
         "timeout" => &["-s", "--signal", "-k", "--kill-after"],
         "nice" => &["-n", "--adjustment"],
-        "ionice" => &["-c", "-n", "-p"],
+        "ionice" => &["-c", "-n", "-p", "--class", "--classdata", "--pid"],
         "xargs" => &[
             "-n", "-I", "-i", "-P", "-L", "-l", "-d", "-a", "-E", "-e", "-s",
         ],
-        "stdbuf" => &["-i", "-o", "-e"],
+        "stdbuf" => &["-i", "-o", "-e", "--input", "--output", "--error"],
         "taskset" | "chrt" => &[],
         "command" | "exec" | "builtin" | "nohup" | "time" | "chronic" | "unbuffer" | "npx"
         | "bunx" | "pnpx" | "corepack" | "busybox" => &[],
@@ -574,11 +600,11 @@ fn expand_text(text: &str, depth: usize, acc: &mut Acc) {
     let (cmds, o) = split(text);
     acc.outs.extend(o);
     for c in cmds {
-        expand(c.words, depth, acc);
+        expand(c.words, c.inputs, depth, acc);
     }
 }
 
-fn expand(mut words: Vec<String>, depth: usize, acc: &mut Acc) {
+fn expand(mut words: Vec<String>, inputs: Vec<String>, depth: usize, acc: &mut Acc) {
     for _ in 0..16 {
         while words.first().is_some_and(|w| is_assignment(w)) {
             words.remove(0);
@@ -598,6 +624,7 @@ fn expand(mut words: Vec<String>, depth: usize, acc: &mut Acc) {
             };
             acc.out.push(Cmd {
                 words: words.clone(),
+                inputs: inputs.clone(),
             });
             if let Some((s, encoded)) = inner {
                 if encoded {
@@ -611,15 +638,22 @@ fn expand(mut words: Vec<String>, depth: usize, acc: &mut Acc) {
             if let Some(s) = command_string(&words[1..]) {
                 acc.out.push(Cmd {
                     words: words.clone(),
+                    inputs: inputs.clone(),
                 });
                 expand_text(&s, depth + 1, acc);
                 return;
             }
-            acc.out.push(Cmd { words });
+            acc.out.push(Cmd {
+                words,
+                inputs: inputs.clone(),
+            });
             return;
         }
         let Some(values) = wrapper_values(&head) else {
-            acc.out.push(Cmd { words });
+            acc.out.push(Cmd {
+                words,
+                inputs: inputs.clone(),
+            });
             return;
         };
         if head == "env" {
@@ -656,10 +690,194 @@ fn expand(mut words: Vec<String>, depth: usize, acc: &mut Acc) {
             j += 1;
         }
         if j >= words.len() {
+            // `sudo -s < x.sh`: a wrapper left with no command keeps its
+            // input, read in `read` (research note CP item 3).
+            if !inputs.is_empty() {
+                acc.out.push(Cmd { words, inputs });
+            }
             return;
         }
         words = words[j..].to_vec();
     }
+}
+
+/// Whether a command reads its program from its input: a shell or an
+/// interpreter given no script and no inline code, and su, script, sg,
+/// runuser, sudo, doas, run0, pkexec with no command, or `machinectl shell`
+/// (research note CP item 3, G6R8-4). The reserved words a command may
+/// start with inside a loop or a group are skipped (`do sh`, `{ sh`).
+fn reads_program(words: &[String]) -> bool {
+    let mut w: &[String] = words;
+    loop {
+        let Some(first) = w.first() else {
+            return false;
+        };
+        let f = first.as_str();
+        if matches!(
+            f,
+            "do" | "then" | "else" | "elif" | "if" | "while" | "until" | "!" | "{" | "("
+        ) {
+            w = &w[1..];
+            continue;
+        }
+        if f == "function" {
+            w = w.get(2..).unwrap_or(&[]);
+            continue;
+        }
+        // Wrappers that run the rest as the command (G6R9-2): their options
+        // and assignments, and timeout's duration, are skipped.
+        let b = base(f);
+        if matches!(
+            b,
+            "time"
+                | "env"
+                | "command"
+                | "exec"
+                | "nice"
+                | "nohup"
+                | "stdbuf"
+                | "builtin"
+                | "timeout"
+                | "ionice"
+                | "setsid"
+                | "chronic"
+        ) {
+            // `env --split-string=CMD`: the value is the command (G6R12-c).
+            if b == "env" {
+                let split = w[1..].iter().find_map(|x| {
+                    x.split_once('=')
+                        .filter(|(n, _)| n.len() >= 3 && "--split-string".starts_with(*n))
+                        .map(|(_, v)| v.to_string())
+                });
+                if let Some(v) = split {
+                    let inner: Vec<String> = v.split_whitespace().map(str::to_string).collect();
+                    return reads_program(&inner);
+                }
+            }
+            // Options that take a value, by wrapper (G6R10-b3).
+            let valued: &[&str] = match b {
+                "nice" => &["-n", "--adjustment"],
+                // `-S` (folded `-s`) splits its string into the command: not a
+                // value to skip (G6R11-a2).
+                "env" => &["-u", "--unset", "-c", "--chdir", "-a", "--argv0"],
+                "timeout" => &["-s", "--signal", "-k", "--kill-after"],
+                "exec" => &["-a"],
+                "stdbuf" => &["-i", "-o", "-e", "--input", "--output", "--error"],
+                "ionice" => &["-c", "-n", "-p", "--class", "--classdata", "--pid"],
+                _ => &[],
+            };
+            let mut k = 1;
+            while k < w.len() && (w[k].starts_with('-') || w[k].contains('=')) {
+                let x = w[k].as_str();
+                // A long option by any unambiguous prefix (`--o`; G6R12-c).
+                let takes = valued.contains(&x)
+                    || (x.starts_with("--")
+                        && x.len() >= 3
+                        && !x.contains('=')
+                        && valued
+                            .iter()
+                            .any(|v| v.starts_with("--") && v.starts_with(x)));
+                k += if takes { 2 } else { 1 };
+            }
+            if b == "timeout" && k < w.len() {
+                k += 1;
+            }
+            w = w.get(k..).unwrap_or(&[]);
+            continue;
+        }
+        break;
+    }
+    let head = base(&w[0]);
+    match interpreter(head) {
+        Some(it) => {
+            let (script, code) = interpreter_parts(w, &it);
+            script.is_none() && code.is_none()
+        }
+        None => match head {
+            "su" | "script" | "sg" | "runuser" => true,
+            "sudo" | "doas" | "run0" | "pkexec" => match command_at(&w[1..]) {
+                None => true,
+                // `{ sudo sh; } < x.sh`: the command reads the input
+                // (G6R10-a1).
+                Some(k) => reads_program(&w[1 + k..]),
+            },
+            "machinectl" => w.iter().any(|x| x == "shell"),
+            _ => false,
+        },
+    }
+}
+
+/// Where sudo's (doas's, run0's, pkexec's) command starts after
+/// their options; an option letter that may take a value takes the next
+/// word when it is not an option (the text is folded).
+fn command_at(args: &[String]) -> Option<usize> {
+    // sudo's, doas's, run0's and pkexec's long options that take a value
+    // as the next word (G6R11-b6).
+    const LONG: &[&str] = &[
+        "--user",
+        "--group",
+        "--chdir",
+        "--role",
+        "--type",
+        "--host",
+        "--prompt",
+        "--other-user",
+        "--close-from",
+        "--command-timeout",
+        "--login-class",
+    ];
+    let mut i = 0;
+    while i < args.len() {
+        let a = args[i].as_str();
+        let next_value = args.get(i + 1).is_some_and(|n| !n.starts_with('-'));
+        if a == "--" {
+            return (i + 1 < args.len()).then_some(i + 1);
+        } else if a.starts_with("--") {
+            if !a.contains('=')
+                && a.len() >= 3
+                && LONG.iter().any(|l| l.starts_with(a))
+                && next_value
+            {
+                i += 1;
+            }
+        } else if let Some(l) = a.strip_prefix('-') {
+            if l.ends_with(['u', 'g', 'c', 'd', 'h', 'p', 'r', 't', 'a']) && next_value {
+                i += 1;
+            }
+        } else if !a.contains('=') {
+            return Some(i);
+        }
+        // `sudo foo=1 sh`: an assignment before the command is skipped.
+        i += 1;
+    }
+    None
+}
+
+/// A path that names a descriptor of the process (`/dev/stdin`,
+/// `/dev/fd/3`, `/proc/self/fd/0`, `/proc/thread-self/fd/0`), with `//`
+/// and `/./` read as the kernel reads them (G6R9-3).
+fn input_name(p: &str) -> bool {
+    let digits = |s: &str| !s.is_empty() && s.chars().all(|c| c.is_ascii_digit());
+    let mut parts: Vec<&str> = Vec::new();
+    for s in p.split('/') {
+        match s {
+            "" | "." => {}
+            ".." => {
+                parts.pop();
+            }
+            _ => parts.push(s),
+        }
+    }
+    // A relative name (`../../dev/stdin`) is matched by its end
+    // (G6R10-b5).
+    let n = parts.len();
+    let tail = |k: usize| if n >= k { &parts[n - k..] } else { &parts[..0] };
+    matches!(tail(2), ["dev", "stdin"])
+        || matches!(tail(3), ["dev", "fd", d] if digits(d))
+        || matches!(
+            tail(4),
+            ["proc", who, "fd", d] if (*who == "self" || *who == "thread-self" || digits(who)) && digits(d)
+        )
 }
 
 /// `-c <string>` of a shell, as `derm_core::command` reads it.
@@ -1072,6 +1290,31 @@ pub fn read(folded: &str) -> Shell {
             add_host(&mut s, h);
         }
     }
+    // G6R8-5: a redirect on a group, a loop, a conditional or `exec` feeds
+    // the shells inside it (`while ...; do sh; done < x.sh`,
+    // `exec 0<x.sh; sh`): when the line holds one that reads its program
+    // from its input, that file runs.
+    let functions: Vec<&str> = cmds
+        .iter()
+        .filter_map(|c| match c.words.as_slice() {
+            // `f() { ...; }` reads as `f`, then the group.
+            [name] if c.inputs.is_empty() && !name.starts_with('-') => Some(name.as_str()),
+            [kw, name, ..] if kw == "function" => Some(name.as_str()),
+            _ => None,
+        })
+        .collect();
+    let group_inputs: Vec<String> = cmds
+        .iter()
+        .filter(|c| {
+            matches!(c.words[0].as_str(), ")" | "done" | "fi" | "esac" | "}" | "exec")
+                // `f < x.sh`: a call to a function the line defines (G6R9-2).
+                || functions.contains(&c.words[0].as_str())
+        })
+        .flat_map(|c| c.inputs.iter().cloned())
+        .collect();
+    if !group_inputs.is_empty() && cmds.iter().any(|c| reads_program(&c.words)) {
+        s.runs.extend(group_inputs.iter().cloned());
+    }
     for c in &cmds {
         let w = &c.words;
         let head = base(&w[0]).to_string();
@@ -1128,6 +1371,23 @@ pub fn read(folded: &str) -> Shell {
             }
         } else if w[0].contains('/') {
             s.runs.push(w[0].clone());
+        }
+        // A shell or interpreter given no script, and su, script, sg,
+        // runuser or sudo with no command, read their program from a file
+        // on their input: `sh < x.sh` runs x.sh as `sh x.sh` does (bash(1),
+        // Invoking Bash; research note CP item 3).
+        if !c.inputs.is_empty() && reads_program(w) {
+            s.runs.extend(c.inputs.iter().cloned());
+        }
+        // `bash /dev/stdin < x.sh`: the script operand names the input
+        // (G6R8-5).
+        if let Some(it) = interpreter(&head) {
+            if let (Some(f), None) = interpreter_parts(w, &it) {
+                if input_name(&f) {
+                    s.runs.extend(c.inputs.iter().cloned());
+                    s.runs.extend(group_inputs.iter().cloned());
+                }
+            }
         }
         // Writes.
         match head.as_str() {
@@ -1237,6 +1497,140 @@ mod tests {
         assert!(s.fetched.contains(&"evil.example".to_string()), "{s:?}");
         assert!(!read(&fold("powershell -File push.ps1")).push);
         assert!(!read(&fold("cmd /c echo git push")).push);
+    }
+
+    #[test]
+    fn a_file_reaches_a_shell_through_a_group_or_a_descriptor() {
+        // G6R8-5: a redirect on a group, a loop or `exec` feeds the shell
+        // inside it; `/dev/stdin` names the input (V in node:24-trixie).
+        for cmd in [
+            "(sh) < x.sh",
+            "while read l; do sh; done < x.sh",
+            "if true; then sh; fi < x.sh",
+            "{ sh; } < x.sh",
+            "exec 0<x.sh; sh",
+            "bash /dev/stdin < x.sh",
+            "sh /proc/self/fd/0 < x.sh",
+            "pkexec < x.sh",
+        ] {
+            assert!(read(cmd).runs.contains(&"x.sh".to_string()), "{cmd}");
+        }
+        for cmd in ["(cat) < x.sh", "while read l; do echo hi; done < x.sh"] {
+            assert!(!read(cmd).runs.contains(&"x.sh".to_string()), "{cmd}");
+        }
+    }
+
+    #[test]
+    fn a_shell_behind_a_wrapper_or_a_function_or_another_stdin_name() {
+        // G6R9-2, G6R9-3 (V in bash: each ran x.sh).
+        for cmd in [
+            "{ time sh; } < x.sh",
+            "{ env sh; } < x.sh",
+            "{ command sh; } < x.sh",
+            "{ nice sh; } < x.sh",
+            "f() { sh; }; f < x.sh",
+            "sh //dev/stdin < x.sh",
+            "sh /dev/./stdin < x.sh",
+            "sh /proc/thread-self/fd/0 < x.sh",
+            "sh /dev/fd/3 3<x.sh",
+            "exec 3<x.sh; sh /dev/fd/3",
+        ] {
+            assert!(read(cmd).runs.contains(&"x.sh".to_string()), "{cmd}");
+        }
+        // A sudo with a command reads no program from its input.
+        let cmd = "while read f; do sudo -u bob cat f; done < x.sh";
+        assert!(!read(cmd).runs.contains(&"x.sh".to_string()), "{cmd}");
+    }
+
+    #[test]
+    fn the_tenth_review_s_taint_cases() {
+        // G6R10-a1 (a regression): a sudo whose command is a shell reads
+        // the group's input. G6R10-b3: wrapper options that take a value.
+        // G6R10-b5: `..` and relative names for the input.
+        for cmd in [
+            "{ sudo sh; } < x.sh",
+            "{ sudo -u root sh; } < x.sh",
+            "while :; do doas sh; done < x.sh",
+            "{ pkexec sh; } < x.sh",
+            "{ nice -n 5 sh; } < x.sh",
+            "{ env -u x sh; } < x.sh",
+            "{ timeout -s kill 5 sh; } < x.sh",
+            "{ timeout -k 1 5 sh; } < x.sh",
+            "{ exec -a n sh; } < x.sh",
+            "{ stdbuf -o 0 sh; } < x.sh",
+            "{ ionice -c 3 sh; } < x.sh",
+            "sh /dev/../dev/stdin < x.sh",
+            "sh /proc/self/../self/fd/0 < x.sh",
+            "sh ../../../../../dev/stdin < x.sh",
+        ] {
+            assert!(read(cmd).runs.contains(&"x.sh".to_string()), "{cmd}");
+        }
+        let cmd = "while read f; do sudo -u bob cat f; done < x.sh";
+        assert!(!read(cmd).runs.contains(&"x.sh".to_string()), "{cmd}");
+    }
+
+    #[test]
+    fn the_eleventh_review_s_taint_cases() {
+        // G6R11-a2 (a regression): `env -S` (folded `-s`) does not take
+        // `sh` as a value. G6R11-b6, -b7: long options and assignments.
+        for cmd in [
+            "{ env -s sh; } < x.sh",
+            "{ sudo --user root sh; } < x.sh",
+            "{ pkexec --user root sh; } < x.sh",
+            "{ sudo foo=1 sh; } < x.sh",
+            "{ stdbuf --output 0 sh; } < x.sh",
+            "{ ionice --class 3 sh; } < x.sh",
+        ] {
+            assert!(read(cmd).runs.contains(&"x.sh".to_string()), "{cmd}");
+        }
+    }
+
+    #[test]
+    fn the_twelfth_review_s_taint_cases() {
+        // G6R12-c: unambiguous long-option prefixes; env --split-string's
+        // value is the command.
+        for cmd in [
+            "{ sudo --u root sh; } < x.sh",
+            "{ sudo --g wheel sh; } < x.sh",
+            "{ stdbuf --o 0 sh; } < x.sh",
+            "{ env --split-string=sh; } < x.sh",
+            // G6R13: env -a takes a value; --s is --split-string.
+            "{ env -a foo sh; } < x.sh",
+            "{ env --s=sh; } < x.sh",
+        ] {
+            assert!(read(cmd).runs.contains(&"x.sh".to_string()), "{cmd}");
+        }
+    }
+
+    #[test]
+    fn a_program_read_from_an_input_file_is_run() {
+        // `sh < x.sh` runs x.sh as `sh x.sh` does (bash(1), Invoking Bash;
+        // research note CP item 3).
+        for (cmd, file) in [
+            ("sh < x.sh", "x.sh"),
+            ("bash <x.sh", "x.sh"),
+            ("sh 0< x.sh", "x.sh"),
+            ("python3 < x.py", "x.py"),
+            ("python3 - < x.py", "x.py"),
+            ("su root < x.sh", "x.sh"),
+            ("sudo -s < x.sh", "x.sh"),
+            ("sudo sh < x.sh", "x.sh"),
+            ("timeout 5 bash < x.sh", "x.sh"),
+        ] {
+            assert_eq!(read(cmd).runs, vec![file.to_string()], "{cmd}");
+        }
+        for cmd in [
+            "wc -l < x.sh",
+            "sort < x.sh",
+            "bash run.sh < in.txt",
+            "cat <<< x.sh",
+        ] {
+            assert!(!read(cmd).runs.contains(&"x.sh".to_string()), "{cmd}");
+        }
+        assert_eq!(
+            read("bash run.sh < in.txt").runs,
+            vec!["run.sh".to_string()]
+        );
     }
 
     #[test]

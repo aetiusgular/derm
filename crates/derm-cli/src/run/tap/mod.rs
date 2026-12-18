@@ -37,6 +37,9 @@ pub(crate) struct Inputs {
     /// built as the real run's, with a stand-in route (Mac test w6 retest,
     /// MW6R-1).
     pub preview: bool,
+    /// 0.2.1, review round 1, L-3: a chat on an agent account (Linux),
+    /// whose Claude Code reads no project or local settings file.
+    pub account: bool,
 }
 
 impl Inputs {
@@ -58,6 +61,7 @@ impl Inputs {
                 "/etc/claude-code/managed-settings.json"
             }),
             preview: false,
+            account: false,
         }
     }
 }
@@ -71,9 +75,11 @@ pub(crate) fn environment(
     harness: &str,
     plan: &mut Plan,
     preview: bool,
+    account: bool,
 ) -> Result<Option<Value>, (u8, String)> {
     let mut inputs = Inputs::real(plan);
     inputs.preview = preview;
+    inputs.account = account;
     environment_with(harness, plan, &inputs)
 }
 
@@ -173,6 +179,7 @@ pub(crate) fn environment_with(
             inherited: Vec::new(),
             claude_managed: PathBuf::new(),
             preview: i.preview,
+            account: i.account,
         };
         let why = base_url_already_set(harness, plan, &in_vm).or_else(|| {
             (harness == "gemini")
@@ -329,7 +336,13 @@ pub(crate) fn base_url_already_set(harness: &str, plan: &Plan, i: &Inputs) -> Op
             if let Some(d) = config_dir {
                 files.push(d.join("settings.json"));
             }
-            if let Some(c) = &i.cwd {
+            // 0.2.1, review round 1, L-3: an agent account's Claude Code
+            // reads no project or local settings file on Linux
+            // (`--setting-sources=`, `run/user/project.rs` `harness_gate`),
+            // so the chat folder's do not count there: a chat could write
+            // one to stop every later start (VM run r-20261215-1216).
+            let reads_project = !(i.account && cfg!(target_os = "linux"));
+            if let Some(c) = i.cwd.as_ref().filter(|_| reads_project) {
                 files.push(Path::new(c).join(".claude/settings.json"));
                 files.push(Path::new(c).join(".claude/settings.local.json"));
             }

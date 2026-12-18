@@ -116,8 +116,21 @@ fn walk(text: &str, depth: usize, out: &mut Vec<Install>) {
 // --- Words and commands ------------------------------------------------------
 
 /// Splits shell text into simple commands, each a list of words (the hook
-/// core's `commands`).
+/// core's `commands`). Here-document bodies are taken out first and split on
+/// their own, so a quote in one cannot hide the lines after it
+/// (`crate::shell_text`, G6 part 0).
 pub fn commands(text: &str) -> Vec<Vec<String>> {
+    crate::shell_text::segments(text)
+        .iter()
+        .flat_map(|seg| commands_in(seg))
+        .collect()
+}
+
+/// One segment's simple commands. A backslash escapes the next character
+/// outside quotes (a backslash-newline joins lines) and, inside double
+/// quotes, only before `$`, a backtick, `"`, `\` or a newline (bash manual
+/// 3.1.2.1 and 3.1.2.3; G6 review G6R-1).
+fn commands_in(text: &str) -> Vec<Vec<String>> {
     let chars: Vec<char> = text.chars().collect();
     let mut out = Vec::new();
     let mut words: Vec<String> = Vec::new();
@@ -147,6 +160,15 @@ pub fn commands(text: &str) -> Vec<Vec<String>> {
         if let Some(q) = quote {
             if ch == q {
                 quote = None;
+            } else if q == '"'
+                && ch == '\\'
+                && matches!(chars.get(i + 1), Some('$' | '`' | '"' | '\\' | '\n'))
+            {
+                if chars[i + 1] != '\n' {
+                    word.push(chars[i + 1]);
+                }
+                i += 2;
+                continue;
             } else {
                 word.push(ch);
             }
@@ -154,6 +176,21 @@ pub fn commands(text: &str) -> Vec<Vec<String>> {
             continue;
         }
         match ch {
+            '\\' => {
+                match chars.get(i + 1) {
+                    Some('\n') => {}
+                    Some(&next) => {
+                        word.push(next);
+                        in_word = true;
+                    }
+                    None => {
+                        word.push('\\');
+                        in_word = true;
+                    }
+                }
+                i += 2;
+                continue;
+            }
             '\'' | '"' => {
                 quote = Some(ch);
                 in_word = true;

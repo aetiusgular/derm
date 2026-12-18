@@ -4,6 +4,17 @@ The release has `derm-<version>-macos.zip`, which unpacks to one folder, `derm-<
 
 With Homebrew, from the tap `aetiusgular/homebrew-tap`: `brew install aetiusgular/tap/derm`. Homebrew marks only casks as downloaded from the internet, not formulae, so Gatekeeper does not check these binaries when they come through brew; `brew services start derm` runs the daemon (not started by the install). On a Mac the formula also installs a Linux build of derm for your machine's architecture (`libexec/kit/derm-linux-aarch64` on Apple silicon): under `derm run --boundary sbx` the kit carries it into the sandbox's Linux VM as the agent's gate, and it never runs on the Mac itself. With the zip there is none; put one at `~/.derm/kit/derm-linux-aarch64` (the `derm` in the release's `aarch64-unknown-linux-musl` tarball), or the chat runs under sbx without derm's gate in the VM and the start line says so. Homebrew needs the Command Line Tools for it (`xcode-select --install`), even with Xcode installed: a formula without a prebuilt bottle runs Homebrew's build checks, and on macOS 26 those require them.
 
+On macOS 27 those checks need current developer tools: Xcode 27 or later (or no Xcode), and the current Command Line Tools from Software Update. Without them Homebrew refuses derm's formula before installing anything ("Your Xcode ... is too outdated", "Your Command Line Tools are too outdated").
+
+Homebrew 6 and later trust a third-party tap only when you say so ([Tap trust](https://docs.brew.sh/Tap-Trust)). The install line above names the formula in full, which trusts that formula alone. To update:
+
+```sh
+brew update && brew upgrade aetiusgular/tap/derm
+brew list --versions derm
+```
+
+`brew list --versions derm` names the version Homebrew installed; plain `derm --version` may answer from another derm earlier on your `PATH`. `brew upgrade` can stay on your old derm without an error. If `brew list --versions derm` still shows the old version, run a full update check and upgrade again: `brew update --force && brew upgrade aetiusgular/tap/derm`. If Homebrew refuses derm's formula as untrusted, trust it and try again: `brew trust --formula aetiusgular/tap/derm` (or the whole tap, `brew trust aetiusgular/tap`).
+
 ## Download and check
 
 ```sh

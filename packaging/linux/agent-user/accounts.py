@@ -864,24 +864,33 @@ BWRAP_PROFILE = "/etc/apparmor.d/bwrap-userns-restrict"
 PROBE_ARGS = ["--unshare-user", "--die-with-parent", "--bind", "/", "/", "--dev", "/dev", "--tmpfs", "/tmp", "--", "/bin/true"]
 
 
+# 0.2.1 (review round 3, L-7): what a host with no usable mount layer does to
+# account chats. Claude Code and Codex run a shell snapshot that sources
+# HOME's start-up files, so derm refuses them without the tool shell; Pi runs
+# `bash -c` with no snapshot and still starts.
+NO_LAYER = "account Claude Code and Codex chats do not start, and Pi chats run on their Landlock domain alone"
+
+
 def check_layer(rep, probe, bwrap=BWRAP, sysctl=USERNS_SYSCTL, profile=BWRAP_PROFILE):
     """Request PG-6 (lane PG): what an account chat's mount layer needs.
     derm makes it with Ubuntu's /usr/bin/bwrap, by that path, only when it
     is root's and no one else can write it (`run/mount`, case 37); with the
     kernel's user-namespace restriction on, bwrap works only under AppArmor's
     bwrap-userns-restrict profile (Ubuntu's apparmor 5.0.0~beta1-0ubuntu7
-    ships it; P-B3, lane PG's R1). Without a layer an account chat still runs,
-    on its Landlock domain alone, and says so (P-C9): these lines are skipped,
-    never failed, and name the fix. With --probe, run as the account, bwrap
-    makes a user namespace once."""
+    ships it; P-B3, lane PG's R1). Without a layer an account Claude Code or
+    Codex chat does not start (derm 0.2.1, `project::account_shell_refusal`)
+    and a Pi chat runs on its Landlock domain alone and says so (P-C9): these
+    lines are skipped, never failed, and name the fix (whether the check
+    should fail is in the 0.2.1 notes, for Tony). With --probe, run as the
+    account, bwrap makes a user namespace once."""
     name = "mount layer"
     try:
         st = os.lstat(bwrap)
     except OSError:
-        rep.skip(name, f"no {bwrap}: account chats run on their Landlock domain alone (a shared /tmp, the account's /dev/pts, resolved's and the bus's sockets in reach); install it: sudo apt install bubblewrap")
+        rep.skip(name, f"no {bwrap}: {NO_LAYER} (a shared /tmp, the account's /dev/pts, resolved's and the bus's sockets in reach); install it: sudo apt install bubblewrap")
         return
     if not stat.S_ISREG(st.st_mode) or st.st_uid != 0 or st.st_mode & 0o022:
-        rep.skip(name, f"{bwrap} is not a regular file of root's that only root can write, so derm does not use it and account chats run with no mount layer; reinstall it: sudo apt install --reinstall bubblewrap")
+        rep.skip(name, f"{bwrap} is not a regular file of root's that only root can write, so derm does not use it: {NO_LAYER}; reinstall it: sudo apt install --reinstall bubblewrap")
         return
     restricted = False
     try:
@@ -890,7 +899,7 @@ def check_layer(rep, probe, bwrap=BWRAP, sysctl=USERNS_SYSCTL, profile=BWRAP_PRO
     except OSError:
         pass
     if restricted and not os.path.isfile(profile):
-        rep.skip(name, f"kernel.apparmor_restrict_unprivileged_userns is 1 and AppArmor's bwrap-userns-restrict profile ({profile}) is not there, so {bwrap} cannot make a user namespace and account chats run with no mount layer; install the apparmor package that ships it (Ubuntu's apparmor 5.0.0~beta1-0ubuntu7 does; other releases not read)")
+        rep.skip(name, f"kernel.apparmor_restrict_unprivileged_userns is 1 and AppArmor's bwrap-userns-restrict profile ({profile}) is not there, so {bwrap} cannot make a user namespace: {NO_LAYER}; install the apparmor package that ships it (Ubuntu's apparmor 5.0.0~beta1-0ubuntu7 does; other releases not read)")
         return
     try:
         out = subprocess.run([bwrap, "--version"], capture_output=True, text=True, timeout=10, check=False)
@@ -909,7 +918,7 @@ def check_layer(rep, probe, bwrap=BWRAP, sysctl=USERNS_SYSCTL, profile=BWRAP_PRO
     if made:
         rep.ok(name, detail + "; made a user namespace as this account")
     else:
-        rep.skip(name, f"{detail}; it could not make a user namespace as this account ({why}), so account chats run with no mount layer")
+        rep.skip(name, f"{detail}; it could not make a user namespace as this account ({why}): {NO_LAYER}")
 
 
 def check_probe(rep, data):

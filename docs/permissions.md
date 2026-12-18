@@ -15,7 +15,7 @@ Two setups decide how strong each permission is:
 |---|---|---|
 | **Project folder** | Reads, edits and shell commands run. Pushes, deploys, cloud commands, installs and `git reset --hard` ask | Writes are held to the project, srt's temp folder and the agent's own folders |
 | **Other folders** (your home, Desktop, Documents) | File reads run; a shell command that names `~` asks | Reads run except the hidden folders below; writes outside the project are refused |
-| **Secrets** (`~/.ssh`, `~/.aws`, `.env`, sign-in files) | Any call that names one asks | Unreadable |
+| **Secrets** (`~/.ssh`, `~/.aws`, `.env`, sign-in files) | Any call that names one asks | The call still asks. The folders and files on srt's list (`~/.ssh`, `~/.aws` and the rest, and other agents' sign-in files) are unreadable to every program. srt's list does not cover every secret the gate names, or the running agent's own sign-in ([Secrets under srt](#secrets-under-srt)) |
 | **Files that run later** (git hooks, CI workflows, shell start-up files, agent skills) | Any call that names one asks | `.git/hooks`, `.git/config` and shell start-up files are read-only, and the call still asks |
 | **Network** | Not checked, except a cloud metadata address, which asks | Only the model's host (through derm's tap), derm's own ports and hosts you add with `--allow-host`; everything else is refused |
 | **Running downloaded code** (`curl ... \| sh`, new packages) | A shell that reads its program from a pipe asks; a new package asks | The same, and the download needs a host the sandbox allows |
@@ -23,6 +23,23 @@ Two setups decide how strong each permission is:
 | **derm itself** (its policy, its folder, `derm setup`) | A call that names derm's files asks; `derm setup`, `derm init`, `derm secret add`, `derm watch --approve` and `derm connect --write` are denied | Also: `~/.derm` is unreadable and the policy is read-only |
 
 Destructive commands (`rm -rf ~`, `dd` to a disk, `kill -9 -1`) ask in every setup.
+
+### Secrets under srt
+
+srt's list is shorter than the gate's. derm gives srt these to hide from every program in the sandbox (`denyRead` in `crates/derm-cli/src/run/plan.rs`): `~/.ssh`, `~/.gnupg`, `~/.aws`, `~/.config/gh`, `~/.kube`, `~/.password-store`, `~/.local/share/keyrings`, `~/.docker/config.json`, `~/.netrc`, `~/.git-credentials`, `~/.derm` and derm's other folders, the other agents' sign-in files and the files your derm secrets are read from. The gate's list (`SECRET_PATHS`) is longer: `.env` files, `~/.config/gcloud`, `~/.azure`, `~/Library/Keychains` and others are on it and not on srt's. A call that names one of those asks. Whether a program the agent starts can read them under srt is marked below.
+
+The running agent's own sign-in is not hidden from its sandbox either: the agent has to read it. On macOS, Claude Code keeps its sign-in in your login keychain. A tool command under srt can read it with `security find-generic-password`, the command Claude Code itself uses, and derm's gate has no rule for that command.
+
+How sure each part is:
+
+- **Run:** under srt 0.0.82 with no keychain entry in its settings, a command in the sandbox read a test item from the login keychain with `security find-generic-password`, and read the keychain file, on macOS 26.7.3 and 27.0.1. The item was a dummy on a GitHub runner, not a real sign-in.
+- **Read, not run:** that the same holds under derm's own `derm run --boundary srt`. The settings derm writes for srt have no keychain entry, and nothing in them can close the route to the keychain service that srt's own profile opens.
+- **Read, not run:** that Claude Code's real keychain item behaves like the test item. Both are made by `/usr/bin/security` with no access list of their own.
+- **Read, not run:** that a program the agent starts can read `.env` files, `~/.config/gcloud`, `~/.azure` and the other paths off srt's list. They are not in the list derm writes for srt (`denyRead` in `plan.rs`), so derm asks srt to hide none of them. srt's own code was not read for a read deny of its own, and no read of these paths under srt was run.
+
+"Run" means the thing was done and the result seen. "Read, not run" means it follows from reading derm's, srt's and Claude Code's code, and nobody has run it.
+
+This is the limit [Known security limits](security-limits.md) gives as SR-5: a program running as you can reach your sign-ins without derm. srt does not change that for the running agent's own sign-in.
 
 ## Where the code is
 

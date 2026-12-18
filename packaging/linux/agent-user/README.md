@@ -175,10 +175,13 @@ from the commands the harness's tools run (call 1a). It needs:
   which lets `/usr/bin/bwrap` alone make a user namespace (Ubuntu's apparmor
   5.0.0~beta1-0ubuntu7 ships it; other releases not read).
 
-Without them a chat still starts, on its Landlock domain alone, and its start
-line says so. `agents.py check` names what is missing on its `mount layer`
-line, and `check --probe`, run as the account, makes a user namespace with
-bubblewrap once.
+Without them an account Claude Code or Codex chat does not start (derm 0.2.1):
+each runs a shell snapshot that reads the project home's start-up files, and
+only the tool shell keeps that away from the sign-in store. A Pi chat, which
+runs `bash -c` with no snapshot, still starts on its Landlock domain alone,
+and its start line says so. `agents.py check` names what is missing on its
+`mount layer` line, and `check --probe`, run as the account, makes a user
+namespace with bubblewrap once.
 
 ### TIOCSTI
 

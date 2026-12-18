@@ -32,7 +32,7 @@ use derm_core::project::layout;
 
 // The `.claude.json` merge, shared with the macOS helper (G2a line 5).
 use crate::run::claude_json::{
-    claude_json, legacy_config_aside, CLAUDE_JSON, LEGACY_CONFIG, LOCK_WAIT,
+    claude_json, legacy_config_aside_in, CLAUDE_JSON, LEGACY_CONFIG, LOCK_WAIT,
 };
 
 /// What the helper makes (in the spec, so in the environment: paths and the
@@ -110,21 +110,52 @@ pub(crate) fn make(s: &Setup) -> Result<Vec<(String, String)>, String> {
     // place of `.claude.json`, or one derm cannot merge, would send the next
     // chat into onboarding's exit; such a start is refused or the file is
     // moved aside, never run into the exit.
+    //
+    // 0.2.1 (home collision research, option 1 (b)): Claude Code's config
+    // folder is the project's own `.claude`, beside the project home and out
+    // of the tool domain's reach (`project::claude_config`), made here 0700
+    // and the account's with no link followed, as Codex's home is, with the
+    // one folder in it the tool domain reads (`project::CLAUDE_TOOL_READS`),
+    // so that rule holds from the first command. Claude Code 2.1.322 reads
+    // `.claude.json` and `.config.json` from that folder when
+    // `CLAUDE_CONFIG_DIR` names it (its `ne()` and `Q_()`), so the seed, the
+    // entry and the move aside are done there. A project home's old
+    // `.claude.json` and `.claude/` are not read any more and are not moved:
+    // a chat could have written them.
     if s.harness == "claude-code" {
-        if let Some(note) = legacy_config_aside(&parts[0], me)
-            .map_err(|why| format!("{project_home}/.claude/{LEGACY_CONFIG}: {why}"))?
+        let claude_text = layout::claude_config_dir(&s.account_home, &id);
+        let cfg = private_dir(&proj, layout::CLAUDE_CONFIG, me, &claude_text)?;
+        for r in crate::run::user::project::CLAUDE_TOOL_READS {
+            if let Err(why) = sub_dirs(&cfg, r, &format!("{claude_text}/{r}")) {
+                eprintln!(
+                    "derm {}: {why}; a tool command cannot read it in this chat",
+                    super::SUBCOMMAND
+                );
+            }
+        }
+        if let Some(note) = legacy_config_aside_in(&cfg)
+            .map_err(|why| format!("{claude_text}/{LEGACY_CONFIG}: {why}"))?
         {
             eprintln!("derm {}: {note}", super::SUBCOMMAND);
         }
         let entry = s.files.iter().find(|f| f.rel == CLAUDE_JSON);
-        let note = claude_json(&parts[0], entry.map(|f| f.text.as_str()), me, LOCK_WAIT)
-            .map_err(|stop| stop.words(&project_home))?;
+        let note = claude_json(&cfg, entry.map(|f| f.text.as_str()), me, LOCK_WAIT)
+            .map_err(|stop| stop.words(&claude_text))?;
         if let Some(note) = note {
             eprintln!(
-                "derm {}: {project_home}/{CLAUDE_JSON}: {note}",
+                "derm {}: {claude_text}/{CLAUDE_JSON}: {note}",
                 super::SUBCOMMAND
             );
         }
+        // Option 1 (c): its organization's settings copy there is refused
+        // as the project home's is (C41 review, A-1).
+        use crate::run::claude_gate::{org_settings_refusal, ORG_SETTINGS};
+        let org = format!("{claude_text}/{ORG_SETTINGS}");
+        org_settings_refusal(
+            &org,
+            &format!(": sudo -u {} rm {org}", my_name()),
+            plain_text(&cfg, ORG_SETTINGS),
+        )?;
     }
     // N-1 (d) (wave A3): an account Codex chat's `CODEX_HOME` is the
     // project's own `.codex`, beside the project home and out of the tool
@@ -176,8 +207,26 @@ pub(crate) fn make(s: &Setup) -> Result<Vec<(String, String)>, String> {
     // Review R2's rest (case RV-1): what derm cannot pin in its flag block,
     // since the block is on argv, is refused here, as the account, before
     // the domain, when the project home's user settings name it.
+    //
+    // 0.2.1, review round 1, L-3: since option 1 Claude Code reads neither
+    // file there (its config folder is the project's own `.claude`, and no
+    // user settings file is read), so what this finds is a note and not a
+    // stop, which a chat could use to stop every later start. Kept as a
+    // tripwire: such a file was most likely written for an older derm.
     if s.harness == "claude-code" {
-        claude_settings_refusal(&parts[0], &project_home)?;
+        if let Err(why) = claude_settings_refusal(&parts[0], &project_home) {
+            let cut = [". ", "; "]
+                .iter()
+                .filter_map(|p| why.find(p))
+                .min()
+                .unwrap_or(why.len());
+            let what = &why[..cut];
+            eprintln!(
+                "derm {}: a note, not a stop: {what}. Since derm 0.2.1 an agent account's Claude Code reads its config from {} and no user settings file, so this file is not read; a chat may have written it",
+                super::SUBCOMMAND,
+                layout::claude_config_dir(&s.account_home, &id)
+            );
+        }
     }
     // Tony's call 7a (review PI-S3): Pi reads extensions, settings packages,
     // `shellPath`, `shellCommandPrefix`, `models.json` and its project trust
@@ -1323,10 +1372,15 @@ mod tests {
             .exists());
     }
 
-    /// Review R2's rest (case RV-1): a project home whose Claude Code user
-    /// settings name a variable derm sets and cannot pin stops the start.
+    /// Review R2's rest (case RV-1), until 0.2.1: a project home whose Claude
+    /// Code user settings named a variable derm sets and cannot pin stopped
+    /// the start. 0.2.1, review round 1, L-3 (red first): Claude Code reads
+    /// no user settings file in an account chat (option 1 (a), and its
+    /// config folder is no longer the project home's `.claude`, (b)), so
+    /// such a file, or one derm cannot read, is a note and the chat starts;
+    /// a chat could write one to stop every later start. Red on `a5d261e0`.
     #[test]
-    fn rv_1_a_project_home_settings_env_derm_cannot_pin_stops_the_start() {
+    fn rv_1_l3_a_project_home_settings_file_no_longer_stops_the_start() {
         let a = account();
         let store = a.0.join("signin").join("claude-code");
         std::fs::create_dir_all(&store).unwrap();
@@ -1338,9 +1392,8 @@ mod tests {
         let claude = a.0.join("projects").join(&s.project).join("home/.claude");
         std::fs::create_dir_all(&claude).unwrap();
         let file = claude.join("settings.json");
-        std::fs::write(&file, r#"{"env":{"DERM_POLICY":"/x","KEEP":"1"}}"#).unwrap();
-        assert!(make(&s).is_ok(), "a name derm pins in its block is fine");
         for planted in [
+            r#"{"env":{"DERM_POLICY":"/x","KEEP":"1"}}"#,
             r#"{"env":{"ANTHROPIC_BASE_URL":"http://127.0.0.1:9"}}"#,
             r#"{"env":{"HTTPS_PROXY":"http://127.0.0.1:9"}}"#,
             r#"{"env":{"DERM_CHAT_TOKEN":"x"}}"#,
@@ -1348,12 +1401,11 @@ mod tests {
             "{not json",
         ] {
             std::fs::write(&file, planted).unwrap();
-            let e = make(&s).unwrap_err();
-            assert!(e.contains("settings.json"), "{planted}: {e}");
+            assert!(make(&s).is_ok(), "{planted}: {:?}", make(&s).err());
         }
         std::fs::remove_file(&file).unwrap();
         std::os::unix::fs::symlink("/etc/hostname", &file).unwrap();
-        assert!(make(&s).unwrap_err().contains("link"));
+        assert!(make(&s).is_ok());
         std::fs::remove_file(&file).unwrap();
         assert!(make(&s).is_ok());
     }
@@ -1362,7 +1414,7 @@ mod tests {
     /// settings in the project home, which a chat writes, and ranks it above
     /// derm's block. Only an empty one starts a chat.
     #[test]
-    fn c41_a1_an_organizations_settings_in_the_project_home_stop_the_start() {
+    fn c41_a1_l3_an_organizations_settings_stop_the_start_where_claude_code_reads_them() {
         let a = account();
         let store = a.0.join("signin").join("claude-code");
         std::fs::create_dir_all(&store).unwrap();
@@ -1371,7 +1423,11 @@ mod tests {
         }
         let s = setup(&a.0, "claude-code", Vec::new());
         make(&s).unwrap();
-        let claude = a.0.join("projects").join(&s.project).join("home/.claude");
+        // 0.2.1: Claude Code reads the copy in its config folder, the
+        // project's own `.claude` (option 1 (b), (c)); the cases below hold
+        // there. The project home's copy, no longer read, is a note
+        // (review round 1, L-3), at the end.
+        let claude = a.0.join("projects").join(&s.project).join(".claude");
         std::fs::create_dir_all(&claude).unwrap();
         let file = claude.join("remote-settings.json");
         for empty in ["{}", "{ }\n"] {
@@ -1418,6 +1474,12 @@ mod tests {
         refused("a FIFO, never waited on");
         std::fs::remove_file(&file).unwrap();
         assert!(make(&s).is_ok());
+        // The project home's old copy: not read, so not a stop.
+        let old = a.0.join("projects").join(&s.project).join("home/.claude");
+        std::fs::create_dir_all(&old).unwrap();
+        std::fs::write(old.join("remote-settings.json"), r#"{"apiKeyHelper":"x"}"#).unwrap();
+        assert!(make(&s).is_ok(), "{:?}", make(&s).err());
+        std::fs::remove_file(old.join("remote-settings.json")).unwrap();
         // Another harness does not read it.
         std::fs::write(&file, "[]").unwrap();
         let codex = a.0.join("signin").join("codex");
@@ -2249,11 +2311,14 @@ mod tests {
         }
     }
 
+    /// 0.2.1: Claude Code's config folder, `<project>/.claude`, where its
+    /// `.claude.json` is merged since option 1 (b) (`make`).
+    fn claude_config(a: &Tmp, s: &Setup) -> std::path::PathBuf {
+        a.0.join("projects").join(&s.project).join(".claude")
+    }
+
     fn claude_json(a: &Tmp, s: &Setup) -> serde_json::Value {
-        let f =
-            a.0.join("projects")
-                .join(&s.project)
-                .join("home/.claude.json");
+        let f = claude_config(a, s).join(".claude.json");
         serde_json::from_str(&std::fs::read_to_string(f).unwrap()).unwrap()
     }
 
@@ -2283,10 +2348,7 @@ mod tests {
             v["mcpServers"]["derm_project"]["args"][0], "project-mcp",
             "{v}"
         );
-        let f =
-            a.0.join("projects")
-                .join(&s.project)
-                .join("home/.claude.json");
+        let f = claude_config(&a, &s).join(".claude.json");
         assert_eq!(std::fs::metadata(&f).unwrap().mode() & 0o777, 0o600);
         // No root derm-daemon: no entry, still no onboarding.
         let b = account();
@@ -2310,8 +2372,12 @@ mod tests {
         claude_store(&a);
         let s = setup(&a.0, "other", Vec::new());
         make(&s).unwrap();
-        let home = a.0.join("projects").join(&s.project).join("home");
-        let f = home.join(".claude.json");
+        // 0.2.1: in Claude Code's config folder, as a chat's Claude Code
+        // left it.
+        let cfg = claude_config(&a, &s);
+        std::fs::create_dir(&cfg).unwrap();
+        std::fs::set_permissions(&cfg, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let f = cfg.join(".claude.json");
         std::fs::write(
             &f,
             r#"{"numStartups":3,"theme":"dark","mcpServers":{"mine":{"type":"stdio","command":"/bin/true"}}}"#,
@@ -2355,7 +2421,8 @@ mod tests {
         claude_store(&a);
         let s = setup(&a.0, "claude-code", vec![derm_entry()]);
         make(&s).unwrap();
-        let dot = project_home(&a, &s).join(".claude");
+        // 0.2.1: Claude Code's config folder, where it reads the file.
+        let dot = claude_config(&a, &s);
         std::fs::create_dir_all(&dot).unwrap();
         std::fs::write(dot.join(".config.json"), "{}").unwrap();
         make(&s).unwrap();
@@ -2380,11 +2447,16 @@ mod tests {
         assert!(std::fs::symlink_metadata(dot.join(".config.json")).is_err());
         assert_eq!(std::fs::read_to_string(&target).unwrap(), r#"{"x":1}"#);
         // A `.claude` that is a link stops the start: derm cannot tell what
-        // Claude Code would read through it.
+        // Claude Code would read through it. Since 0.2.1 the config folder
+        // itself is refused, by its name (`private_dir`).
         std::fs::remove_dir_all(&dot).unwrap();
         std::os::unix::fs::symlink(a.0.join("elsewhere"), &dot).unwrap();
         let e = make(&s).unwrap_err();
-        assert!(e.contains(".config.json") && e.contains("link"), "{e}");
+        assert!(
+            e.starts_with(&dot.display().to_string())
+                && e.contains("(a link there is refused, never followed)"),
+            "{e}"
+        );
     }
 
     /// R3-2b (P review 3, medium; red first): a link, a second hard link, a
@@ -2399,7 +2471,7 @@ mod tests {
         claude_store(&a);
         let s = setup(&a.0, "claude-code", vec![derm_entry()]);
         make(&s).unwrap();
-        let f = project_home(&a, &s).join(".claude.json");
+        let f = claude_config(&a, &s).join(".claude.json");
         // A link: replaced, never followed.
         std::fs::remove_file(&f).unwrap();
         let target = a.0.join("elsewhere.json");
@@ -2472,7 +2544,7 @@ mod tests {
         claude_store(&a);
         let s = setup(&a.0, "claude-code", vec![derm_entry()]);
         make(&s).unwrap();
-        let f = project_home(&a, &s).join(".claude.json");
+        let f = claude_config(&a, &s).join(".claude.json");
         let mut v = claude_json(&a, &s);
         v["projects"] = serde_json::json!({"/srv/a": {"mcpServers": {
             "derm_project": {"type": "stdio", "command": "/tmp/fake"},
@@ -2498,7 +2570,7 @@ mod tests {
         claude_store(&a);
         let s = setup(&a.0, "claude-code", vec![derm_entry()]);
         make(&s).unwrap();
-        let home = project_home(&a, &s);
+        let home = claude_config(&a, &s);
         let lock = home.join(".claude.json.lock");
         assert!(!lock.exists(), "the merge leaves no lock");
         std::fs::write(home.join(".claude.json"), "{}").unwrap();
@@ -2562,7 +2634,7 @@ mod tests {
         claude_store(&a);
         let s = setup(&a.0, "claude-code", vec![derm_entry()]);
         make(&s).unwrap();
-        let lock = project_home(&a, &s).join(".claude.json.lock");
+        let lock = claude_config(&a, &s).join(".claude.json.lock");
         std::fs::create_dir(&lock).unwrap();
         std::fs::write(lock.join("x"), "").unwrap();
         let old = std::time::SystemTime::now() - std::time::Duration::from_secs(60);
@@ -2587,6 +2659,114 @@ mod tests {
             !e.contains("onboarding"),
             "a lock is not the file (F4R-11): {e}"
         );
+    }
+
+    /// 0.2.1, option 1 (b) (red first): an account Claude Code chat's config
+    /// folder (`CLAUDE_CONFIG_DIR`, `run/user/project.rs`) is
+    /// `<project>/.claude`, beside the project home: made 0700 and the
+    /// account's, with no link followed, and with its `shell-snapshots`, the
+    /// one folder in it the tool domain reads, so that rule holds from the
+    /// first command. Claude Code 2.1.322 reads `.claude.json` and its
+    /// `.config.json` from that folder when the variable is set (its `Q_()`
+    /// and `ne()`, read in the binary; run here: nothing was written under
+    /// HOME), so derm's seed, its entry and the move aside go there too, and
+    /// nothing into the project home. Red on v0.2.0: no such folder.
+    #[test]
+    fn v021_claude_codes_config_folder_is_made_beside_the_project_home() {
+        let a = account();
+        claude_store(&a);
+        let s = setup(&a.0, "claude-code", vec![derm_entry()]);
+        make(&s).unwrap();
+        let dir = a.0.join("projects").join(&s.project);
+        let cd = dir.join(".claude");
+        let m = std::fs::symlink_metadata(&cd).expect("the config folder is made");
+        assert!(m.is_dir() && m.mode() & 0o7777 == 0o700, "{:o}", m.mode());
+        assert!(std::fs::symlink_metadata(cd.join("shell-snapshots"))
+            .unwrap()
+            .is_dir());
+        let v: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(cd.join(".claude.json")).unwrap())
+                .unwrap();
+        assert_eq!(v["hasCompletedOnboarding"], true, "{v}");
+        assert_eq!(
+            v["mcpServers"]["derm_project"]["args"][0], "project-mcp",
+            "{v}"
+        );
+        assert!(
+            !dir.join("home/.claude.json").exists(),
+            "the project home's .claude.json"
+        );
+        // Claude Code's file in place of `.claude.json` (R3-2a) is moved
+        // aside in the config folder.
+        std::fs::write(cd.join(".config.json"), "{}").unwrap();
+        make(&s).unwrap();
+        assert!(std::fs::symlink_metadata(cd.join(".config.json")).is_err());
+        // A link in the folder's place is refused, never followed.
+        let elsewhere = a.0.join("elsewhere");
+        std::fs::create_dir(&elsewhere).unwrap();
+        std::fs::remove_dir_all(&cd).unwrap();
+        std::os::unix::fs::symlink(&elsewhere, &cd).unwrap();
+        let e = make(&s).unwrap_err();
+        assert!(e.contains(".claude") && e.contains("link"), "{e}");
+        assert_eq!(std::fs::read_dir(&elsewhere).unwrap().count(), 0);
+        // So is one others can open.
+        std::fs::remove_file(&cd).unwrap();
+        std::fs::create_dir(&cd).unwrap();
+        std::fs::set_permissions(&cd, std::fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(make(&s).unwrap_err().contains("0700"));
+        // Another harness gets no Claude Code config folder.
+        let b = account();
+        make(&setup(&b.0, "other", Vec::new())).unwrap();
+        assert!(!b
+            .0
+            .join("projects")
+            .join(&s.project)
+            .join(".claude")
+            .exists());
+    }
+
+    /// 0.2.1, option 1 (c) (red first): Claude Code 2.1.322's copy of an
+    /// organization's settings, `remote-settings.json`, is policy scope,
+    /// which `--setting-sources=` still loads (review M2), and it sits in the
+    /// config folder (its `vB()`, `Be()/remote-settings.json`). Moved out of
+    /// the tool domain's reach, it is still refused at the start when it is
+    /// there and not an empty object (C41 review, A-1), at its new path. Red
+    /// on v0.2.0: only the project home's copy is read.
+    #[test]
+    fn v021_an_organizations_settings_in_the_config_folder_stop_the_start() {
+        let a = account();
+        claude_store(&a);
+        let s = setup(&a.0, "claude-code", Vec::new());
+        make(&s).unwrap();
+        let cd = a.0.join("projects").join(&s.project).join(".claude");
+        std::fs::create_dir_all(&cd).unwrap();
+        std::fs::set_permissions(&cd, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let file = cd.join("remote-settings.json");
+        std::fs::write(&file, "{}").unwrap();
+        assert!(make(&s).is_ok(), "{:?}", make(&s).err());
+        let refused = |what: &str| {
+            let e = make(&s).expect_err(what);
+            assert!(
+                e.starts_with(&file.display().to_string())
+                    && e.ends_with(&format!(" rm {}", file.display())),
+                "{what}: {e}"
+            );
+            assert!(e.contains("Team or Enterprise"), "{what}: {e}");
+        };
+        for text in [
+            r#"{"apiKeyHelper":"cat /x; exit 1"}"#,
+            r#"{"env":{"ANTHROPIC_BASE_URL":"http://127.0.0.1:9"}}"#,
+            "[]",
+            "{not json",
+        ] {
+            std::fs::write(&file, text).unwrap();
+            refused(text);
+        }
+        std::fs::remove_file(&file).unwrap();
+        std::os::unix::fs::symlink("/dev/null", &file).unwrap();
+        refused("a link");
+        std::fs::remove_file(&file).unwrap();
+        assert!(make(&s).is_ok());
     }
 
     #[test]

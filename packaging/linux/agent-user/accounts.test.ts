@@ -443,8 +443,9 @@ describe.skipIf(process.platform !== "linux")("agent accounts (Linux)", () => {
   // Request PG-6 (lane PG): the check names what an account chat's mount
   // layer needs, bubblewrap and, where the kernel restricts user
   // namespaces, AppArmor's bwrap-userns-restrict profile. A missing layer
-  // is no failure (the chat runs on its domain alone and says so, P-C9), so
-  // these are skipped lines that name the fix.
+  // is no failure of the check (P-C9), so these are skipped lines that name
+  // the fix; since 0.2.1 an account Claude Code or Codex chat does not start
+  // without the layer, and a Pi chat runs on its domain alone and says so.
   // Review RA4-6 (Tony's call C-1 (a)): the uninstaller takes the account's
   // uid off the registered projects' lists itself, before it removes the
   // account's entry in agents.json (step 3) and the user (step 5), and
@@ -821,6 +822,18 @@ else:
     expect(none[0].ok).toBe(true);
     expect(none[0].skipped).toBe(true);
     expect(none[0].detail).toContain("apt install bubblewrap");
+    // 0.2.1, review round 3, L-7 (red first): with no layer an account Claude
+    // Code or Codex chat does not start (`project::account_shell_refusal`);
+    // only a Pi chat runs on its Landlock domain alone.
+    const said = (d: string) => {
+      expect(d).toContain("account Claude Code and Codex chats do not start");
+      expect(d).toContain("Pi chats run");
+      expect(d).not.toMatch(/account chats run/);
+    };
+    said(none[0].detail);
+    const readme = readFileSync(join(dir, "README.md"), "utf8");
+    expect(readme).not.toContain("Without them a chat still starts");
+    expect(readme).toContain("Without them an account Claude Code or Codex chat does not start");
     const mine = mkdtempSync(join(tmpdir(), "derm-pg6b-"));
     const fake = join(mine, "bwrap");
     writeFileSync(fake, "#!/bin/sh\n");
@@ -828,10 +841,12 @@ else:
     const loose = run(fake, null, "/nonexistent/profile");
     expect(loose[0].skipped).toBe(true);
     expect(loose[0].detail).toContain("derm does not use it");
+    said(loose[0].detail);
     if (lstatSync("/usr/bin/bwrap", { throwIfNoEntry: false })?.uid === 0) {
       const restricted = run("/usr/bin/bwrap", "1\n", "/nonexistent/profile");
       expect(restricted[0].skipped).toBe(true);
       expect(restricted[0].detail).toContain("bwrap-userns-restrict");
+      said(restricted[0].detail);
       const open = run("/usr/bin/bwrap", "0\n", "/nonexistent/profile");
       expect(open[0].skipped, open[0].detail).toBeUndefined();
       expect(open[0].detail).toContain("/usr/bin/bwrap");

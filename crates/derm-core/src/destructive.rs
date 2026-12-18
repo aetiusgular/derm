@@ -124,7 +124,7 @@ enum Follow {
 /// What a path is, when changing it is worth a question. `strong` classes
 /// hold for a copy's destination too; the others only for a path removed or
 /// changed itself.
-struct Class {
+pub(crate) struct Class {
     what: &'static str,
     strong: bool,
 }
@@ -134,7 +134,7 @@ fn class(what: &'static str, strong: bool) -> Option<Class> {
 }
 
 /// Reads `word` as a path, lexically.
-fn classify(word: &str) -> Option<Class> {
+pub(crate) fn classify(word: &str) -> Option<Class> {
     let absolute = word.starts_with('/');
     let mut parts: Vec<&str> = Vec::new();
     let mut climbs = 0usize;

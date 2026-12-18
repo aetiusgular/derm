@@ -458,7 +458,8 @@ pub(crate) fn wrap(
     spec.setup = Some(project::project_setup(&pc, entry));
     spec.reprobe_secs = landlock::reprobe::INTERVAL_SECS;
     // Lane PG (P9, P-C9): the chat's mount layer where bubblewrap makes one
-    // here; without it the chat runs on its domain alone, and says so.
+    // here; without it a Pi chat runs on its domain alone, and says so, and
+    // a Claude Code or Codex chat does not start (0.2.1, M-2).
     let usable = landlock::mount::usable(|p| super::trusted_tool(p, false));
     policy_file::needs_layer(&policy, &usable).map_err(|why| (1, policy_file::refusal(&why)))?;
     let layer = match usable {
@@ -481,7 +482,13 @@ pub(crate) fn wrap(
             Some(if harness == "codex" { l.for_codex() } else { l })
         }
         Err(why) => {
-            eprintln!("derm run: no mount layer for this chat ({why}); it runs in its Landlock domain alone: a shared /tmp, the account's /dev/pts where its harness makes terminals, and resolved's and the system bus's sockets in reach");
+            // Review round 3, L-7: a Claude Code or Codex chat stops just
+            // below (`account_shell_refusal`), so its line names only why.
+            if matches!(harness.as_str(), "claude-code" | "codex") {
+                eprintln!("derm run: no mount layer for this chat ({why})");
+            } else {
+                eprintln!("derm run: no mount layer for this chat ({why}); it runs in its Landlock domain alone: a shared /tmp, the account's /dev/pts where its harness makes terminals, and resolved's and the system bus's sockets in reach");
+            }
             None
         }
     };
@@ -501,6 +508,9 @@ pub(crate) fn wrap(
     let layer = policy_file::in_layer(layer, &policy, bridge_dir.as_deref(), ctx.chat)
         .map_err(|why| (1, policy_file::refusal(&why)))?;
     let tool_dir = layer.as_ref().and_then(landlock::mount::Layer::tool_dir);
+    // 0.2.1, review rounds 2 and 3: no tool shell entry, no account Claude
+    // Code or Codex chat.
+    project::account_shell_refusal(&harness, tool_dir.as_deref()).map_err(|e| (1, e))?;
     // Request PG-4 and call F-5 (a′; P2R-4's rest), in one place (fix round
     // 1, R-3): the layer, a Pi chat's `shellPath` (the tool shell), and its
     // own agent folder, a new `<account home>/pi-chats/<name>` in the chat's
@@ -573,11 +583,19 @@ pub(crate) fn wrap(
         let daemon = entry_rel.as_ref().and(daemon.as_deref());
         gate.args.extend(project::codex_pins(daemon, &launch.args));
     }
+    if harness == "claude-code" {
+        // 0.2.1 (home collision research, option 1 (a)): derm's own MCP
+        // server inline on Claude Code's line, beside `--setting-sources=`
+        // and `--strict-mcp-config` (`project::harness_gate`); the person's
+        // own words that would undo them stop the start.
+        let at = ctx.harness_args_at.unwrap_or(0).min(launch.args.len());
+        crate::run::claude_gate::account_words_refusal(&launch.args[at..]).map_err(|e| (1, e))?;
+        gate.args
+            .extend(project::claude_mcp_config(daemon.as_deref()));
+    }
     if harness == "pi" {
         let at = ctx.harness_args_at.unwrap_or(0).min(launch.args.len());
-        if let Some(flag) =
-            pi_trust_args(&launch.args[at..], tool_dir.is_some()).map_err(|e| (1, e))?
-        {
+        if let Some(flag) = pi_trust_args(&launch.args[at..]).map_err(|e| (1, e))? {
             gate.args.push(flag.to_string());
         }
     }
@@ -625,8 +643,10 @@ pub(crate) fn wrap(
     // settings, whose `env` would outrank argv; every variable derm sets
     // that is not a secret goes into derm's flag block too.
     if harness == "claude-code" {
-        crate::run::claude_gate::chat_folder_settings_refusal(Path::new(ctx.cwd))
-            .map_err(|e| (1, e))?;
+        // 0.2.1, review round 1, L-3: unread now, so a note, not a stop.
+        if let Some(note) = crate::run::claude_gate::old_settings_note(Path::new(ctx.cwd)) {
+            eprintln!("{note}");
+        }
         let mut env_now: Vec<(String, String)> = launch.env_set.clone();
         env_now.extend(set.iter().cloned());
         let store = vec![(
@@ -849,18 +869,15 @@ pub(crate) fn store_not_hidden_from(harness: &str) -> Vec<&'static str> {
     v
 }
 
-/// Review P2R-4: a Pi chat with the tool shell gets `--no-approve`, so Pi
-/// reads none of the project's own files (its `.pi/settings.json` could
-/// name another `shellPath`); `-a` or `--approve` on its line is refused.
-/// Pi 1.6.0 reads the flag's override before the trust store
-/// (`main.js:653-658`), so a trust.json written later does not undo it.
-pub(crate) fn pi_trust_args(
-    args: &[String],
-    tool_shell: bool,
-) -> Result<Option<&'static str>, String> {
-    if !tool_shell {
-        return Ok(None);
-    }
+/// Review P2R-4: a Pi account chat gets `--no-approve`, so Pi reads none of
+/// the project's own files (its `.pi/settings.json` could name another
+/// `shellPath`, its `.pi/extensions` run code); `-a` or `--approve` on its
+/// line is refused. Pi 1.6.0 reads the flag's override before the trust
+/// store (`main.js:653-658`), so a trust.json written later does not undo
+/// it. 0.2.1, review round 4, L-8: with or without the tool shell; with no
+/// mount layer Pi would otherwise ask the person to trust what a chat
+/// planted, and run it in its own domain (`core/project-trust.js:50-56`).
+pub(crate) fn pi_trust_args(args: &[String]) -> Result<Option<&'static str>, String> {
     if let Some(a) = args.iter().find(|a| *a == "-a" || *a == "--approve") {
         return Err(format!(
             "{a} would have Pi read this project's own .pi/settings.json, whose shellPath could run Pi's commands outside derm's tool shell, where its sign-in store is in reach; derm runs Pi account chats with --no-approve, so leave {a} out"
@@ -2313,13 +2330,27 @@ mod tests {
     #[test]
     fn p2r_4_a_pi_chat_with_the_tool_shell_ignores_the_projects_own_files() {
         let w = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
-        assert_eq!(
-            pi_trust_args(&w(&["-p", "hi"]), true),
-            Ok(Some("--no-approve"))
-        );
-        assert_eq!(pi_trust_args(&w(&["-a"]), false), Ok(None));
+        assert_eq!(pi_trust_args(&w(&["-p", "hi"])), Ok(Some("--no-approve")));
         for a in ["-a", "--approve"] {
-            let e = pi_trust_args(&w(&["--model", "x", a]), true).unwrap_err();
+            let e = pi_trust_args(&w(&["--model", "x", a])).unwrap_err();
+            assert!(e.contains(a) && e.contains("--no-approve"), "{e}");
+        }
+    }
+
+    /// 0.2.1, review round 4, L-8 (red first): with no mount layer a Pi
+    /// account chat used to run without `--no-approve`, so Pi 1.6.0 asked the
+    /// person whether to trust the project's `.pi/settings.json` and
+    /// `.pi/extensions` (`core/trust-manager.js:8-16`,
+    /// `core/project-trust.js:50-56`), which a chat can plant; a yes ran that
+    /// code in Pi's own domain, where its store is readable. Every Pi
+    /// account chat now gets `--no-approve`, and `-a` is refused, layer or
+    /// not. Red on `41aa5e6e`: with no tool shell it got nothing.
+    #[test]
+    fn v021_l8_a_pi_account_chat_with_no_tool_shell_ignores_the_projects_own_files() {
+        let w = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert_eq!(pi_trust_args(&w(&["-p", "hi"])), Ok(Some("--no-approve")));
+        for a in ["-a", "--approve"] {
+            let e = pi_trust_args(&w(&["--model", "x", a])).unwrap_err();
             assert!(e.contains(a) && e.contains("--no-approve"), "{e}");
         }
     }
@@ -3076,5 +3107,47 @@ mod tests {
         let me = std::env::current_exe().unwrap();
         assert!(same_bytes(&me, &me));
         assert!(!same_bytes(&me, Path::new("/bin/sh")));
+    }
+
+    /// 0.2.1, review round 3, N-6: `wrap` itself stops an account Claude Code
+    /// or Codex chat with no tool shell. A unit test cannot drive `wrap` (it
+    /// needs root's installs, sudo and an agent account) and the VM always
+    /// has bubblewrap, so this reads `wrap`'s own text: the refusal is
+    /// called on the one `tool_dir`, returns on its error, and comes before
+    /// the layer is laid on the chat (`with_layer`) and before the launch's
+    /// environment is set. Dropping or moving the call fails here.
+    #[test]
+    fn v021_n6_wrap_stops_an_account_chat_with_no_tool_shell_before_laying_it_out() {
+        let src = include_str!("chat.rs");
+        let start = src.find("pub(crate) fn wrap(").expect("wrap");
+        let body = &src[start..];
+        let body = &body[..body.find("\n}\n").expect("wrap's end")];
+        let call =
+            "project::account_shell_refusal(&harness, tool_dir.as_deref()).map_err(|e| (1, e))?;";
+        assert_eq!(
+            body.matches(call).count(),
+            1,
+            "the refusal is called once in wrap"
+        );
+        assert_eq!(body.matches("let tool_dir").count(), 1, "one tool_dir");
+        // Review round 4, N-7: a statement of `wrap`'s own block, on a line
+        // of its own at the block's indent, so not commented out and not
+        // under an `if`, a `match` arm or a closure (rustfmt, which CI
+        // checks, would indent those deeper), and with no attribute such
+        // as `#[cfg(..)]` on it.
+        let line = format!("\n    {call}\n");
+        let at_line = body
+            .find(&line)
+            .expect("the call is a statement of wrap's block");
+        let before = body[..at_line].rsplit('\n').next().unwrap_or("");
+        assert!(!before.trim_start().starts_with("#["), "{before}");
+        let dir = body.find("let tool_dir = ").expect("tool_dir");
+        let at = body.find(call).expect("the call");
+        let laid = body.find("project::with_layer(").expect("with_layer");
+        let spec = body.find("landlock::SPEC_VAR").expect("the spec is set");
+        assert!(
+            dir < at && at < laid && at < spec,
+            "{dir} {at} {laid} {spec}"
+        );
     }
 }

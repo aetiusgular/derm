@@ -60,6 +60,7 @@ fn inputs(d: &Dirs) -> Inputs {
         inherited: Vec::new(),
         claude_managed: d.root.join("managed/managed-settings.json"),
         preview: false,
+        account: false,
     }
 }
 
@@ -782,4 +783,43 @@ fn mw6r_1_a_dry_run_shows_the_tap_the_real_run_will_have() {
         None
     );
     let _ = std::fs::remove_dir_all(d.root);
+}
+
+/// 0.2.1, review round 1, L-3 (red first; found by VM run
+/// r-20261215-1216's `proj_env`): an agent account's Claude Code reads no
+/// project or local settings file (`--setting-sources=`, option 1 (a)), so
+/// one in the chat's folder that names a route does not take the chat off
+/// the tap, and the tap does not refuse the start over it: a chat could
+/// write one to stop every later start. The managed files and the person's
+/// own words still count. The person's own chat is unchanged. Red on
+/// `643ed2d2`: refused.
+#[cfg(target_os = "linux")]
+#[test]
+fn v021_an_account_chats_folder_settings_do_not_stop_the_tap() {
+    let d = dirs("v021-l3", Some("http://127.0.0.1:41234"));
+    let mut i = inputs(&d);
+    let proj = d.work.join(".claude");
+    std::fs::create_dir_all(&proj).unwrap();
+    for f in ["settings.json", "settings.local.json"] {
+        std::fs::write(
+            proj.join(f),
+            r#"{"env":{"ANTHROPIC_BASE_URL":"http://127.0.0.1:9"}}"#,
+        )
+        .unwrap();
+        i.account = false;
+        assert!(
+            base_url_already_set("claude-code", &plan("claude", &[], true), &i).is_some(),
+            "the person's own chat: {f}"
+        );
+        i.account = true;
+        assert_eq!(
+            base_url_already_set("claude-code", &plan("claude", &[], true), &i),
+            None,
+            "an account chat: {f}"
+        );
+        std::fs::remove_file(proj.join(f)).unwrap();
+    }
+    // Still counted for an account chat: its own words.
+    let words = ["--settings", r#"{"env":{"ANTHROPIC_BASE_URL":"http://x"}}"#];
+    assert!(base_url_already_set("claude-code", &plan("claude", &words, true), &i).is_some());
 }

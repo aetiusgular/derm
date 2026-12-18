@@ -52,6 +52,175 @@ describe("shipped text is written for a release user", () => {
     expect(mac).toMatch(/cd derm-<version>-macos/);
     expect(mac).not.toMatch(/unzip derm-<version>-macos\.zip -d derm\b/);
   });
+
+  // v0.2.0's check after publishing (15 Dec 2026): on Tony's Mac `brew update`
+  // left the tap at the old formula, so `brew upgrade` stayed on 0.1.4 with
+  // no error; `brew info` and `brew fetch` refused the untrusted formula; and
+  // on macOS 27 Homebrew refused derm's formula until Xcode 27 and current
+  // Command Line Tools were in place. Homebrew's update.sh (9aca2ad,
+  // Library/Homebrew/cmd/update.sh:879-942) skips a tap's fetch when
+  // api.github.com answers 304 for its local SHA and checks no trust, so the
+  // pages state the effect and the fixes, not a cause: `brew update --force`
+  // ("Always do a slower, full update check", cmd/update.rb:22-23) and
+  // `brew trust --formula` (https://docs.brew.sh/Tap-Trust).
+  const pages = {
+    "docs/install/macos.md": () => text("docs/install/macos.md"),
+    "v0.2.0's notes": () => {
+      const notes = text("docs/release-notes.md");
+      return notes.slice(notes.indexOf("# derm v0.2.0"), notes.indexOf("# derm v0.1.4"));
+    },
+  };
+
+  it.each(Object.keys(pages))("%s: Homebrew on macOS 27, an update that stays on the old derm, and an untrusted formula", (k) => {
+    const t = pages[k as keyof typeof pages]();
+    expect(t).toMatch(/macOS 27/);
+    expect(t).toMatch(/Xcode 27 or later/);
+    // Review round 5, R5-L3: plain `derm --version` reads the first derm on
+    // PATH, which on Tony's Mac is ~/.local/bin/derm 0.1.3, not Homebrew's.
+    expect(t).toContain("brew list --versions derm");
+    expect(t, "a version check another derm on PATH can answer").not.toMatch(/check `derm --version`|If `derm --version`|brew upgrade aetiusgular\/tap\/derm\nderm --version/);
+    expect(t).toContain("brew update --force");
+    expect(t).toContain("brew trust --formula aetiusgular/tap/derm");
+    expect(t, "a cause Homebrew's source does not support").not.toMatch(/does not update a tap you have not trusted/);
+  });
+
+  it("v0.2.0's notes carry the Homebrew paragraph before the update lines", () => {
+    const v020 = pages["v0.2.0's notes"]();
+    const para = v020.indexOf("**On a Mac with Homebrew:**");
+    expect(para, "the paragraph").toBeGreaterThan(-1);
+    expect(para).toBeLessThan(v020.indexOf("First derm itself:"));
+    expect(para).toBeGreaterThan(v020.indexOf("## How to update"));
+  });
+});
+
+// Tony, 15 Dec 2026 12:14: "correct docs/permissions.md's 'Unreadable' cell
+// and the policy.rs comment". The page said secrets and sign-in files are
+// "Unreadable" under gate and srt, and policy.rs that SECRET_PATHS are also
+// in srt's denyRead. Read: the list derm hands srt
+// (crates/derm-cli/src/run/plan.rs, `deny_read`) has no Library/Keychains,
+// .config/gcloud, .azure or .env, and leaves out the running harness's own
+// sign-in file. Run: under srt 0.0.82 with no keychain deny a sandboxed
+// command read a dummy login-keychain item with `security
+// find-generic-password`, on macOS 26.7.3 and 27.0.1 (run 49641769747 of
+// probe/srt-keychain). srt's own profile allows the keychain daemon's
+// lookups (macos-sandbox-utils.js:785, 907 at 0.0.82).
+describe("the permissions page says what srt hides and what it does not", () => {
+  const page = text("docs/permissions.md");
+  const row = page.split("\n").find((l) => l.startsWith("| **Secrets**")) ?? "";
+  const cells = row.split("|").map((c) => c.trim());
+
+  it("the Secrets row's srt cell is not a bare Unreadable", () => {
+    expect(row, "the Secrets row").not.toBe("");
+    expect(cells[3]).not.toBe("Unreadable");
+    expect(cells[3]).toMatch(/own sign-in/);
+    expect(cells[3]).toContain("(#secrets-under-srt)");
+  });
+
+  it("a note names the keychain read and how sure each part is", () => {
+    const at = page.indexOf("### Secrets under srt");
+    expect(at, "the note").toBeGreaterThan(-1);
+    const note = page.slice(at, page.indexOf("\n## ", at));
+    expect(note).toContain("security find-generic-password");
+    expect(note).toContain("`~/Library/Keychains`");
+    expect(note).toContain("`~/.config/gcloud`");
+    expect(note).toContain("`~/.azure`");
+    expect(note).toContain("srt 0.0.82");
+    expect(note).toMatch(/\*\*Run:\*\*/);
+    expect(note).toMatch(/\*\*Read, not run:\*\*/);
+    expect(note).toContain("(security-limits.md)");
+    expect(note).toContain("SR-5");
+  });
+
+  // Review round 1, L-3: that `.env`, `~/.config/gcloud` and `~/.azure` are
+  // off the list derm hands srt is read (plan.rs `deny_read`); that a program
+  // under srt can then read them was not run, and srt's own code was not read
+  // for a read deny of its own. The page marks it so, and does not state it
+  // as a fact.
+  it("the paths off srt's list are marked read, not run", () => {
+    const at = page.indexOf("### Secrets under srt");
+    const note = page.slice(at, page.indexOf("\n## ", at));
+    expect(note, "stated as a fact").not.toMatch(/but a program the agent starts can read it\./);
+    const line = note.split("\n").find((l) => l.startsWith("- **Read, not run:**") && l.includes("`.env`")) ?? "";
+    expect(line, "a Read, not run line for the paths off the list").not.toBe("");
+    expect(line).toContain("`~/.config/gcloud`");
+    expect(line).toContain("`~/.azure`");
+    expect(line).toContain("plan.rs");
+    expect(line).toMatch(/srt's own code was not read/);
+    expect(cells[3], "the cell states it as a fact").not.toMatch(/can be read by a program/);
+  });
+
+  it("policy.rs no longer says srt hides every secret path", () => {
+    const rs = text("crates/derm-core/src/policy.rs");
+    const at = rs.indexOf("pub const SECRET_PATHS");
+    const comment = rs.slice(rs.lastIndexOf("\n\n", at), at);
+    expect(comment).not.toMatch(/these paths are\s*\/\/\/ also unreadable/);
+    expect(comment).toMatch(/shorter/);
+    expect(comment).toMatch(/Library\/Keychains/);
+  });
+});
+
+// Tony, 15 Dec 2026 13:29: "option 1, leave api.anthropic.com refused ... say
+// plainly that an organization's server-pushed Claude Code settings and
+// policy limits are not applied in an account chat." His 0.2.1 box smoke turn
+// showed about ten `signin.connect refused api.anthropic.com:443` records in
+// a working account Claude Code chat. Read: an account chat's tunnel admits
+// only `account_sign_in_hosts` (crates/derm-cli/src/run/harness.rs:68-74,
+// 98-103; run/user/chat.rs `sign_in_route`), for Claude Code
+// platform.claude.com:443 alone, and the chat's last line names what it
+// refused (`sign_in_route_lines`). Claude Code 2.1.322 builds its settings
+// and policy limits requests from a fixed `BASE_API_URL`,
+// "https://api.anthropic.com", not from ANTHROPIC_BASE_URL, which is the tap.
+describe("the pages say Claude Code's own api.anthropic.com calls are refused in an account chat", () => {
+  const section = (page: string, heading: RegExp) => {
+    const m = heading.exec(page);
+    if (!m) return "";
+    const end = page.indexOf("\n## ", m.index + 1);
+    return page.slice(m.index, end === -1 ? undefined : end);
+  };
+  const pages = {
+    "README.md, agent accounts": () => section(text("README.md"), /^## Agent accounts \(Linux\)$/m),
+    "docs/security-limits.md": () => section(text("docs/security-limits.md"), /^## .*api\.anthropic\.com.*$/m),
+  };
+
+  it.each(Object.keys(pages))("%s", (k) => {
+    const t = pages[k as keyof typeof pages]();
+    expect(t, "the section").not.toBe("");
+    expect(t).toContain("`signin.connect refused api.anthropic.com:443`");
+    expect(t).toMatch(/by design/);
+    expect(t).toMatch(/through derm's tap/);
+    expect(t).toMatch(/organization's server-pushed Claude Code settings and policy limits are not applied in an account chat/);
+    expect(t).toMatch(/blank or stale \(not run\)/);
+  });
+
+  it("the limits page names the calls, the sign-in host and what was not run", () => {
+    const t = pages["docs/security-limits.md"]();
+    for (const w of ["account", "usage", "telemetry", "feature flags"]) expect(t).toContain(w);
+    expect(t).toContain("`platform.claude.com`");
+    expect(t).toContain("Claude Code 2.1.322");
+    expect(t).toMatch(/\*\*What you can do\.\*\*/);
+  });
+
+  // Review round 1, L-1; Tony, 15 Dec 2026 17:21: "(b) now, add the pointer
+  // sentence marked "read, not run"". The older Team or Enterprise section
+  // says an organization's settings can turn the gate off in an account
+  // chat; the tunnel section says they are not applied there. The older one
+  // points at the newer, says that claim is read and not run on such a
+  // sign-in, and that it stands until a run shows it.
+  it("the Team or Enterprise section points at the tunnel section and says which reading stands", () => {
+    const older = section(text("docs/security-limits.md"), /^## On a Team or Enterprise sign-in.*$/m);
+    expect(older, "the older section").not.toBe("");
+    expect(older).toContain("(#in-an-account-chat-claude-codes-own-calls-to-apianthropiccom-are-refused)");
+    const line = older.split("\n").find((l) => l.includes("(#in-an-account-chat-")) ?? "";
+    expect(line).toMatch(/server-pushed settings and policy limits are not applied in an account chat/);
+    expect(line).toMatch(/read, not run/);
+    expect(line).toMatch(/Team or Enterprise sign-in/);
+    expect(line).toMatch(/fails safe/);
+    expect(older.indexOf(line)).toBeLessThan(older.indexOf("**What you can do.**"));
+  });
+
+  it("the README points at the limits page", () => {
+    expect(pages["README.md, agent accounts"]()).toContain("(docs/security-limits.md)");
+  });
 });
 
 describe("the macOS zip has one top folder (RC5)", () => {

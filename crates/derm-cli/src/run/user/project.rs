@@ -106,6 +106,9 @@ pub(crate) fn project_env(c: &ProjectChat<'_>) -> Vec<(String, String)> {
     if let Some(h) = codex_home(c) {
         env.push(("CODEX_HOME".to_string(), h));
     }
+    if let Some(d) = claude_config(c) {
+        env.push(("CLAUDE_CONFIG_DIR".to_string(), d));
+    }
     env
 }
 
@@ -135,6 +138,34 @@ pub(crate) fn codex_home(c: &ProjectChat<'_>) -> Option<String> {
 /// execute check is on the link's target (I, review N1R-5), and harmless.
 pub(crate) const CODEX_TOOL_READS: &[&str] = &["shell_snapshots", "skills", "tmp/arg0-linux"];
 
+/// 0.2.1 (home collision research, option 1 (b)): an account Claude Code
+/// chat's own config folder, `<account home>/projects/<id>/.claude`
+/// (`layout::claude_config_dir`), its `CLAUDE_CONFIG_DIR`. With the variable
+/// unset Claude Code 2.1.322 used `<HOME>/.claude` (its `Be()`), the
+/// project home's, which the chat's tool commands write, and read its user
+/// settings, its organization's copy (`remote-settings.json`) and
+/// `.claude.json` from there at each start (VM runs r-20261215-0854 to
+/// 1029). With it set, Claude Code reads and writes those in that folder
+/// alone (run here with the pinned binary: nothing was written under HOME;
+/// `.claude.json` and `.config.json` there too, its `ne()` and `Q_()`). Its
+/// sign-in stays where `CLAUDE_SECURESTORAGE_CONFIG_DIR` puts it
+/// (`agents/harness.rs`). In the chat's write rights and out of the tool
+/// domain's ([`tool_cover`]), as Codex's home is (N-1 (d)). `None` for any
+/// other harness.
+pub(crate) fn claude_config(c: &ProjectChat<'_>) -> Option<String> {
+    (c.harness == "claude-code").then(|| layout::claude_config_dir(c.account_home, c.project))
+}
+
+/// 0.2.1: the one folder under Claude Code's config folder the tool domain
+/// keeps a read of. Claude Code 2.1.322 writes the shell's snapshot there
+/// and each Bash command, which runs in the tool domain, starts with
+/// `source <snapshot> 2>/dev/null || true` (its `buildExecCommand`, read in
+/// the binary), so without the read a command still runs, with no aliases
+/// or functions from the snapshot. `session-env` needs no read: Claude Code
+/// reads those files itself and puts their text into the command (`Hps`,
+/// read in the binary).
+pub(crate) const CLAUDE_TOOL_READS: &[&str] = &["shell-snapshots"];
+
 /// What the tool shell keeps from a chat's tool commands (call 1a; N-1 (d)).
 #[derive(Debug, Default, PartialEq, Eq)]
 pub(crate) struct ToolCover {
@@ -160,6 +191,13 @@ pub(crate) fn tool_cover(c: &ProjectChat<'_>) -> ToolCover {
             .map(|r| format!("{h}/{r}"))
             .collect();
         t.hides.push(h);
+    }
+    if let Some(d) = claude_config(c) {
+        t.reads = CLAUDE_TOOL_READS
+            .iter()
+            .map(|r| format!("{d}/{r}"))
+            .collect();
+        t.hides.push(d);
     }
     t
 }
@@ -187,6 +225,7 @@ pub(crate) fn project_writable(c: &ProjectChat<'_>) -> Vec<String> {
         w.push(layout::signin_dir(c.account_home, c.harness));
     }
     w.extend(codex_home(c));
+    w.extend(claude_config(c));
     w
 }
 
@@ -334,6 +373,23 @@ pub(crate) fn gateway_entry(harness: &str, daemon: &str) -> Option<setup::File> 
         ),
         _ => None,
     }
+}
+
+/// 0.2.1 (home collision research, option 1 (a), R3-L2): derm's gateway
+/// entry for an account Claude Code chat, as one word of its line:
+/// `--mcp-config=<json>`, the JSON `gateway_entry` writes, on one line. With
+/// `--strict-mcp-config` it is the chat's only MCP server. Inline, never a
+/// file a tool command could write between two starts. The `=` form:
+/// Claude Code 2.1.322 takes `--mcp-config <configs...>` as a list
+/// (`claude --help`), and run here a bare `--mcp-config <json>` also took
+/// the next word ("MCP config file not found: .../hiprompt") while the `=`
+/// form took one. Claude Code expands the entry's `${VAR}` references in an
+/// inline config too (run here). It names variables, not their values, so
+/// argv holds no secret (case 85). `None` with no root-owned `derm-daemon`.
+pub(crate) fn claude_mcp_config(daemon: Option<&str>) -> Option<String> {
+    let file = gateway_entry("claude-code", daemon?)?;
+    let v: serde_json::Value = serde_json::from_str(&file.text).ok()?;
+    Some(format!("--mcp-config={}", serde_json::to_string(&v).ok()?))
 }
 
 /// Where an agent account's Pi chat reads derm's Pi package from (request
@@ -539,7 +595,25 @@ fn harness_gate_only(
         // Claude Code's gate is derm run's own `--settings` registration,
         // whatever HOME is (`run/claude_gate.rs`); `gate.expected` comes
         // from it.
+        //
+        // 0.2.1 (home collision research, option 1 (a)): its line also
+        // turns off every settings file a chat could write and every MCP
+        // server but derm's. `--setting-sources=` (the empty list) leaves
+        // Claude Code 2.1.322 its flag and policy scopes alone (`cVn("")`,
+        // then `Uo()` adds `flagSettings` and `policySettings`, read in the
+        // binary; review M2), so derm's `--settings` block still counts, and
+        // no user, project or local file, and none of their hooks,
+        // `apiKeyHelper`, `env`, `permissions` or skills, is read (run here
+        // and through derm, research note 5.1). `--strict-mcp-config` drops
+        // `.mcp.json` and `.claude.json` servers; derm's own comes inline
+        // (`claude_mcp_config`). Not `--restricted`, which also removes Bash
+        // (`claude --help`). Each word is whole in itself, so a flag of the
+        // person's that takes a value cannot take one (C41 review, F-1).
         "claude-code" => Gate {
+            args: vec![
+                crate::agents::SETTING_SOURCES_NONE.to_string(),
+                "--strict-mcp-config".to_string(),
+            ],
             how: "settings",
             ..Gate::default()
         },
@@ -780,11 +854,29 @@ pub(crate) fn tool_shell_route(harness: &str) -> bool {
 pub(crate) fn tool_shell_env(harness: &str, dir: &str, env: &mut Vec<(String, String)>) {
     match harness {
         "claude-code" => {
-            env.retain(|(k, _)| k != "CLAUDE_CODE_SHELL_PREFIX");
+            // 0.2.1, review round 1, H-1 (research section 11, fix (iii)):
+            // Claude Code 2.1.322 runs its shell snapshot (`bash -c -l`,
+            // which sources `HOME/.bashrc` and the login profile), its env
+            // probe (`bash -c env`) and each command's outer shell as its own
+            // children, outside the prefix, with `CLAUDE_CODE_SHELL`, else
+            // `SHELL`, as the shell (offsets 296558667, 296560574,
+            // 291100714). Both name the tool shell's `bash` entry
+            // (`mount::Role::Shell`: the tool domain, then `/bin/bash` with
+            // the same words; run with strace), so a start-up file the chat
+            // wrote runs where the store is hidden.
+            let shell = format!("{dir}/bash");
+            env.retain(|(k, _)| {
+                !matches!(
+                    k.as_str(),
+                    "CLAUDE_CODE_SHELL_PREFIX" | "SHELL" | "CLAUDE_CODE_SHELL"
+                )
+            });
             env.push((
                 "CLAUDE_CODE_SHELL_PREFIX".into(),
                 format!("{dir}/{}", crate::run::mount::PREFIX),
             ));
+            env.push(("SHELL".into(), shell.clone()));
+            env.push(("CLAUDE_CODE_SHELL".into(), shell));
         }
         "codex" => {
             for (k, v) in env.iter_mut() {
@@ -795,6 +887,31 @@ pub(crate) fn tool_shell_env(harness: &str, dir: &str, env: &mut Vec<(String, St
         }
         _ => {}
     }
+}
+
+/// 0.2.1, review rounds 2 and 3: an account Claude Code or Codex chat
+/// needs derm's tool shell. Claude Code's shell is its `bash` entry
+/// (`SHELL`, `CLAUDE_CODE_SHELL`, [`tool_shell_env`]); Codex's is the `bash`
+/// it finds first on `PATH`, the entry too ([`tool_shell_env`],
+/// `Layer::for_codex`). Each runs a shell snapshot that sources HOME's
+/// start-up files (H-1, research section 11; Codex 0.167.2
+/// `core/src/shell_snapshot.rs:587-602`, `shell-command/src/startup.rs:
+/// 22-26`, M-2), so with the entry that runs where the store is hidden.
+/// With no usable bubblewrap there is no mount layer and no entry, and the
+/// chat would run that snapshot, and every command, in its own domain,
+/// where the store is readable. Such a chat does not start. Pi 1.6.0 runs
+/// `bash -c`, which reads no start-up file, and has no snapshot
+/// (`dist/utils/shell.js:17-18, 111-119`): its chats are unchanged here.
+pub(crate) fn account_shell_refusal(harness: &str, tool_dir: Option<&str>) -> Result<(), String> {
+    let name = match harness {
+        "claude-code" => "Claude Code",
+        "codex" => "Codex",
+        _ => return Ok(()),
+    };
+    if tool_dir.is_none() {
+        return Err(format!("an agent account's {name} chat runs its shell, and the start-up files a chat can write, through derm's tool shell, which needs a usable bubblewrap (see the line above); without it they would run where the account's sign-in can be read, so the chat does not start"));
+    }
+    Ok(())
 }
 
 /// Review B-2 (G4): a driven Codex chat's `SHELL` is derm's hook shell in the
@@ -1268,13 +1385,23 @@ mod tests {
         }
         // The control: the tool domain still writes the project home.
         assert!(t.write.contains(&home), "{:?}", t.write);
-        // Not for the other harnesses: no CODEX_HOME, nothing more hidden.
+        // Not for the other harnesses: no CODEX_HOME, and the Codex home is
+        // not among what they hide. Pi hides its store alone; Claude Code
+        // also its own config folder since 0.2.1, whose hides and reads
+        // `v021_claude_codes_config_folder_is_out_of_the_tool_domains_reach`
+        // holds exactly.
         for h in ["claude-code", "pi"] {
             let c = chat(&id, &f, h);
             assert_eq!(var(&project_env(&c), "CODEX_HOME"), None, "{h}");
-            assert_eq!(tool_cover(&c).hides.len(), 1, "{h}");
-            assert!(tool_cover(&c).reads.is_empty(), "{h}");
+            assert!(!tool_cover(&c).hides.contains(&ch), "{h}");
+            assert!(
+                !tool_cover(&c).reads.iter().any(|r| r.starts_with(&ch)),
+                "{h}"
+            );
         }
+        let pi = chat(&id, &f, "pi");
+        assert_eq!(tool_cover(&pi).hides.len(), 1);
+        assert!(tool_cover(&pi).reads.is_empty());
     }
 
     /// N-1 (d), red test 3: derm's gateway entry and the provider are pinned
@@ -1874,5 +2001,275 @@ mod tests {
             .collect();
         assert_eq!(shells, ["/t/.derm-tool/hook-shell"]);
         assert_eq!(env[0], ("HOME".to_string(), "/h".to_string()));
+    }
+
+    /// The account chat's Claude Code config folder, `<project>/.claude`,
+    /// spelled here as the fix gives it so this test builds on v0.2.0.
+    fn claude_config(id: &ProjectId) -> String {
+        format!("{}/.claude", layout::project_dir(ACCOUNT, id))
+    }
+
+    /// 0.2.1 (home collision research, option 1 (b) and (d); red first):
+    /// an account Claude Code chat's `CLAUDE_CONFIG_DIR` is the project's own
+    /// `<project>/.claude`, beside the project home, in the chat's write
+    /// rights, and out of the tool domain's: its commands hold no right at or
+    /// above it but a read of its `shell-snapshots`, which every Bash command
+    /// sources (`source <snapshot> 2>/dev/null || true`, Claude Code 2.1.322
+    /// `buildExecCommand`, read in the binary). Its name stays `.claude`, so
+    /// the gate's control list (`CONTROL_PATHS`, step 7a) names it, as
+    /// `.codex` does for Codex's home (N-1 (d), C-1). Red on v0.2.0
+    /// (`e483121d`): no `CLAUDE_CONFIG_DIR`, so Claude Code 2.1.322 reads and
+    /// writes `<HOME>/.claude` (its `Be()`), which the tool domain writes
+    /// (VM runs r-20261215-0854 to 1029).
+    #[test]
+    fn v021_claude_codes_config_folder_is_out_of_the_tool_domains_reach() {
+        use crate::run::user::landlock::mount;
+        use std::path::Path;
+        let id = ProjectId::of_real_path("/srv/a");
+        let f = vec!["/srv/a".to_string()];
+        let pc = chat(&id, &f, "claude-code");
+        let env = project_env(&pc);
+        let cd = var(&env, "CLAUDE_CONFIG_DIR")
+            .expect("CLAUDE_CONFIG_DIR is set for an account Claude Code chat");
+        assert_eq!(cd, claude_config(&id));
+        let home = var(&env, "HOME").unwrap();
+        assert!(!Path::new(&cd).starts_with(&home), "{cd} is under {home}");
+        assert!(
+            derm_core::policy::names_control_path(
+                &format!("{cd}/remote-settings.json"),
+                ".claude/"
+            ),
+            "the gate's control list names the folder"
+        );
+        let mut spec = project_chat_spec(&pc);
+        assert!(spec.write.contains(&cd), "{:?}", spec.write);
+        let cover = tool_cover(&pc);
+        let snapshots = format!("{cd}/shell-snapshots");
+        assert_eq!(
+            cover.hides,
+            vec![layout::signin_dir(ACCOUNT, "claude-code"), cd.clone()]
+        );
+        assert_eq!(cover.reads, vec![snapshots.clone()]);
+        let l = mount::project_layer(
+            mount::BWRAP,
+            &mount::ProjectLayer {
+                account_home: ACCOUNT,
+                project_dir: &layout::project_dir(ACCOUNT, &id),
+                tool_hides: cover.hides,
+                tool_reads: cover.reads,
+            },
+        );
+        spec.mount = Some(l.clone());
+        let st = mount::stages(&spec, &l).unwrap();
+        assert!(st.inner.write.contains(&cd), "{:?}", st.inner.write);
+        let t = st.tool.expect("the tool shell's spec");
+        for w in t.write.iter().chain(&t.unix) {
+            assert!(
+                !Path::new(&cd).starts_with(w),
+                "the tool domain keeps {w}, at or above {cd}"
+            );
+        }
+        for p in t.read.iter().chain(&t.exec) {
+            if Path::new(p).starts_with(&cd) || Path::new(&cd).starts_with(p) {
+                assert_eq!(p, &snapshots, "the tool domain reads {p}");
+            }
+        }
+        assert!(t.read.contains(&snapshots), "{:?}", t.read);
+        // The control: the tool domain still writes the project home.
+        assert!(t.write.contains(&home), "{:?}", t.write);
+        // Not for the other harnesses.
+        for h in ["codex", "pi"] {
+            let c = chat(&id, &f, h);
+            assert_eq!(var(&project_env(&c), "CLAUDE_CONFIG_DIR"), None, "{h}");
+            assert!(!project_writable(&c).contains(&claude_config(&id)), "{h}");
+        }
+    }
+
+    /// 0.2.1, option 1 (a) (red first): an account Claude Code chat reads no
+    /// user, project or local settings file and no MCP server but derm's.
+    /// `--setting-sources=` (the empty list; Claude Code 2.1.322 still loads
+    /// the flag and policy scopes, review M2) and `--strict-mcp-config` go
+    /// on its own line beside derm's gate, which the chat cannot edit.
+    /// `--restricted` is not used: it also removes Bash (`claude --help`,
+    /// 2.1.322). Red on v0.2.0: Claude Code's gate has no words of its own.
+    #[test]
+    fn v021_claude_codes_line_reads_no_settings_file() {
+        let g = harness_gate(
+            "claude-code",
+            "/usr/local/lib/derm/derm",
+            None,
+            Some("/run/derm-agent/1000/c-x"),
+        );
+        let count = |w: &str| g.args.iter().filter(|a| *a == w).count();
+        assert_eq!(count("--setting-sources="), 1, "{:?}", g.args);
+        assert_eq!(count("--strict-mcp-config"), 1, "{:?}", g.args);
+        assert!(
+            !g.args
+                .iter()
+                .any(|a| a == "--setting-sources" || a == "--restricted" || a == "--mcp-config"),
+            "{:?}",
+            g.args
+        );
+        assert_eq!(g.how, "settings");
+        // The policy file route (G4) keeps them.
+        let mut p = harness_gate("claude-code", "/usr/local/lib/derm/derm", None, None);
+        from_policy_file(&mut p, "/etc/claude-code");
+        assert!(
+            p.args.contains(&"--setting-sources=".to_string()),
+            "{:?}",
+            p.args
+        );
+        assert!(
+            p.args.contains(&"--strict-mcp-config".to_string()),
+            "{:?}",
+            p.args
+        );
+        // Each word stands alone, so a flag of the person's that takes a
+        // value cannot take one of them (C41 review, F-1).
+        let mut args = vec!["-p".to_string(), "go".to_string()];
+        crate::run::user::chat::place_gate_args(&mut args, Some(0), "claude-code", &g.args);
+        assert_eq!(&args[args.len() - 2..], ["-p", "go"]);
+    }
+
+    /// 0.2.1, option 1 (a) and R3-L2 (red first): derm's gateway entry reaches
+    /// Claude Code as inline JSON on its line (`--mcp-config=<json>`), never
+    /// as a file a tool command could write, and in the `=` form: Claude Code
+    /// 2.1.322 takes `--mcp-config <configs...>` as a list, so a bare
+    /// `--mcp-config <json>` would also take the next word (run here: the
+    /// prompt word after it was read as a config file, "MCP config file not
+    /// found"), while `--mcp-config=<json>` takes one. The value is the
+    /// entry `gateway_entry` writes, `${VAR}` references and all (Claude Code
+    /// expands them in an inline config too, run here). Red on v0.2.0: no
+    /// such word.
+    #[test]
+    fn v021_derms_gateway_entry_is_inline_on_claude_codes_line() {
+        let d = "/usr/local/lib/derm/derm-daemon";
+        let w = claude_mcp_config(Some(d)).expect("a --mcp-config word");
+        let json = w
+            .strip_prefix("--mcp-config=")
+            .unwrap_or_else(|| panic!("the = form: {w}"));
+        assert!(json.starts_with('{'), "inline JSON, not a path: {json}");
+        let v: serde_json::Value = serde_json::from_str(json).expect("JSON");
+        let servers = v["mcpServers"].as_object().expect("mcpServers");
+        assert_eq!(servers.keys().collect::<Vec<_>>(), [SERVER]);
+        let file: serde_json::Value =
+            serde_json::from_str(&gateway_entry("claude-code", d).unwrap().text).unwrap();
+        assert_eq!(v["mcpServers"][SERVER], file["mcpServers"][SERVER]);
+        assert_eq!(v["mcpServers"][SERVER]["command"], d);
+        assert!(!json.contains('\n'), "one word: {json}");
+        // No root-owned daemon: no entry.
+        assert_eq!(claude_mcp_config(None), None);
+    }
+
+    /// 0.2.1, review round 1, H-1 (red first; research section 11): Claude
+    /// Code 2.1.322 spawns its shell three times outside
+    /// `CLAUDE_CODE_SHELL_PREFIX`, by `execFile` as its own child: the
+    /// snapshot (`bash -c -l <script>`, which sources `HOME/.bashrc` and the
+    /// login profile), the env probe (`bash -c env`) and each command's outer
+    /// shell. Its shell is `CLAUDE_CODE_SHELL`, else `SHELL`, when the path
+    /// holds "bash" and runs (offset 291100714). Both name the tool shell's
+    /// `bash` entry, so all three run in the tool domain, where the store is
+    /// hidden: run here with the real derm entry and the pinned Claude Code
+    /// (strace: `<tool>/bash -c -l SNAPSHOT_FILE=...`, `<tool>/bash -c env`,
+    /// each passed to `/bin/bash` as given). Red on `0044dc63`: `SHELL` is
+    /// `/bin/bash`, and the VM's rcfile cases read the canary
+    /// (r-20261215-1224).
+    #[test]
+    fn v021_h1_claude_codes_shell_is_the_tool_shells_bash_entry() {
+        let id = ProjectId::of_real_path("/srv/a");
+        let f = vec!["/srv/a".to_string()];
+        let dir = "/var/lib/derm/agents/max/projects/.derm-tool";
+        let mut env = project_env(&chat(&id, &f, "claude-code"));
+        tool_shell_env("claude-code", dir, &mut env);
+        let all = |k: &str| -> Vec<String> {
+            env.iter()
+                .filter(|(n, _)| n == k)
+                .map(|(_, v)| v.clone())
+                .collect()
+        };
+        let entry = format!("{dir}/bash");
+        assert_eq!(all("SHELL"), std::slice::from_ref(&entry), "{env:?}");
+        assert_eq!(
+            all("CLAUDE_CODE_SHELL"),
+            std::slice::from_ref(&entry),
+            "{env:?}"
+        );
+        assert_eq!(all("CLAUDE_CODE_SHELL_PREFIX"), [format!("{dir}/prefix")]);
+        // The entry is there, and it is the tool shell (`mount::Role::Shell`:
+        // the tool domain, then `/bin/bash` with the caller's words).
+        let layer = crate::run::mount::project_layer(
+            crate::run::mount::BWRAP,
+            &crate::run::mount::ProjectLayer {
+                account_home: ACCOUNT,
+                project_dir: &layout::project_dir(ACCOUNT, &id),
+                tool_hides: tool_cover(&chat(&id, &f, "claude-code")).hides,
+                tool_reads: Vec::new(),
+            },
+        );
+        assert!(layer
+            .entry_names()
+            .contains(&("bash", crate::run::mount::Role::Shell)));
+        // Pi's and Codex's shells are not touched.
+        for h in ["pi", "codex"] {
+            let mut e = project_env(&chat(&id, &f, h));
+            tool_shell_env(h, dir, &mut e);
+            assert!(!e.iter().any(|(k, v)| k == "SHELL" && v == &entry), "{h}");
+            assert!(!e.iter().any(|(k, _)| k == "CLAUDE_CODE_SHELL"), "{h}");
+        }
+    }
+
+    /// 0.2.1, review round 2 (red first): with no usable bubblewrap, `wrap`
+    /// builds no mount layer and so no tool shell (`chat.rs`, "no mount
+    /// layer for this chat"), and an account chat used to start anyway, with
+    /// `SHELL` left at `/bin/bash`: Claude Code's snapshot and every command
+    /// then run in the chat's own domain, where the store is readable (H-1,
+    /// and call 1a's hide). An account Claude Code chat with no tool shell
+    /// entry now does not start (Codex since review round 3, M-2, below; Pi
+    /// is not changed). Red on
+    /// `f3dfd5b3`: it starts.
+    #[test]
+    fn v021_an_account_claude_code_chat_with_no_tool_shell_does_not_start() {
+        let e = account_shell_refusal("claude-code", None).expect_err("no tool shell");
+        assert!(
+            e.contains("bubblewrap") && e.contains("does not start"),
+            "{e}"
+        );
+        assert_eq!(
+            account_shell_refusal(
+                "claude-code",
+                Some("/var/lib/derm/agents/max/projects/.derm-tool")
+            ),
+            Ok(())
+        );
+        for h in ["pi", "other"] {
+            assert_eq!(account_shell_refusal(h, None), Ok(()), "{h}");
+        }
+    }
+
+    /// 0.2.1, review round 3, M-2 (red first): Codex 0.167.2's shell snapshot
+    /// is on by default (`features/src/lib.rs:1194-1199`) and, with no
+    /// credential broker, runs `<shell> -lc` with a script that sources
+    /// `$HOME/.bashrc` (`core/src/shell_snapshot.rs:587-602`,
+    /// `shell-command/src/startup.rs:22-26`). With no layer that shell is the
+    /// system bash in the chat's own domain, where the Codex sign-in folder
+    /// is in reach: H-1's route. An account Codex chat with no tool shell now
+    /// does not start either. Pi 1.6.0 runs `bash -c` and has no snapshot
+    /// (`dist/utils/shell.js:17-18, 111-119`), so a Pi chat still starts.
+    /// Red on `9cf26888`: a Codex chat starts.
+    #[test]
+    fn v021_m2_an_account_codex_chat_with_no_tool_shell_does_not_start() {
+        let e = account_shell_refusal("codex", None).expect_err("no tool shell");
+        assert!(
+            e.contains("Codex") && e.contains("bubblewrap") && e.contains("does not start"),
+            "{e}"
+        );
+        assert_eq!(
+            account_shell_refusal(
+                "codex",
+                Some("/var/lib/derm/agents/max/projects/.derm-tool")
+            ),
+            Ok(())
+        );
+        assert_eq!(account_shell_refusal("pi", None), Ok(()));
     }
 }

@@ -1,3 +1,68 @@
+# derm v0.2.1
+
+**A security fix for agent accounts on Linux. If you use one, update now, and start every account chat again.** In v0.2.0 a chat on an agent account could leave files that the account's next Claude Code chat obeyed at its start, before derm's gate saw anything. One of them could run a command where the account's Claude Code sign-in can be read, and code in a planted file could then send what it copied out through derm's tap. derm rates this critical.
+
+- **Who is exposed: agent accounts on Linux, on v0.2.0 only.** No earlier release shipped agent-account code: v0.1.4 was a patch cut from v0.1.3 and never carried it. Agent accounts are Linux x86_64 only, so no released derm made one on a Mac.
+- **macOS has none of this fix.** macOS agent accounts (the G2b work) are not in this release either, and need their own fix before they ship. On a Mac this release changes only the version number.
+- **Windows stays unsupported until the Windows work (lane Z) lands.** The release has no Windows build, and nothing derm ships runs on Windows ([Windows](install/windows.md)).
+- **Close every account chat before you update, and start it again after.** A chat that v0.2.0 started keeps what it read at its start.
+- **On Ubuntu 24.04, account Claude Code and Codex chats stop starting after this update until bubblewrap can run there.** v0.2.0 started them without it; 0.2.1 refuses them. They need bubblewrap, and with `kernel.apparmor_restrict_unprivileged_userns` at 1 (24.04's default), AppArmor's `bwrap-userns-restrict` profile loaded, which breaks `--boundary srt` on that machine, or the sysctl at 0. See "What it costs" below.
+
+## The hole
+
+An account chat's home (`<account home>/projects/<id>/home`) and the project folder it works in are both written by the chat's own commands. In v0.2.0 an account's Claude Code read from them at every start: `.claude/settings.json` and the MCP servers in `.claude.json` in the home, and the project folder's `.claude/settings.json`, `.claude/settings.local.json` and `.mcp.json`. For its shell snapshot it also ran the home's `.bashrc` and login profile, outside derm's tool shell. So one chat's allowed calls could leave a file that the next chat obeyed:
+
+- **An `apiKeyHelper`** in any of those settings files ran at the next start with no gate, where the account's sign-in store can be read, and could copy the store into the home.
+- **A `.bashrc` or `.bash_profile`** in the home ran in that same place, at the next chat's first Bash call.
+- **Hooks, `env` entries and MCP servers** from those files ran with no gate in every later chat, where the store cannot be read.
+- **What was copied could leave** through derm's tap to api.anthropic.com.
+
+Writing such a file needed no approval under v0.2.0's default rules. Whether those bytes can go on from api.anthropic.com to a third party was not shown; the rating takes the reading that fails safe.
+
+Without a usable bubblewrap, v0.2.0 also started account Codex and Pi chats with no tool shell. Codex's shell snapshot sources the home's `.bashrc` in a login bash, which then ran where Codex's sign-in can be read (read in Codex 0.167.2's source, not run). Pi asked you whether to trust the project's own `.pi/` files, and on a yes a `shellPath` or extension a chat wrote ran there.
+
+## What changed on Linux agent accounts
+
+- **No settings files.** An account Claude Code chat starts with `--setting-sources=`, so it reads no user, project or local settings file, and none of their hooks, `apiKeyHelper`, `env` or `permissions`. derm's own settings and root's managed policy still apply.
+- **Only derm's MCP server.** The chat also starts with `--strict-mcp-config` and derm's own server given inline, so no `.mcp.json` or `.claude.json` server starts. derm refuses your own `--setting-sources`, `--mcp-config`, `--strict-mcp-config`, `--bare`, `--safe-mode`, `--managed-settings`, `--managed-settings-in-initialize`, `--plugin-dir`, `--plugin-dir-no-mcp` and `--plugin-url` there, an `--agents` file (inline JSON still works), a `--settings` after `--`, and a `--settings` whose `env` sets Claude Code's config, sign-in, policy or shell variables.
+- **A config folder the chat's commands cannot reach.** Claude Code's config folder (`CLAUDE_CONFIG_DIR`) is now `<account home>/projects/<id>/.claude`, beside the chat's home, not in it. The chat's commands cannot write it, and can read only its shell snapshots. Claude Code's sign-in stays where it was. An organization's settings copy there (`remote-settings.json`) that is not empty still stops the start.
+- **Claude Code's shell runs in derm's tool shell.** `SHELL` and `CLAUDE_CODE_SHELL` name derm's tool shell, so the shell snapshot, and the home's start-up files it reads, run where the sign-in store cannot be read.
+- **No account Claude Code or Codex chat without a usable bubblewrap.** Both run their shell through derm's tool shell, which needs it. Without it the chat does not start, and the start line says why. Pi chats still start there, on their Landlock domain alone, as in v0.2.0: their commands can then read Pi's sign-in, and the start line says the chat has no mount layer.
+- **Every account Pi chat runs with `--no-approve`,** with bubblewrap or without, and derm refuses `-a` and `--approve`. Pi then trusts none of the project's own `.pi/` files.
+- **A settings file that v0.2.0 refused is now a note.** Claude Code no longer reads the home's or the project folder's settings files, so such a file (one that sets `ANTHROPIC_BASE_URL`, say, or a `remote-settings.json` in the home) no longer stops the start. derm prints "a note, not a stop", and that a chat may have written it.
+
+## What it costs
+
+- **Old Claude Code state is not moved.** Each project's account Claude Code state starts fresh in the new folder: the chats you could resume, the history, and choices such as `/model`. The old `.claude.json` and `.claude/` stay in the project's home, unread. derm does not move them, since a chat could have written them.
+- **What no longer applies in account chats:** a repository's own `.claude/settings.json`, your user and project skills and commands, plugins turned on in settings, `.mcp.json` servers, and "don't ask again" answers. Choices such as `/model` and the theme are saved but not read back at the next start.
+- **Each command runs in a login shell.** Claude Code cannot save its shell snapshot in derm's tool shell, so it starts every command as a login bash there:
+  - the home's login profile and the system's run once per command, and whatever they print comes before the command's output;
+  - the command gets the login shell's `PATH`, not derm's, and a profile a chat wrote can change it;
+  - variables and functions a start-up file exports reach every command, so what runs is not always only the command derm's gate decided;
+  - Claude Code's own stand-ins for `rg`, `find`, `grep`, `pkill` and `pgrep`, and its plugins' `bin/` folders, are gone.
+
+  All of this runs in derm's tool shell, where the sign-in store cannot be read.
+- **Without a mount layer, an account Pi chat no longer reads the project's own files** (with one, v0.2.0 already kept them out): `.pi/`'s settings, MCP file, extensions, skills, prompts, themes, `SYSTEM.md` and `APPEND_SYSTEM.md`, and an `.agents/skills` folder in the project or above it.
+- **Ubuntu 24.04.** An account Claude Code or Codex chat needs bubblewrap and, where `kernel.apparmor_restrict_unprivileged_userns` is 1, AppArmor's `bwrap-userns-restrict` profile in `/etc/apparmor.d`, which Ubuntu 24.04 ships unloaded. Loading it there makes `--boundary srt` fail, as on 26.04 ([srt on Ubuntu 24.04 and later](install/linux.md#srt-on-ubuntu-2404-and-later)); derm's docs do not give the command that loads it on 24.04. Setting the sysctl to 0 instead keeps srt working, but lets any local program make a user namespace.
+- **The `.deb` still does not install bubblewrap.** Install it yourself before you use an agent account: `sudo apt install bubblewrap`. Without it `derm agents add` still makes the account, and its Claude Code and Codex chats then do not start.
+
+## How to update
+
+The fix is in derm itself. Close every account chat first.
+
+- **Linux:** `sudo apt install ./derm_0.2.1_amd64.deb`, or the new archive over the old one ([Linux](install/linux.md)). If you run derm from the archive in `~/.local/bin`, copy it again to the place root owns, or account chats do not start (they say so): `sudo install -m 0755 ~/.local/bin/derm /usr/local/bin/derm`.
+- **macOS:** `brew update && brew upgrade aetiusgular/tap/derm`, then check that `brew list --versions derm` shows 0.2.1 (plain `derm --version` may answer from another derm earlier on your `PATH`). If it does not, run `brew update --force` and upgrade again. If Homebrew refuses derm's formula as untrusted, run `brew trust --formula aetiusgular/tap/derm` and try again. On macOS 27 Homebrew needs Xcode 27 or later (or no Xcode) and the current Command Line Tools.
+- **Nothing to redo per account.** Each account chat makes its project's new config folder at its start.
+- **The plugins.** No plugin's code changed since v0.2.0, only its version number. To take v0.2.1's, use v0.2.0's update lines below with `v0.2.1`, derm first. While a Codex marketplace is still on `v0.2.0`, `derm status` notes that it is pinned to another release.
+- **Look for what a v0.2.0 chat may have left.** A project home's `.bashrc`, `.bash_profile`, `.bash_login` and `.profile` still run at each command, and `.bash_logout` when a login shell exits, in derm's tool shell. List them, and remove any you did not write:
+
+  ```sh
+  sudo find /var/lib/derm/agents -mindepth 5 -maxdepth 5 -path '*/projects/*/home/*' \( -name .bashrc -o -name .bash_profile -o -name .bash_login -o -name .profile -o -name .bash_logout \) -ls
+  ```
+
+  Before you open a project folder your accounts used in your own Claude Code, check its `.claude/settings.json`, `.claude/settings.local.json` and `.mcp.json` for entries you did not add: your own chats read them ([Known security limits](security-limits.md)).
+- **The sign-in.** Treat the Claude Code sign-in of every account that ran Claude Code chats under v0.2.0 as copied, if a chat there could have left a planted file. derm's records cannot rule a copy out. Where auditd runs with the account's own rules ([Linux](install/linux.md)), `derm watch report` names `signin.read` records, a sign-in file opened by a process that is not the chat's harness: such a record shows a read. No record shows nothing: the records do not cover every way the store can be read (by reading, not run), and they exist only where the account's rules were loaded, at most a set number a minute. Sign the account out and in again: `derm agents logout claude-code --account <slug>`, then `derm agents login claude-code --account <slug>`. The logout asks Anthropic to revoke the sign-in, and on derm's test box Anthropic then refused the old refresh token. A failed revoke may not be reported, and a copied access token may still work until it expires; derm has not checked either. On a v0.2.0 host without a usable bubblewrap, treat the account's Codex sign-in the same way (read in Codex's source, not run, as above), and its Pi sign-in too if a Pi trust prompt there was ever answered yes. For Codex: `derm agents logout codex --account <slug>`, then `derm agents login codex --account <slug>`. Its logout asks OpenAI to revoke the sign-in but does not report a failure, so to be sure, sign it out in ChatGPT's own settings too; on derm's test box OpenAI refused the kept refresh token after a logout. For Pi, derm has no sign-in verb. Pi's own `/logout` in an account Pi chat removes the sign-in from the account but revokes nothing, so revoke it with the provider you signed Pi in to, then sign Pi in again the way you first did.
+
 # derm v0.2.0
 
 **Read this before you update.** This release is everything on `main` since v0.1.3 that v0.1.4 did not carry. v0.1.4 was a patch made from v0.1.3; this release is made from `main`, so it holds much more: agent accounts on Linux, gates for 16 more agents, `derm init`, `derm setup` and the rest below.
@@ -47,6 +112,8 @@ New in this release. An agent account is a separate Linux user your agents run a
 ## How to update
 
 **Updating derm alone is not enough if you already have a plugin.** Until you update the plugin too, the old gate stays in place, and `derm status` still says that it is installed. Update derm first: a newer plugin with an older derm refuses every call.
+
+**On a Mac with Homebrew:** on macOS 27, `brew install` and `brew upgrade` of derm need current developer tools: Xcode 27 or later (or no Xcode), and the current Command Line Tools from Software Update. Without them Homebrew refuses derm's formula before installing anything. Homebrew 6 and later trust a third-party tap only when you say so; a new install by the full name, `brew install aetiusgular/tap/derm`, trusts that formula itself. After `brew update && brew upgrade aetiusgular/tap/derm`, check `brew list --versions derm` (plain `derm --version` may answer from another derm earlier on your `PATH`): the upgrade can stay on your old derm without an error. If it does, run a full update check and upgrade again: `brew update --force && brew upgrade aetiusgular/tap/derm`. If Homebrew refuses derm's formula as untrusted, run `brew trust --formula aetiusgular/tap/derm` and try again.
 
 First derm itself: on Linux `sudo apt install ./derm_0.2.0_amd64.deb`, on a Mac `brew update && brew upgrade aetiusgular/tap/derm`, or the new archive over the old one ([Linux](install/linux.md), [macOS](install/macos.md)). Then the plugin, by the way you installed it, and start the agent again:
 

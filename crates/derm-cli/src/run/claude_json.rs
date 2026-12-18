@@ -106,6 +106,8 @@ pub(crate) const LOCK_STALE_MS: i64 = 10_000;
 /// moved as itself), so `.claude.json` is what Claude Code reads; a
 /// `.claude` that is a link, or not this account's folder, stops the start,
 /// since derm cannot tell what Claude Code would read through it.
+///
+/// The macOS helper's form (G2a line 5): `.claude` under `home`, opened here.
 pub(crate) fn legacy_config_aside(home: &OwnedFd, me: u32) -> Result<Option<String>, String> {
     let Some(dir) = open_no_follow(home.as_raw_fd(), ".claude", libc::O_DIRECTORY)? else {
         return Ok(None);
@@ -117,6 +119,15 @@ pub(crate) fn legacy_config_aside(home: &OwnedFd, me: u32) -> Result<Option<Stri
             st.st_uid
         ));
     }
+    legacy_config_aside_in(&dir)
+}
+
+/// [`legacy_config_aside`] in a folder already opened as the account's own.
+///
+/// 0.2.1: on Linux the folder is Claude Code's config folder itself, the
+/// project's own `.claude`, which `landlock::setup::make` has opened as the
+/// account's own, with no link followed (its `private_dir`).
+pub(crate) fn legacy_config_aside_in(dir: &OwnedFd) -> Result<Option<String>, String> {
     let name = cname(LEGACY_CONFIG)?;
     // SAFETY: an all-zero stat is a valid out-buffer; `dir` is open.
     let mut lst: libc::stat = unsafe { std::mem::zeroed() };
@@ -202,7 +213,7 @@ pub(crate) fn config_lock(
                 LOCK_STALE_MS / 1000
             ));
         }
-        // SAFETY: as in `legacy_config_aside`.
+        // SAFETY: as in `legacy_config_aside_in`.
         let mut st: libc::stat = unsafe { std::mem::zeroed() };
         // SAFETY: as above.
         let r = unsafe {
@@ -257,7 +268,8 @@ pub(crate) enum MergeStop {
 }
 
 impl MergeStop {
-    /// The refusal as Linux words it, for `.claude.json` in `project_home`.
+    /// The refusal as Linux words it, for `.claude.json` in `project_home`
+    /// (since 0.2.1, Claude Code's config folder, `landlock::setup::make`).
     pub(crate) fn words(self, project_home: &str) -> String {
         match self {
             // F4R-11: a lock is not the file; moving the file would not help.
