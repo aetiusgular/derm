@@ -242,12 +242,25 @@ pub(crate) fn entitlements_plist() -> String {
 /// `NODE_COMPILE_CACHE` already in the environment is read by node before
 /// this script runs, so the helper's environment list must still drop it
 /// (P-B's).
+///
+/// `--no-global-search-paths` (review H1; V: node 22.23.5
+/// `src/node_options.cc:632`, `lib/internal/modules/cjs/loader.js:461-463`
+/// skips `Module._initPaths`, so neither `$NODE_PATH` nor
+/// `$HOME/.node_modules`, `$HOME/.node_libraries` or `<prefix>/lib/node`
+/// is searched; run here: `Module.globalPaths` is `[]`, and the command
+/// line wins over `NODE_OPTIONS=--global-search-paths`). The script checks
+/// `globalPaths` is empty before anything else and exits 78 if not, so a
+/// `#!` line read differently fails closed.
 pub(crate) fn wrapper_text() -> String {
     format!(
-        "#!{PI_NODE} --disable-sigusr1\n\
+        "#!{PI_NODE} --disable-sigusr1 --no-global-search-paths\n\
          // derm's Pi (G2b stage 3): Pi 1.6.0 on its own node, which no other\n\
          // program of a chat runs. Written by derm's installer; do not edit.\n\
          \"use strict\";\n\
+         if (require(\"node:module\").globalPaths.length !== 0) {{\n\
+         \x20 process.stderr.write(\"derm's Pi: node's global module folders are on; Pi does not start\\n\");\n\
+         \x20 process.exit(78);\n\
+         }}\n\
          process.env.NODE_DISABLE_COMPILE_CACHE = \"1\";\n\
          process.env.JITI_FS_CACHE = \"false\";\n\
          import({:?});\n",
@@ -779,16 +792,9 @@ fn check_parts(lib: &Path, t: &Trust<'_>, pins: &PiPins<'_>) -> Result<(), Strin
             n.display()
         ));
     }
-    // Pi's package and derm-pi: their tree digests.
-    let p = lib.join("pi/pkg");
-    let d = tree_digest(&p, t)?;
-    if d != pins.pkg_tree {
-        return Err(format!(
-            "{} is not Pi {}'s pinned package (tree {d}); {reinstall}",
-            p.display(),
-            PI_PIN.version
-        ));
-    }
+    // Pi's package (its own files, jiti, derm's stubs) and derm-pi: their
+    // tree digests.
+    pkg_ok(&lib.join("pi/pkg"), t, pins).map_err(|why| format!("{why}; {reinstall}"))?;
     let dp = lib.join("derm-pi");
     let d = tree_digest(&dp, t)?;
     if d != digest_of(&derm_pi_entries()) {
@@ -800,22 +806,81 @@ fn check_parts(lib: &Path, t: &Trust<'_>, pins: &PiPins<'_>) -> Result<(), Strin
     Ok(())
 }
 
+/// Pi's installed package at `pkg`: Pi's own files (all but
+/// `node_modules`) are `pins.pkg_tree`; `node_modules/jiti` is
+/// `pins.jiti_tree`; the rest of `node_modules` is exactly derm's stubs
+/// ([`stub_entries`]). `Err` names the first that is not (review H1).
+#[cfg(unix)]
+pub(crate) fn pkg_ok(pkg: &Path, t: &Trust<'_>, pins: &PiPins<'_>) -> Result<(), String> {
+    let (mut own, mut jiti, mut rest) = (Vec::new(), Vec::new(), Vec::new());
+    let mut has_jiti = false;
+    for e in tree_entries(pkg, t)? {
+        let p = e.path().to_string();
+        if p == "node_modules/jiti" {
+            has_jiti = true;
+        } else if let Some(r) = p.strip_prefix("node_modules/jiti/") {
+            jiti.push(match e {
+                Entry::Dir(_) => Entry::Dir(r.into()),
+                Entry::File(_, x, h) => Entry::File(r.into(), x, h),
+            });
+        } else if p == "node_modules" || p.starts_with("node_modules/") {
+            rest.push(e);
+        } else {
+            own.push(e);
+        }
+    }
+    let d = digest_of(&own);
+    if d != pins.pkg_tree {
+        return Err(format!(
+            "{} is not Pi {}'s pinned package (tree {d})",
+            pkg.display(),
+            PI_PIN.version
+        ));
+    }
+    let j = pkg.join("node_modules/jiti");
+    if !has_jiti {
+        return Err(format!(
+            "{} is missing: Pi loads every extension through it (review H1)",
+            j.display()
+        ));
+    }
+    let d = digest_of(&jiti);
+    if d != pins.jiti_tree {
+        return Err(format!(
+            "{} is not jiti {}'s pinned tree (tree {d})",
+            j.display(),
+            JITI_PIN.version
+        ));
+    }
+    let d = digest_of(&rest);
+    if d != digest_of(&stub_entries()) {
+        return Err(format!(
+            "{} holds what derm did not put there (tree {d})",
+            pkg.join("node_modules").display()
+        ));
+    }
+    Ok(())
+}
+
 #[cfg(not(unix))]
 fn check_parts(_lib: &Path, _t: &Trust<'_>, _pins: &PiPins<'_>) -> Result<(), String> {
     Err("Pi's root copies are macOS's".into())
 }
 
-/// `derm agents macos-pi-pins`: the two tarballs the installer fetches for
-/// Pi, a line each: `<part> <url> <bytes> <sha256>`.
+/// `derm agents macos-pi-pins`: the three tarballs the installer fetches
+/// for Pi (node, Pi, jiti), a line each: `<part> <url> <bytes> <sha256>`.
 pub(crate) fn pins_text() -> String {
     format!(
-        "node {} {} {}\npi {} {} {}\n",
+        "node {} {} {}\npi {} {} {}\njiti {} {} {}\n",
         NODE_PIN.url,
         NODE_PIN.tgz_bytes,
         NODE_PIN.tgz_sha256,
         PI_PIN.url,
         PI_PIN.tgz_bytes,
-        PI_PIN.tgz_sha256
+        PI_PIN.tgz_sha256,
+        JITI_PIN.url,
+        JITI_PIN.tgz_bytes,
+        JITI_PIN.tgz_sha256
     )
 }
 
@@ -965,7 +1030,7 @@ impl Drop for Work {
 }
 
 /// The installer's step for Pi (`install.sh` step 1c), as root from derm's
-/// root copy: from `cache` (a root-only folder holding the two tarballs
+/// root copy: from `cache` (a root-only folder holding the three tarballs
 /// [`pins_text`] names, by their file names), each checked by size and
 /// sha256 before tar reads it; node's binary checked against the official
 /// pin, re-signed ([`resign_argv`]), its signature checked and its bytes
@@ -1004,6 +1069,13 @@ pub(crate) fn place(cache: &Path, lib: &Path, t: &Trust<'_>) -> Result<String, S
         PI_PIN.tgz_sha256,
         t,
     )?;
+    copy_pinned(
+        &cache.join(name(JITI_PIN.url)),
+        &w("jiti.tgz"),
+        JITI_PIN.tgz_bytes,
+        JITI_PIN.tgz_sha256,
+        t,
+    )?;
     // node: the official binary, then the re-sign.
     run_tool(&tar_argv(&s(&w("node.tgz")), &s(&work.0), NODE_PIN.member))?;
     copy_pinned(
@@ -1037,16 +1109,51 @@ pub(crate) fn place(cache: &Path, lib: &Path, t: &Trust<'_>) -> Result<String, S
         .map_err(|e| e.to_string())?;
     run_tool(&tar_argv(&s(&w("pi.tgz")), &s(&w("pi-x")), PI_PIN.top))?;
     let pkg = w("pi-x").join(PI_PIN.top);
-    normalize(&pkg)?;
-    std::fs::set_permissions(w("pi-x"), std::fs::Permissions::from_mode(0o755))
-        .map_err(|e| e.to_string())?;
-    let d = tree_digest(&pkg, t)?;
-    if d != PI_PIN.tree_sha256 {
+    // Pi's tarball has no node_modules (V: its listing); one here would mix
+    // with jiti's and the stubs.
+    if std::fs::symlink_metadata(pkg.join("node_modules")).is_ok() {
         return Err(format!(
-            "Pi {}'s package is not its pinned tree; nothing of Pi was installed",
+            "Pi {}'s package holds a node_modules; nothing of Pi was installed",
             PI_PIN.version
         ));
     }
+    // jiti, Pi's own pinned version (review H1), at node_modules/jiti.
+    std::fs::DirBuilder::new()
+        .mode(0o700)
+        .create(w("jiti-x"))
+        .map_err(|e| e.to_string())?;
+    run_tool(&tar_argv(
+        &s(&w("jiti.tgz")),
+        &s(&w("jiti-x")),
+        JITI_PIN.top,
+    ))?;
+    std::fs::DirBuilder::new()
+        .mode(0o755)
+        .create(pkg.join("node_modules"))
+        .map_err(|e| e.to_string())?;
+    std::fs::rename(
+        w("jiti-x").join(JITI_PIN.top),
+        pkg.join("node_modules/jiti"),
+    )
+    .map_err(|e| e.to_string())?;
+    // derm's stubs for the bundle's other bare packages.
+    for name in MODULE_STUBS {
+        let to = pkg.join("node_modules").join(name);
+        std::fs::DirBuilder::new()
+            .recursive(true)
+            .mode(0o755)
+            .create(&to)
+            .map_err(|e| format!("{}: {e}", to.display()))?;
+        for (f, text) in stub_files(name) {
+            std::fs::write(to.join(f), text).map_err(|e| format!("{}: {e}", to.display()))?;
+        }
+    }
+    normalize(&pkg)?;
+    std::fs::set_permissions(w("pi-x"), std::fs::Permissions::from_mode(0o755))
+        .map_err(|e| e.to_string())?;
+    pkg_ok(&pkg, t, &PiPins::real()).map_err(|why| {
+        format!("Pi's package as built is not its pins ({why}); nothing of Pi was installed")
+    })?;
     // derm-pi, from this derm.
     let dp = w("derm-pi");
     std::fs::DirBuilder::new()
@@ -1194,7 +1301,7 @@ pub(crate) fn place_main(
         let [cache] = args else {
             let _ = writeln!(
                 err,
-                "usage: derm agents macos-pi-place <root-only folder of Pi's two tarballs>"
+                "usage: derm agents macos-pi-place <root-only folder of the three tarballs for Pi>"
             );
             return 2;
         };

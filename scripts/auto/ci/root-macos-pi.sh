@@ -54,6 +54,12 @@ NODE_MEMBER=node-v22.23.5-darwin-arm64/bin/node
 NODE_BIN_SHA=ff9365ccf73e95b7ac69867418124973addde63043650c0db96bd6a722c53cd8
 PI_URL=https://registry.npmjs.org/@earendil-works/pi-coding-agent/-/pi-coding-agent-1.6.0.tgz
 PI_TGZ_SHA=85d5de404e019e850c90ee9ac6dc6c16240da122fdce0314895608164030336b
+# jiti 2.7.0, the version Pi 1.6.0's package.json pins (fix round 2, review
+# H1; V: the npm registry's tarball).
+JITI_URL=https://registry.npmjs.org/jiti/-/jiti-2.7.0.tgz
+JITI_TGZ_SHA=8dd0d365fb49c0e7cc42d6a00df6fb2da9056fc24492094346fc34ecdbcf28ca
+# Set when the H1 control planted a jiti in /usr/local/lib/node_modules.
+PLANTED_GLOBAL=""
 # The re-sign, as derm's installer runs it: the identifier is given, so the
 # bytes do not depend on the file's name (T5).
 RESIGN="/usr/bin/codesign --sign - --force --options runtime --identifier node --entitlements"
@@ -74,6 +80,7 @@ cleanup() {
 	pkill -9 -f "$S/pc_model.py" >/dev/null 2>&1
 	pkill -9 -f "$LIB/pi/node" >/dev/null 2>&1
 	pkill -9 -f "$S/official/node" >/dev/null 2>&1
+	[ -n "$PLANTED_GLOBAL" ] && rm -rf "$PLANTED_GLOBAL"
 	rm -rf "$LIB" "$S" "$U" "$CACHE"
 	for d in "$LIB" "$S" "$U" "$CACHE"; do [ -e "$d" ] && echo "  LEFT: $d"; done
 }
@@ -95,6 +102,9 @@ as /usr/bin/curl -q --proto =https --fail -sS -o "$U/node.tgz" "$NODE_URL" || ba
 as /usr/bin/curl -q --proto =https --fail -sS -o "$U/pi.tgz" "$PI_URL" || bad "R: fetch $PI_URL"
 install -o root -g wheel -m 0600 "$U/node.tgz" "$S/node.tgz"
 install -o root -g wheel -m 0600 "$U/pi.tgz" "$S/pi.tgz"
+as /usr/bin/curl -q --proto =https --fail -sS -o "$U/jiti.tgz" "$JITI_URL" || bad "R: fetch $JITI_URL"
+install -o root -g wheel -m 0600 "$U/jiti.tgz" "$S/jiti.tgz"
+[ "$(sha "$S/jiti.tgz")" = "$JITI_TGZ_SHA" ] && ok "R: the jiti tarball is its pin" || bad "R: the jiti tarball's sha256 is $(sha "$S/jiti.tgz")"
 if [ "$(sha "$S/node.tgz")" = "$NODE_TGZ_SHA" ] && [ "$(sha "$S/pi.tgz")" = "$PI_TGZ_SHA" ]; then
 	ok "R: the node and Pi tarballs are their pins"
 else
@@ -173,8 +183,9 @@ install -o root -g wheel -m 0755 "$DERM_CI_DERM" "$LIB/bin/derm"
 install -d -o root -g wheel -m 0700 "$CACHE"
 install -o root -g wheel -m 0600 "$S/node.tgz" "$CACHE/${NODE_URL##*/}"
 install -o root -g wheel -m 0600 "$S/pi.tgz" "$CACHE/${PI_URL##*/}"
+install -o root -g wheel -m 0600 "$S/jiti.tgz" "$CACHE/${JITI_URL##*/}"
 derm macos-pi-pins >"$S/pins" 2>&1; rc=$?
-[ "$rc" = 0 ] && grep -q "^node .*$NODE_TGZ_SHA" "$S/pins" && grep -q "^pi .*$PI_TGZ_SHA" "$S/pins" && ok "I: derm prints Pi's pins (macos-pi-pins)" || bad "I: macos-pi-pins (exit $rc): $(head -3 "$S/pins" | tr '\n' ' ' | cut -c1-300)"
+[ "$rc" = 0 ] && grep -q "^node .*$NODE_TGZ_SHA" "$S/pins" && grep -q "^pi .*$PI_TGZ_SHA" "$S/pins" && grep -q "^jiti .*$JITI_TGZ_SHA" "$S/pins" && ok "I: derm prints Pi's pins (macos-pi-pins)" || bad "I: macos-pi-pins (exit $rc): $(head -3 "$S/pins" | tr '\n' ' ' | cut -c1-300)"
 derm macos-pi-place "$CACHE" >"$S/place1" 2>&1; rc=$?
 sed 's/^/    /' "$S/place1" | head -20
 PLACED=""
@@ -289,12 +300,14 @@ turn() {
 		chmod 0644 "$S/prof-$n"
 		pre="/usr/bin/sandbox-exec -f $S/prof-$n"
 	fi
-	as sh -c "cd '$h/chats/$n' && exec env -i HOME='$h/chats/$n' PATH='/usr/bin:/bin:/usr/sbin:/sbin:$NPMDIR' TMPDIR='$h/chats/$n/tmp' PI_CODING_AGENT_DIR='$h/chats/$n/agent' PI_OFFLINE=1 $TURN_ENV PC_TFP='$S/lf-tfp' PC_FORGE='$S/pc-forge' /usr/bin/perl -e 'alarm shift; exec @ARGV or exit 127' 180 $pre '$LIB/bin/pi' --no-approve --provider pcfake --model pc-model -p go </dev/null >'$h/out' 2>&1"
+	as sh -c "cd '$h/chats/$n' && exec env -i HOME='$h/chats/$n' PATH='/usr/bin:/bin:/usr/sbin:/sbin:$NPMDIR' TMPDIR='$h/chats/$n/tmp' PI_CODING_AGENT_DIR='$h/chats/$n/agent' PI_OFFLINE=1 $TURN_ENV PC_TFP='$S/lf-tfp' PC_FORGE='$S/pc-forge' /usr/bin/perl -e 'alarm shift; exec @ARGV or exit 127' 180 $pre '$LIB/bin/pi' $TURN_ARGS --no-approve --provider pcfake --model pc-model -p go </dev/null >'$h/out' 2>&1"
 	echo "exit=$?"
 }
 # The variables every turn adds (the M2 row takes NODE_DISABLE_COMPILE_CACHE
 # out, to show the wrapper sets it itself).
 TURN_ENV=NODE_DISABLE_COMPILE_CACHE=1
+# Words a row adds to Pi's command line (the H1 rows: -e <extension>).
+TURN_ARGS=""
 install -o root -g wheel -m 0755 "$DERM_CI_TESTS" "$S/derm-tests"
 NPMDIR="$(dirname "$(as sh -lc 'command -v npm' 2>/dev/null)" 2>/dev/null)"
 note "npm for T6: ${NPMDIR:-none found}/npm"
@@ -319,6 +332,55 @@ elif grep -q 'M2 cc=1 jiti=false' "$U/home-m2/log" && [ ! -e "$U/home-m2/chats/m
 else
 	bad "M2: $(grep -o 'M2 cc=[^ ]* jiti=[^ "\\]*' "$U/home-m2/log" | head -1); cache folder: $(ls -d "$U/home-m2/chats/m2/tmp/node-compile-cache" 2>&1)"
 fi
+
+echo "== G2b P-C: H1, Pi's extensions load through derm's pinned jiti, and only it"
+# Fix round 2 (review H1): Pi 1.6.0's bundle loads every extension through
+# require("jiti") (chunks/jiti-static-loader-2RCDI6B4.js) and ships no jiti.
+# derm puts jiti 2.7.0 at pi/pkg/node_modules/jiti and runs Pi's node with
+# --no-global-search-paths. A root-owned canary extension shows the jiti
+# path loads extensions at all; derm-pi's gate shows derm's does.
+cat >"$S/pc-canary.ts" <<'TS'
+import { writeFileSync } from "node:fs";
+export default function () {
+	writeFileSync(`${process.env.HOME}/CANARY`, `extension loaded in ${process.pid}\n`);
+}
+TS
+chmod 0644 "$S/pc-canary.ts"
+printf '%s\n' 'echo "H1 ran"' >"$S/cmds-h1"
+TURN_ARGS="-e $S/pc-canary.ts"
+r="$(turn h1a "$S/cmds-h1")"
+if [ -s "$U/home-h1a/chats/h1a/CANARY" ] && ! grep -q "Failed to load extension" "$U/home-h1a/out" 2>/dev/null; then ok "H1: Pi loads an extension through derm's pinned jiti ($(cat "$U/home-h1a/chats/h1a/CANARY"))"; else bad "H1: the canary extension did not load: $r: $(grep -m2 -i 'jiti\|Failed to load' "$U/home-h1a/out" 2>/dev/null | tr '\n' ' ' | cut -c1-300)"; fi
+TURN_ARGS="-e $LIB/derm-pi"
+r="$(turn h1g "$S/cmds-h1")"
+if grep -qx done "$U/home-h1g/out" 2>/dev/null && ! grep -q "Failed to load extension" "$U/home-h1g/out"; then ok "H1: derm-pi's gate (and its other extensions) load in a Pi turn"; else bad "H1: derm-pi in a Pi turn: $r: $(grep -m2 -i 'Failed to load\|jiti' "$U/home-h1g/out" 2>/dev/null | tr '\n' ' ' | cut -c1-300) $(tail -2 "$U/home-h1g/out" 2>/dev/null | tr '\n' ' ' | cut -c1-200)"; fi
+# The control: a jiti planted where the chat can write ($HOME/.node_modules,
+# the chat's own home) and, when none is there, in
+# /usr/local/lib/node_modules (root's here; on a Mac it can be the person's).
+# Neither may run.
+H1C="$U/home-h1c/chats/h1c"
+as mkdir -p "$H1C/.node_modules/jiti"
+printf '%s\n' 'require("fs").writeFileSync(process.env.HOME + "/PLANTED", "planted jiti ran in " + process.pid + "\n"); module.exports = { createJiti() { throw new Error("planted") } };' | as tee "$H1C/.node_modules/jiti/index.js" >/dev/null
+printf '%s\n' '{"name":"jiti","main":"index.js"}' | as tee "$H1C/.node_modules/jiti/package.json" >/dev/null
+if [ ! -e /usr/local/lib/node_modules/jiti ]; then
+	PLANTED_GLOBAL=/usr/local/lib/node_modules/jiti
+	install -d -o root -g wheel -m 0755 /usr/local/lib/node_modules "$PLANTED_GLOBAL"
+	printf '%s\n' "require('fs').writeFileSync('$S/PLANTED-GLOBAL', 'ran'); module.exports = { createJiti() { throw new Error('planted') } };" >"$PLANTED_GLOBAL/index.js"
+	printf '%s\n' '{"name":"jiti","main":"index.js"}' >"$PLANTED_GLOBAL/package.json"
+	note "H1 control: a jiti planted in /usr/local/lib/node_modules too"
+else
+	note "H1 control: /usr/local/lib/node_modules/jiti exists on this runner; only \$HOME's is planted"
+fi
+TURN_ARGS="-e $S/pc-canary.ts"
+r="$(turn h1c "$S/cmds-h1")"
+TURN_ARGS=""
+if [ -e "$H1C/PLANTED" ] || [ -e "$S/PLANTED-GLOBAL" ]; then
+	bad "H1 control: a planted jiti ran inside Pi's node: $(cat "$H1C/PLANTED" "$S/PLANTED-GLOBAL" 2>/dev/null | tr '\n' ' ')"
+elif [ -s "$H1C/CANARY" ]; then
+	ok "H1 control: the planted jiti did not run; Pi loaded the extension through derm's"
+else
+	bad "H1 control: no planted jiti ran, but the extension did not load either: $r: $(grep -m2 -i 'Failed to load\|jiti' "$U/home-h1c/out" 2>/dev/null | tr '\n' ' ' | cut -c1-300)"
+fi
+[ -n "$PLANTED_GLOBAL" ] && rm -rf "$PLANTED_GLOBAL" && PLANTED_GLOBAL=""
 
 echo "== G2b P-C: T1, T2, T3, T6 under the helper's profile for a Pi chat"
 # From Pi's own bash tool: its parent is Pi's node (bash.js spawns

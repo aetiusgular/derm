@@ -205,14 +205,15 @@ fn the_wrapper_names_pis_node_with_disable_sigusr1_and_imports_pis_bundle() {
     let mut lines = t.lines();
     assert_eq!(
         lines.next(),
-        Some("#!/usr/local/lib/derm/pi/node --disable-sigusr1"),
+        Some("#!/usr/local/lib/derm/pi/node --disable-sigusr1 --no-global-search-paths"),
         "{t}"
     );
     assert!(
         t.contains("import(\"/usr/local/lib/derm/pi/pkg/dist/bundle/cli.js\");\n"),
         "{t}"
     );
-    // One word after the interpreter, no other `#!` line, no env lookup.
+    // Two words after the interpreter (XNU passes each; fix round 2 adds
+    // the second, review H1), no other `#!` line, no env lookup.
     assert!(!t.contains("/usr/bin/env"), "{t}");
     assert_eq!(t.matches("#!").count(), 1, "{t}");
 }
@@ -674,7 +675,9 @@ fn m1_each_part_that_is_not_its_pin_is_refused_by_name() {
     check_with(&lib, &t, &pins).unwrap();
     // Pi's package: one file changed.
     put(&lib.join("pi/pkg/package.json"), b"{ }", 0o644);
-    let pd = tree_digest(&lib.join("pi/pkg"), &t).unwrap();
+    // The digest named is of Pi's own files (the package less
+    // `node_modules`, which jiti's pin and derm's stubs cover; fix round 2).
+    let pd = pi_part_tree(&lib.join("pi/pkg"), &t);
     assert_ne!(pd, tree);
     assert_eq!(
         check_with(&lib, &t, &pins).unwrap_err(),
