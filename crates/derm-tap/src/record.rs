@@ -531,6 +531,13 @@ pub fn provider_request_id_beside(value: &str, credentials: &[&str]) -> Option<S
 /// The shortest credential piece matched inside an id, or an id inside it.
 const MIN_CREDENTIAL_PIECE: usize = 8;
 
+/// Whether a request header's value is collected as a credential for
+/// `provider_request_id_beside`. Red-first stub for fix round 2 (R2): the
+/// names fix round 1 took.
+pub fn credential_header(name: &str) -> bool {
+    derm_core::redact::secret_like(name) || name.eq_ignore_ascii_case("cookie")
+}
+
 /// A credential header's value and its words: the whole value, the part
 /// after an auth scheme (`Bearer <key>`), and each word split on spaces,
 /// commas, semicolons and `=` (a cookie's values).
@@ -813,6 +820,103 @@ mod tests {
             "req_9f2c4e1b6a7d4c3e8f0a1b2c3d4e5f60",
         ] {
             assert_eq!(provider_request_id_beside(ok, &creds).as_deref(), Some(ok));
+        }
+    }
+
+    /// Fix round 2, R2 (case 114, defence in depth): a request header whose
+    /// name says it holds a key, a token, a secret or an auth value is a
+    /// credential, not only the names `secret_like` lists: Azure API
+    /// Management's `Ocp-Apim-Subscription-Key`, `X-Auth-Key`, Helicone's
+    /// `Helicone-Auth`. Headers that carry no credential are not.
+    #[test]
+    fn r2_any_header_named_like_a_key_token_secret_or_auth_is_a_credential() {
+        for name in [
+            "authorization",
+            "Proxy-Authorization",
+            "x-api-key",
+            "api-key",
+            "X-Goog-Api-Key",
+            "X-Auth-Key",
+            "Ocp-Apim-Subscription-Key",
+            "Helicone-Auth",
+            "X-Auth-Token",
+            "x-client-secret",
+            "Cookie",
+        ] {
+            assert!(credential_header(name), "{name}");
+        }
+        for name in [
+            "content-type",
+            "accept",
+            "user-agent",
+            "anthropic-version",
+            "anthropic-beta",
+            "x-stainless-retry-count",
+            "originator",
+            "session_id",
+            "content-length",
+        ] {
+            assert!(!credential_header(name), "{name}");
+        }
+    }
+
+    /// Fix round 2, R2: the request's own credential echoed in another
+    /// letter case is still the credential, so it is never kept as an id.
+    #[test]
+    fn r2_the_requests_own_credential_in_another_letter_case_is_never_a_provider_request_id() {
+        let key = synthetic_key("gw_live_", 64);
+        let bearer = format!("Bearer {key}");
+        let creds = [bearer.as_str()];
+        for bad in [
+            key.to_ascii_uppercase(),
+            key.to_ascii_lowercase(),
+            format!("REQ_{}", key.to_ascii_uppercase()),
+            key[..40].to_ascii_uppercase(),
+        ] {
+            assert_eq!(provider_request_id_beside(&bad, &creds), None, "{bad}");
+        }
+        for ok in [
+            "req_018EeWyXxfu5pfWkrYcMdjWG",
+            "req_9f2c4e1b6a7d4c3e8f0a1b2c3d4e5f60",
+        ] {
+            assert_eq!(provider_request_id_beside(ok, &creds).as_deref(), Some(ok));
+        }
+    }
+
+    /// Fix round 2, I4 (review of fix round 1): a stop reason in a known
+    /// secret's shape is recorded as `other`, like any value that is not a
+    /// short word; every documented stop reason is still kept.
+    #[test]
+    fn i4_a_stop_reason_in_a_secret_shape_is_other() {
+        for bad in [
+            synthetic_key("sk-", 51),
+            synthetic_key("sk-ant-api03-", 60),
+            "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.c2ln".to_string(),
+            synthetic_key("AIza", 39),
+            synthetic_key("ghp_", 40),
+            "0123456789abcdef".repeat(4),
+        ] {
+            assert!(bad.len() <= MAX_STOP_WORD && id_chars(&bad), "{bad}");
+            assert_eq!(stop_word(&bad), "other", "{bad}");
+        }
+        for ok in [
+            "end_turn",
+            "max_tokens",
+            "stop_sequence",
+            "tool_use",
+            "pause_turn",
+            "refusal",
+            "stop",
+            "length",
+            "tool_calls",
+            "content_filter",
+            "function_call",
+            "completed",
+            "failed",
+            "cancelled",
+            "max_output_tokens",
+        ] {
+            assert_eq!(stop_word(ok), ok);
         }
     }
 

@@ -1386,3 +1386,65 @@ fn f1_an_upstream_that_echoes_the_key_as_request_id_records_no_id() {
     let all = serde_json::to_string(&ev).unwrap();
     assert!(!all.contains("Zq7"), "{all}");
 }
+
+/// Synthetic keys (never a real one) with no known prefix, as a gateway in
+/// front of a provider would hand out: Azure API Management's subscription
+/// key is 32 hex characters.
+const R2_APIM: &str = "7d1e0c2b3a4f5e6dZq7Xw3Lp9mT2vB4c";
+const R2_AUTH: &str = "xak_Zq7Xw3Lp9mT2vBZq7Xw3Lp9mT2vBZq7Xw3Lp9mT2vB";
+const R2_BEARER: &str = "gwlive_Zq7Xw3Lp9mT2vBZq7Xw3Lp9mT2vBZq7Xw3Lp9mT2vBzz";
+
+/// Fix round 2, R2 (case 114, defence in depth): an upstream that echoes
+/// the request's key as `request-id` gets nothing into the record when the
+/// key came in a header named like a key or an auth value that
+/// `secret_like` does not list (`Ocp-Apim-Subscription-Key`,
+/// `X-Auth-Key`), or when the echo is in another letter case. Hand-shaped
+/// stand-in stream (`anthropic_tool_stream`).
+#[test]
+fn r2_hand_shaped_stand_in_an_upstream_echoing_a_key_from_any_key_header_records_no_id() {
+    let upper = R2_BEARER.to_ascii_uppercase();
+    let upper: &'static str = Box::leak(upper.into_boxed_str());
+    let reply = |id: &'static str| Reply {
+        status: 200,
+        headers: vec![("content-type", "text/event-stream"), ("request-id", id)],
+        pieces: anthropic_tool_stream(),
+        cut: false,
+    };
+    let rig = rig(
+        vec![reply(R2_APIM), reply(R2_AUTH), reply(upper)],
+        false,
+        None,
+    );
+    let path = format!("/r/{}/anthropic/v1/messages", rig.route);
+    let bearer = format!("Bearer {R2_BEARER}");
+    let sends: [&[(&str, &str)]; 3] = [
+        &[("Ocp-Apim-Subscription-Key", R2_APIM)],
+        &[("X-Auth-Key", R2_AUTH)],
+        &[("authorization", bearer.as_str())],
+    ];
+    for headers in sends {
+        let (status, _, _, _) = send(
+            rig.tap.port(),
+            "POST",
+            &path,
+            headers,
+            br#"{"model":"claude-x","stream":true}"#,
+        );
+        assert_eq!(status, 200);
+    }
+    let mut ev = Vec::new();
+    for _ in 0..200 {
+        ev = rig.events.lock().unwrap().clone();
+        if ev.iter().filter(|e| e.kind == "tap.request").count() >= 3 {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let reqs: Vec<&Event> = ev.iter().filter(|e| e.kind == "tap.request").collect();
+    assert_eq!(reqs.len(), 3, "{ev:?}");
+    for r in &reqs {
+        assert_eq!(r.detail["providerRequestId"], Value::Null, "{}", r.detail);
+    }
+    let all = serde_json::to_string(&ev).unwrap().to_ascii_lowercase();
+    assert!(!all.contains("zq7"), "{all}");
+}

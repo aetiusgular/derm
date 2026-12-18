@@ -444,7 +444,7 @@ fn handle(inner: &Inner, req: http::Request, w: &mut TcpStream, close: bool) -> 
     // upstream that echoes one as its request id gets nothing recorded.
     let mut credentials: Vec<String> = vec![route_text.clone()];
     for (n, v) in &req.headers {
-        if derm_core::redact::secret_like(n) || n.eq_ignore_ascii_case("cookie") {
+        if crate::record::credential_header(n) {
             credentials.push(v.clone());
         }
         if !hop_by_hop(n, &listed) {
