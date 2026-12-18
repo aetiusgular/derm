@@ -859,17 +859,49 @@ def nobody_of(src):
 @functools.cache
 def gate_source(src):
     """(derm's line for the gate hook, for the result hook, what it puts for
-    {bridge} or None, the two timeouts) as project.rs `codex_gate_args` writes them."""
-    body = re.search(r"^pub\(crate\) fn codex_gate_args\(.*?^}$", source(CLI + "run/user/project.rs"), re.S | re.M)
+    {bridge} or None, the two timeouts) as `codex_gate_args` writes them. Two
+    forms: the lines built in `codex_gate_args` itself, and derm main
+    0348587d's (8b5475e2), where it calls `codex_hook_lines(derm, named)` with
+    `None` or `bridge.map(|b| [flag, b])`, and that puts `named` into both
+    lines as a flag and a path. Lane G2b (ccedba2a) moved both functions,
+    unchanged, from project.rs to codex_gate.rs; one of the two files has them."""
     quoted = r'"((?:[^"\\]|\\.)*)"'
-    code = re.sub(r"^\s*//.*$", "", body[0], flags=re.M) if body else ""
+    form = "derm's project.rs no longer writes Codex's hooks as gate_source reads them: update gate_source"
+
+    def body(fn, vis):
+        found = [m[0] for n in ("project.rs", "codex_gate.rs") if os.path.exists(SRC + CLI + "run/user/" + n)
+                 for m in [re.search(rf"^{vis}fn {fn}\(.*?^}}$", source(CLI + "run/user/" + n), re.S | re.M)] if m]
+        if len(found) > 1:
+            raise ValueError(form)
+        return re.sub(r"^\s*//.*$", "", found[0], flags=re.M) if found else ""
+
+    code = body("codex_gate_args", r"pub\(crate\) ")
+    call = re.findall(r"let events = codex_hook_lines\(derm, (None|bridge\.map\(\|b\| \[(\"[^\"]*\"), b\]\))\)\?;",
+                      code)
+    name = "named" if call else "bridge"
+    if call:
+        code = body("codex_hook_lines", r"(?:pub\(crate\) )?")
     pre, post = (re.findall(rf"let {n} = format!\(\s*{quoted}\s*,?\s*\);", code, re.S) for n in ("pre", "post"))
-    own = re.findall(rf"let bridge = bridge\.map_or_else\(String::new, \|b\| format!\({quoted}\)\);", code)
-    waits = [int(x) for x in re.findall(r"_tool_use\", (?:pre|post), (\d+)u64\)", code)]
-    form = len(waits), [x.count("{bridge}") for x in (*pre, *post)], len(own), "bridge" in code
-    if form not in ((2, [0, 0], 0, False), (2, [1, 1], 1, True)):
-        raise ValueError("derm's project.rs no longer writes Codex's hooks as gate_source reads them: update gate_source")
-    return *(re.sub(r"\\(.)", r"\1", x) for x in (*pre, *post)), own[0] if own else None, waits
+    if call:
+        named = re.findall(rf"let named = named\.map_or_else\(String::new, \|\[flag, path\]\| format!\({quoted}\)\);",
+                           code)
+        ok = len(call) == 1 and len(named) == 1 and sorted(re.findall(r"\{\w*\}", named[0])) == ["{flag}", "{path}"]
+        flag = call[0][1] and re.sub(r"\\(.)", r"\1", call[0][1][1:-1])
+        own = [named[0].replace("{flag}", flag).replace("{path}", "{b}")] if ok and flag else []
+        if not ok or re.search(r"[{}]", flag):
+            raise ValueError(form)
+    else:
+        own = re.findall(rf"let bridge = bridge\.map_or_else\(String::new, \|b\| format!\({quoted}\)\);", code)
+    waits = [int(x) for x in re.findall(r"_tool_use\", (?:pre|post), (\d+)(?:u64)?\)", code)]
+    shape = len(waits), [x.count("{" + name + "}") for x in (*pre, *post)], len(own), "bridge" in code
+    if call and shape[:2] == (2, [1, 1]):
+        lines = [x.replace("{named}", "{bridge}") for x in (*pre, *post)]
+    elif not call and shape in ((2, [0, 0], 0, False), (2, [1, 1], 1, True)):
+        lines = [*pre, *post]
+    else:
+        raise ValueError(form)
+    own = re.sub(r"\\(.)", r"\1", own[0]) if own else None
+    return *(re.sub(r"\\(.)", r"\1", x) for x in lines), own, waits
 
 
 def bridged():

@@ -2315,6 +2315,49 @@ class TapCmp(unittest.TestCase):
                         (st.di.bridged(), st.di.gate_lines("/usr/local/bin/derm", "/b")), (name == "with", want)
                     )
 
+    def test_the_hook_lines_are_read_as_main_writes_them(self):
+        """derm main 0348587d builds the two lines in `codex_hook_lines`, which
+        `codex_gate_args` calls with `["--bridge", b]` (8b5475e2); lane G2b
+        (ccedba2a) moved both, unchanged but for `pub(crate)`, to codex_gate.rs."""
+        user = "crates/derm-cli/src/run/user/"
+        main = (REPO / "tests/auto/standins/codex_gate/main-0348587d.rs").read_text()
+        moved = main.replace("\nfn codex_hook_lines(", "\npub(crate) fn codex_hook_lines(", 1)
+        self.assertNotEqual(moved, main)
+        want = [GATE_PRE.replace(" pre;", " pre --bridge '/b';"), GATE_POST + " --bridge '/b'"]
+        flag = 'bridge.map(|b| ["--bridge", b])'
+        for name, files, got in (
+            ("main", {"project.rs": main}, (True, want, [120, 30])),
+            ("g2b", {"project.rs": "use super::codex_gate::codex_gate_args;\n", "codex_gate.rs": moved}, (True, want, [120, 30])),
+            ("named nowhere", {"project.rs": main.replace(flag, "None")}, (False, [GATE_PRE, GATE_POST], [120, 30])),
+            (
+                "another flag",
+                {"project.rs": main.replace('"--bridge", b', '"--chat", b')},
+                (True, [x.replace("--bridge", "--chat") for x in want], [120, 30]),
+            ),
+            (
+                "another form",
+                {"project.rs": main.replace("format!(\" {flag} '{path}'\")", "format!(\" {flag}={path}\")")},
+                (True, [GATE_PRE.replace(" pre;", " pre --bridge=/b;"), GATE_POST + " --bridge=/b"], [120, 30]),
+            ),
+            ("in one only", {"project.rs": main.replace(" hook codex post{named}", " hook codex post")}, None),
+            ("more in the form", {"project.rs": main.replace(" '{path}'\")", " '{path}' {derm}\")")}, None),
+            ("no form", {"project.rs": main.replace("let named = named.map_or_else", "let named = named.map")}, None),
+            ("another call", {"project.rs": main.replace(flag, 'bridge.map(|b| ["--bridge", b, b])')}, None),
+            ("no lines", {"project.rs": main.replace("fn codex_hook_lines(", "fn codex_lines(")}, None),
+            ("one timeout", {"project.rs": main.replace("post_tool_use\", post, 30)", "post_tool_use\", post, t)")}, None),
+            ("in both files", {"project.rs": main, "codex_gate.rs": moved}, None),
+        ):
+            with self.subTest(name), tempfile.TemporaryDirectory() as d, mock.patch.object(st.di, "SRC", d):
+                os.makedirs(f"{d}/{user}")
+                for f, text in files.items():
+                    Path(d, user, f).write_text(text)
+                if got is None:
+                    self.assertRaisesRegex(ValueError, "update gate_source", st.di.bridged)
+                else:
+                    self.assertEqual(
+                        (st.di.bridged(), st.di.gate_lines("/usr/local/bin/derm", "/b"), st.di.gate_source(d)[3]), got
+                    )
+
     def test_c22x_the_real_records_have_derms_words(self):
         """account-records.jsonl, from real turns."""
         with open(REPO / "tests/auto/standins/audit/account-records.jsonl") as f:
