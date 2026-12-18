@@ -62,6 +62,12 @@ pub(crate) use launch::ProfileArgs;
 #[path = "g2b_root_tests.rs"]
 mod g2b_root_tests;
 
+/// G2b lane L-F's red tests (the settings port; design
+/// `g2b_settings_port_design.md` section 4), on every system.
+#[cfg(test)]
+#[path = "lf_tests.rs"]
+mod lf_tests;
+
 /// What a chat's launch is built from. Every program is a root-owned copy
 /// named by its absolute path (contract C6; rules cases 37 and 227).
 pub(crate) struct LaunchSpec<'a> {
