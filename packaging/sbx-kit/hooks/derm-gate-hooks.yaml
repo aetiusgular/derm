@@ -23,7 +23,7 @@ displayName: derm gate for @NAME@
 description: >-
   Runs derm's policy gate as @NAME@'s pre-tool hook inside the sandbox, with
   a copy of the person's derm policy and a derm for the VM.
-sourceUrl: https://github.com/aetiusgular/derm
+sourceUrl: https://github.com/opone111/derm
 licenses: [MIT]
 version: "0.1.0"
 

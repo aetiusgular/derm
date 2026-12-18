@@ -14,7 +14,8 @@ import type { Brand } from "../trust/names.ts";
 
 export const CATALOG_DIR = join(LIBRARY_DIR, "catalog");
 export const MAX_MANIFEST_BYTES = 2 * 1024 * 1024;
-const DERM_REPO_URLS = ["https://github.com/aetiusgular/derm", "https://github.com/aetiusgular/derm.git"];
+// The old URLs stay for manifests written before the repository moved.
+const DERM_REPO_URLS = ["https://github.com/opone111/derm", "https://github.com/opone111/derm.git", "https://github.com/aetiusgular/derm", "https://github.com/aetiusgular/derm.git"];
 
 /** Reads one entry folder. Returns undefined when the folder holds no manifest. */
 export function loadEntry(dir: string, repoRoot = REPO_ROOT): LoadedEntry | undefined {

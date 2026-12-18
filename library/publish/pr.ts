@@ -14,7 +14,7 @@ import { dirname, join, resolve } from "node:path";
 import { stableText } from "../mirror/store.ts";
 import { PROOF_FILE, type PublishProof } from "./publish.ts";
 
-export const LIBRARY_REPO = "aetiusgular/derm";
+export const LIBRARY_REPO = "opone111/derm";
 
 export type Step = { argv: string[]; why: string } | { copy: { from: string; to: string }; why: string } | { write: { path: string; text: string; exclusive?: boolean }; why: string };
 

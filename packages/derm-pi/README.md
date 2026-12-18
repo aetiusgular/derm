@@ -15,7 +15,7 @@ pi list
 
 Personal installs go into `~/.pi/agent/settings.json`, so the package loads in every project without project trust (rules case 47). Do not install it with `--local`.
 
-A git source cannot name a subfolder: Pi clones `git:github.com/<owner>/<repo>` whole (Pi 1.4.0 `dist/utils/git.js`), so `pi install git:github.com/aetiusgular/derm/packages/derm-pi@<tag>` does not work. An npm form comes when the package is published.
+A git source cannot name a subfolder: Pi clones `git:github.com/<owner>/<repo>` whole (Pi 1.4.0 `dist/utils/git.js`), so `pi install git:github.com/opone111/derm/packages/derm-pi@<tag>` does not work. An npm form comes when the package is published.
 
 To try it for one run without installing: `pi -e /absolute/path/to/derm/packages/derm-pi`.
 

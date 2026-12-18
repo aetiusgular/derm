@@ -4,7 +4,7 @@
 pull request, with the records a reader needs to judge it.
 
 ```
-node library/publish/cli.ts publish <entry-dir> --library <your clone of aetiusgular/derm>
+node library/publish/cli.ts publish <entry-dir> --library <your clone of opone111/derm>
                             --proof github|dns|http [--key-file <path> | --key-stdin]
                             [--upstream <file>] [--open-pr] [--head-owner <login>]
 node library/publish/cli.ts record (--key-file <path> | --key-stdin)
@@ -45,7 +45,7 @@ node library/publish/cli.ts verify --pr <clone> --base <clone> --author <login> 
    `publish-proof.json` beside it.
 6. **The pull request**, in your clone: a branch `publish/<id>-<version>`, the
    folder copied to `library/catalog/<id>/`, one commit in your git identity,
-   a push of that branch, `gh pr create --repo aetiusgular/derm`. Printed by
+   a push of that branch, `gh pr create --repo opone111/derm`. Printed by
    default; `--open-pr` runs it. Every step is an argument list.
 7. **Upstream** (`--upstream <file>`): a copy of server.json with derm's object
    trimmed until the publisher `_meta` object fits the official registry's

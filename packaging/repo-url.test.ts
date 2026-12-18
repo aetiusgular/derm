@@ -72,7 +72,8 @@ const LEAVE: Leave[] = [
 function hits(): { file: string; line: string }[] {
   let out = "";
   try {
-    out = execFileSync("git", ["grep", "-n", "-I", "--fixed-strings", OLD], { cwd: ROOT, encoding: "utf8", maxBuffer: 64 * 1024 * 1024 });
+    // Also the regex-escaped spelling, aetiusgular\/derm, as code writes it.
+    out = execFileSync("git", ["grep", "-n", "-I", "-E", "aetiusgular(\\\\)?/derm"], { cwd: ROOT, encoding: "utf8", maxBuffer: 64 * 1024 * 1024 });
   } catch (e) {
     // git grep exits 1 when nothing matches.
     if ((e as { status?: number }).status === 1) return [];
@@ -95,7 +96,7 @@ describe("the repository's URL", () => {
   it("is opone111/derm wherever it is followed", () => {
     const wrong: string[] = [];
     for (const h of all) {
-      let rest = h.line;
+      let rest = h.line.replace(/aetiusgular\\\//g, "aetiusgular/");
       for (const re of IDENTIFIERS) rest = rest.replace(re, "");
       if (!rest.includes(OLD)) continue;
       const leave = LEAVE.find((l) => l.path.test(h.file));

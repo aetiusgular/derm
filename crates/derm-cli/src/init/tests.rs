@@ -181,7 +181,7 @@ fn a_dry_run_says_the_plan_and_writes_nothing() {
     } else {
         assert!(
             r.said.contains(
-                "claude plugin marketplace add aetiusgular/derm && claude plugin install derm@derm"
+                "claude plugin marketplace add opone111/derm && claude plugin install derm@derm"
             ),
             "{}",
             r.said

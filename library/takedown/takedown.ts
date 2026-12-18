@@ -31,7 +31,9 @@ reporting when the report itself would do harm. We answer within 7 days.
 |---|---|---|---|---|---|
 `;
 
-const ISSUE_URL = /^https:\/\/github\.com\/aetiusgular\/(?:derm|tk)\/issues\/(\d{1,7})$/;
+// opone111/derm since the move (launch contract L1); the old places stay
+// for reports filed before it.
+const ISSUE_URL = /^https:\/\/github\.com\/(?:opone111\/derm|aetiusgular\/(?:derm|tk))\/issues\/(\d{1,7})$/;
 
 export type TakedownInput = {
   id: string;
@@ -49,7 +51,7 @@ export type TakedownResult = { manifest: string; logLine: string; diff: string[]
 function reportCell(report: string): string {
   if (report === "private") return "sent privately";
   const short = /^#(\d{1,7})$/.exec(report);
-  if (short) return `[#${short[1]}](https://github.com/aetiusgular/derm/issues/${short[1]})`;
+  if (short) return `[#${short[1]}](https://github.com/opone111/derm/issues/${short[1]})`;
   const url = ISSUE_URL.exec(report);
   if (url) return `[#${url[1]}](${report})`;
   throw new Error("report: give #<issue number>, this repository's issue URL, or private");

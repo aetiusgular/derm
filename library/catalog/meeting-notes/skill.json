@@ -13,13 +13,13 @@
     "granola/get_meeting_transcript"
   ],
   "repository": {
-    "url": "https://github.com/aetiusgular/derm",
+    "url": "https://github.com/opone111/derm",
     "type": "git"
   },
   "packages": [
     {
       "registryType": "git",
-      "url": "https://github.com/aetiusgular/derm",
+      "url": "https://github.com/opone111/derm",
       "ref": "main",
       "subfolder": "library/catalog/derm-connectors/skills/meeting-notes"
     }

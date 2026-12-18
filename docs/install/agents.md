@@ -13,19 +13,19 @@ Install derm itself first. Since wave 5b every gate runs `derm hook <agent>` (or
 ```sh
 # The source of a release (GitHub's "Source code (tar.gz)" of the tag)
 v=<version>
-curl -L -o derm-$v-src.tar.gz https://github.com/aetiusgular/derm/archive/refs/tags/v$v.tar.gz
+curl -L -o derm-$v-src.tar.gz https://github.com/opone111/derm/archive/refs/tags/v$v.tar.gz
 tar -xzf derm-$v-src.tar.gz && cd derm-$v
 
 # Or a clone
-git clone https://github.com/aetiusgular/derm && cd derm
+git clone https://github.com/opone111/derm && cd derm
 ```
 
 GitHub makes the source archive from the tag on request: it is not in `SHA256SUMS` and has no attestation. Where that matters, use a clone and `git checkout v<version>`.
 
 | Agent | Install | Fails open? |
 |---|---|---|
-| Claude Code | `claude plugin marketplace add 'aetiusgular/derm#v<version>'`, then `claude plugin install derm@derm` (from a folder: `claude plugin marketplace add "$PWD"`) | No: `onFailure: "block"` |
-| Codex | `codex plugin marketplace add aetiusgular/derm --ref v<version>`, then `codex plugin add derm@derm`, then trust both hooks in `/hooks` (from a folder: `codex plugin marketplace add "$PWD"`) | Yes: Codex lets a call through when its hook process dies |
+| Claude Code | `claude plugin marketplace add 'opone111/derm#v<version>'`, then `claude plugin install derm@derm` (from a folder: `claude plugin marketplace add "$PWD"`) | No: `onFailure: "block"` |
+| Codex | `codex plugin marketplace add opone111/derm --ref v<version>`, then `codex plugin add derm@derm`, then trust both hooks in `/hooks` (from a folder: `codex plugin marketplace add "$PWD"`) | Yes: Codex lets a call through when its hook process dies |
 | Pi | `pi install "$PWD/packages/derm-pi"` (Pi cannot install a subfolder of a git source) | No: Pi blocks on a handler error |
 | oh-my-pi | `omp install "$PWD/packages/derm-pi"` | No |
 | OpenCode | add `"file://$PWD/packages/derm-opencode-plugin"` to `plugin` in `~/.config/opencode/opencode.json` (see `opencode.fragment.json`) | No |
@@ -64,10 +64,10 @@ Codex pins the marketplace to the release's tag with `--ref v<version>` (OpenAI,
 ```json
 {
   "extraKnownMarketplaces": {
-    "derm": { "source": { "source": "github", "repo": "aetiusgular/derm" } }
+    "derm": { "source": { "source": "github", "repo": "opone111/derm" } }
   },
   "strictKnownMarketplaces": [
-    { "source": "github", "repo": "aetiusgular/derm" },
+    { "source": "github", "repo": "opone111/derm" },
     { "source": "skills-dir" }
   ],
   "enabledPlugins": { "derm@derm": true }

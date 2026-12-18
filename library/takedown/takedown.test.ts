@@ -28,7 +28,7 @@ afterEach(() => {
   for (const d of dirs.splice(0)) rmSync(d, { recursive: true, force: true });
 });
 
-const REPORT = "https://github.com/aetiusgular/derm/issues/7";
+const REPORT = "https://github.com/opone111/derm/issues/7";
 const when = { now: () => new Date("2026-11-03T08:00:00Z") };
 
 describe("takedown", () => {

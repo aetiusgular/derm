@@ -30,7 +30,7 @@ export type ExportOptions = {
   now?: string;
 };
 
-const DEFAULT_REPO = "https://github.com/aetiusgular/derm.git";
+const DEFAULT_REPO = "https://github.com/opone111/derm.git";
 export const PLACEHOLDER_SHA = "0".repeat(40);
 
 function json(v: unknown): string {
@@ -253,7 +253,7 @@ export function exportPi(catalog: Catalog, setId: string, opts: ExportOptions): 
       files.push({ path: `pi/${e.id}/package.json`, content: json(pkg) });
       files.push({
         path: `pi/${e.id}/README.md`,
-        content: `# ${e.id}\n\nA Pi package of the skills in the derm bundle \`${e.id}\`. Install with \`pi install git:github.com/aetiusgular/derm@${opts.sha.slice(0, 12)}\` once the package sits at a repository root, or copy this folder beside the bundle's \`skills/\` and run \`pi install ./${e.id}\`.\n\nThe skills come from \`library/catalog/${e.id}/skills/\` at ${opts.sha}.\n`,
+        content: `# ${e.id}\n\nA Pi package of the skills in the derm bundle \`${e.id}\`. Install with \`pi install git:github.com/opone111/derm@${opts.sha.slice(0, 12)}\` once the package sits at a repository root, or copy this folder beside the bundle's \`skills/\` and run \`pi install ./${e.id}\`.\n\nThe skills come from \`library/catalog/${e.id}/skills/\` at ${opts.sha}.\n`,
       });
     } else if (e.kind === "server") {
       const exposure = meta.exposure["pi"] ?? meta.exposure.default;

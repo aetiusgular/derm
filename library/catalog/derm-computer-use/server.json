@@ -4,9 +4,9 @@
   "title": "derm computer use",
   "description": "Computer use through derm-daemon: one computer_use tool over cua-driver, one app per approval.",
   "version": "0.0.1",
-  "websiteUrl": "https://github.com/aetiusgular/derm",
+  "websiteUrl": "https://github.com/opone111/derm",
   "repository": {
-    "url": "https://github.com/aetiusgular/derm",
+    "url": "https://github.com/opone111/derm",
     "source": "github",
     "subfolder": "crates/derm-daemon/src/computer_use"
   },

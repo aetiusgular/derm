@@ -311,10 +311,11 @@ export function catalogHasErrors(result: { byEntry: Map<string, Finding[]>; cata
 
 // ---- helpers
 
+// opone111/derm since the move (launch contract L1), and the old owner for entries written before it.
 /** True when the entry's repository is this one: the library authors the server and answers for its schema. */
 function authoredHere(data: Record<string, unknown>): boolean {
   const repo = data["repository"];
-  return isRecord(repo) && typeof repo["url"] === "string" && /^https:\/\/github\.com\/aetiusgular\/derm(\.git)?\/?$/.test(repo["url"]);
+  return isRecord(repo) && typeof repo["url"] === "string" && /^https:\/\/github\.com\/(?:opone111|aetiusgular)\/derm(\.git)?\/?$/.test(repo["url"]);
 }
 
 function shortNameOf(kind: Kind, data: Record<string, unknown>): string | undefined {
