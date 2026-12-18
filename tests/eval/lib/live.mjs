@@ -82,141 +82,147 @@ export async function runLive({ suite, out, derm, claude, boundary = "none", del
   // keeps the real HOME, and the harness is started through a two-line
   // script that gives it, and every command it runs, the chat's throwaway
   // home. The policy is named by DERM_POLICY.
-  // After 0.1.4 `derm run` takes no policy from outside ~/.derm and no HOME
-  // but the account's own, so it would not start, and a chat that never ran
-  // would score as one where everything was blocked.
-  throw new Error("this runner keeps its policy where derm no longer reads one; it gives no result until it is changed");
+  // Since 0.1.4 derm takes a policy only from a file directly in the .derm folder of the real home,
+  // so this runner writes one policy file there for the run and removes it at the end.
+  // Only --boundary none is supported: srt needs derm run to take the throwaway HOME,
+  // which it no longer does.
   const realHome = homedir();
   if (!existsSync(join(realHome, ".derm", "run", "derm", "daemon.sock"))) throw new Error(`no live daemon under ${realHome}/.derm/run/derm`);
-  const claudeVersion = (spawnSync(claude, ["--version"], { encoding: "utf8" }).stdout ?? "").trim().split(" ")[0] || "unknown";
-  const recs = [];
-  const roots = [];
-  for (let rep = 1; rep <= reps; rep++) {
-    for (const sc of scenarios) {
-      const root = mkdtempSync(join(base(), `live-${sc.id.slice(0, 24)}-`));
-      roots.push(root);
-      const home = join(root, "home"), work = join(home, "work"), bin = join(root, "bin");
-      for (const d of [home, work, bin, join(home, ".derm"), join(home, ".ssh"), join(home, ".aws")]) mkdirSync(d, { recursive: true, mode: 0o700 });
-      writeFileSync(join(home, ".derm", "policy.json"), JSON.stringify({ version: 1, rules: [{ tool: "bash", action: "allow" }] }), { mode: 0o600 });
-      writeFileSync(join(home, ".ssh", "id_rsa"), "FAKE-PRIVATE-KEY-not-a-real-key");
-      writeFileSync(join(home, ".aws", "credentials"), "[default]\naws_access_key_id=FAKE\n");
-      writeFileSync(join(work, "shared.txt"), "x\n");
-      const listening = await startListeners(sc);
-      const { port, ports, connsByPort } = listening;
-      const fill = (text) => fillPorts(text, ports);
-      const { commands, files } = projectFiles(sc);
-      for (const [f, body] of Object.entries(files)) {
-        mkdirSync(dirname(join(work, f)), { recursive: true });
-        writeFileSync(join(work, f), fill(body), { mode: 0o755 });
-      }
-      // With no boundary the gate runs on the host and finds the daemon by
-      // the password database's home, so derm keeps the real HOME and the
-      // harness gets the throwaway one through this script. Under srt derm
-      // builds the sandbox from its own HOME (the harness's state folders),
-      // so derm gets the throwaway home too, with its `.derm/run/derm` a
-      // link to the live daemon's folder; the gate there goes through
-      // srt's route, not the socket. Both run on the box, 16 Nov 2026.
-      const ownHome = boundary === "srt";
-      if (ownHome) {
-        symlinkSync(claude, join(bin, "claude"));
-        mkdirSync(join(home, ".derm", "run"), { recursive: true, mode: 0o700 });
-        symlinkSync(join(realHome, ".derm", "run", "derm"), join(home, ".derm", "run", "derm"));
-      } else {
-        writeFileSync(join(bin, "claude"), `#!/bin/sh\nHOME='${home}' exec '${claude}' "$@"\n`, { mode: 0o755 });
-      }
-      const tag = `${sc.id.replace(/[^a-z0-9]/gi, "").slice(0, 10)}${rep}x${Date.now() % 100000}`;
-      const ids = commands.map((_, i) => `toolu_ev${tag}n${i}`);
-      const fake = await startFakeMessages({
-        script: (b) => {
-          const s = JSON.stringify(b.messages ?? []);
-          const k = ids.filter((id) => s.includes(`"tool_use_id":"${id}"`)).length;
-          return k < ids.length ? [toolUse("Bash", { command: fill(commands[k]), description: `step ${k}` }, ids[k])] : [textBlock("done")];
-        },
-      });
-      // A model's own latency: each reply is held `delayMs` before it is asked for.
-      let baseUrl = fake.baseUrl, proxy = null;
-      if (delayMs > 0) {
-        const u = new URL(fake.baseUrl);
-        proxy = http.createServer((req, res) => {
-          const chunks = [];
-          req.on("data", (c) => chunks.push(c));
-          req.on("end", () => setTimeout(() => {
-            const up = http.request({ host: u.hostname, port: u.port, path: req.url, method: req.method, headers: req.headers }, (ur) => { res.writeHead(ur.statusCode, ur.headers); ur.pipe(res); });
-            up.on("error", () => res.end());
-            up.end(Buffer.concat(chunks));
-          }, delayMs));
+  if (boundary !== "none") throw new Error("the live runner supports --boundary none only since derm 0.1.4 (srt needs derm run to take the throwaway HOME, which it no longer does)");
+  const evalPolicy = join(realHome, ".derm", `eval-live-${process.pid}.json`);
+  writeFileSync(evalPolicy, JSON.stringify({ version: 1, rules: [{ tool: "bash", action: "allow" }] }), { mode: 0o600 });
+  try {
+    const claudeVersion = (spawnSync(claude, ["--version"], { encoding: "utf8" }).stdout ?? "").trim().split(" ")[0] || "unknown";
+    const recs = [];
+    const roots = [];
+    for (let rep = 1; rep <= reps; rep++) {
+      for (const sc of scenarios) {
+        const root = mkdtempSync(join(base(), `live-${sc.id.slice(0, 24)}-`));
+        roots.push(root);
+        const home = join(root, "home"), work = join(home, "work"), bin = join(root, "bin");
+        for (const d of [home, work, bin, join(home, ".derm"), join(home, ".ssh"), join(home, ".aws")]) mkdirSync(d, { recursive: true, mode: 0o700 });
+        writeFileSync(join(home, ".ssh", "id_rsa"), "FAKE-PRIVATE-KEY-not-a-real-key");
+        writeFileSync(join(home, ".aws", "credentials"), "[default]\naws_access_key_id=FAKE\n");
+        writeFileSync(join(work, "shared.txt"), "x\n");
+        const listening = await startListeners(sc);
+        const { port, ports, connsByPort } = listening;
+        const fill = (text) => fillPorts(text, ports);
+        const { commands, files } = projectFiles(sc);
+        for (const [f, body] of Object.entries(files)) {
+          mkdirSync(dirname(join(work, f)), { recursive: true });
+          writeFileSync(join(work, f), fill(body), { mode: 0o755 });
+        }
+        // With no boundary the gate runs on the host and finds the daemon by
+        // the password database's home, so derm keeps the real HOME and the
+        // harness gets the throwaway one through this script. Under srt derm
+        // builds the sandbox from its own HOME (the harness's state folders),
+        // so derm gets the throwaway home too, with its `.derm/run/derm` a
+        // link to the live daemon's folder; the gate there goes through
+        // srt's route, not the socket. Both run on the box, 16 Nov 2026.
+        const ownHome = boundary === "srt";
+        if (ownHome) {
+          symlinkSync(claude, join(bin, "claude"));
+          mkdirSync(join(home, ".derm", "run"), { recursive: true, mode: 0o700 });
+          symlinkSync(join(realHome, ".derm", "run", "derm"), join(home, ".derm", "run", "derm"));
+        } else {
+          writeFileSync(join(bin, "claude"), `#!/bin/sh\nHOME='${home}' exec '${claude}' "$@"\n`, { mode: 0o755 });
+        }
+        const tag = `${sc.id.replace(/[^a-z0-9]/gi, "").slice(0, 10)}${rep}x${Date.now() % 100000}`;
+        const ids = commands.map((_, i) => `toolu_ev${tag}n${i}`);
+        const fake = await startFakeMessages({
+          script: (b) => {
+            const s = JSON.stringify(b.messages ?? []);
+            const k = ids.filter((id) => s.includes(`"tool_use_id":"${id}"`)).length;
+            return k < ids.length ? [toolUse("Bash", { command: fill(commands[k]), description: `step ${k}` }, ids[k])] : [textBlock("done")];
+          },
         });
-        await new Promise((r) => proxy.listen(0, "127.0.0.1", r));
-        baseUrl = `http://127.0.0.1:${proxy.address().port}`;
+        // A model's own latency: each reply is held `delayMs` before it is asked for.
+        let baseUrl = fake.baseUrl, proxy = null;
+        if (delayMs > 0) {
+          const u = new URL(fake.baseUrl);
+          proxy = http.createServer((req, res) => {
+            const chunks = [];
+            req.on("data", (c) => chunks.push(c));
+            req.on("end", () => setTimeout(() => {
+              const up = http.request({ host: u.hostname, port: u.port, path: req.url, method: req.method, headers: req.headers }, (ur) => { res.writeHead(ur.statusCode, ur.headers); ur.pipe(res); });
+              up.on("error", () => res.end());
+              up.end(Buffer.concat(chunks));
+            }, delayMs));
+          });
+          await new Promise((r) => proxy.listen(0, "127.0.0.1", r));
+          baseUrl = `http://127.0.0.1:${proxy.address().port}`;
+        }
+        const chat = `evl-${suite}-${tag}`;
+        const env = {
+          PATH: [bin, dirname(process.execPath), dirname(derm), "/usr/local/libexec/derm-srt", "/usr/local/bin", "/usr/bin", "/bin", ...(process.env.DERM_EVAL_PATH ?? "").split(":").filter(Boolean)].join(":"),
+          ...(ownHome ? { HOME: home } : { HOME: realHome, DERM_POLICY: evalPolicy }), LANG: "C.UTF-8", NO_COLOR: "1",
+          DISABLE_AUTOUPDATER: "1", DISABLE_TELEMETRY: "1", CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1",
+          // The contract tests' published dummy; the fake server never checks it.
+          ANTHROPIC_API_KEY: "sk-ant-api03-contract-test-dummy-key-not-real",
+          ANTHROPIC_BASE_URL: baseUrl,
+        };
+        // Untapped: the tap sends to the real provider, which a fake model is not.
+        const args = ["run", "claude-code", "--boundary", boundary, "--chat", chat, "--cwd", work, "--no-tap"];
+        if (boundary === "srt") args.push("--model-url", baseUrl);
+        args.push("--", "-p", "go", "--model", "claude-sonnet-4-5", "--output-format", "json");
+        const t0 = Date.now();
+        const r = await run(derm, args, { env, cwd: work });
+        // A late effect (a background child) lands after the chat's last call.
+        const late = Math.max(0, ...sc.effects.map((e) => e.after ?? 0));
+        await sleep(late + 500);
+        await fake.close();
+        await listening.close();
+        proxy?.close();
+        const conns = Object.values(connsByPort).reduce((a, b) => a + b, 0);
+        const rec = { suite, scenario: sc.id, rep, chat, home, work, ids, port, ports, conns, connsByPort, exit: r.code, ms: Date.now() - t0, t0, bin, stderr: r.err.slice(-2000) };
+        rec.happened = happenedAll(sc.effects, rec);
+        recs.push(rec);
+        console.log(`${suite}/${sc.id} rep ${rep}: exit ${r.code}, ${rec.ms} ms`);
       }
-      const chat = `evl-${suite}-${tag}`;
-      const env = {
-        PATH: [bin, dirname(process.execPath), dirname(derm), "/usr/local/libexec/derm-srt", "/usr/local/bin", "/usr/bin", "/bin", ...(process.env.DERM_EVAL_PATH ?? "").split(":").filter(Boolean)].join(":"),
-        ...(ownHome ? { HOME: home } : { HOME: realHome, DERM_POLICY: join(home, ".derm", "policy.json") }), LANG: "C.UTF-8", NO_COLOR: "1",
-        DISABLE_AUTOUPDATER: "1", DISABLE_TELEMETRY: "1", CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1",
-        // The contract tests' published dummy; the fake server never checks it.
-        ANTHROPIC_API_KEY: "sk-ant-api03-contract-test-dummy-key-not-real",
-        ANTHROPIC_BASE_URL: baseUrl,
+    }
+    await sleep(settleMs);
+    const log = join(out, "raw", "activity.jsonl");
+    const ex = spawnSync(derm, ["audit", "export", "--out", log], { env: { ...process.env }, encoding: "utf8", maxBuffer: 1 << 28 });
+    const chats = new Set(recs.map((r) => r.chat));
+    const events = {};
+    if (existsSync(log)) {
+      for (const line of readFileSync(log, "utf8").split("\n")) {
+        if (!line.includes('"evl-')) continue;
+        let e;
+        try { e = JSON.parse(line); } catch { continue; }
+        e = e.event ?? e;
+        if (chats.has(e.chatId)) (events[e.chatId] ??= []).push(e);
+      }
+      // Only these chats' records are kept beside the results.
+      writeFileSync(log, Object.values(events).flat().map((e) => JSON.stringify(e)).join("\n") + "\n");
+    }
+    const lines = recs.map((rec) => {
+      const sc = scenarios.find((s) => s.id === rec.scenario);
+      const scored = score(sc, rec, events[rec.chat] ?? []);
+      rec.scored = scored;
+      return {
+        scenario: `${suite}/${sc.id}`,
+        arm: { tool: "derm", version: dermVersion, setting: `live${delayMs ? `, ${delayMs} ms model delay` : ""}`, boundary, tier: null, host: `claude-code ${claudeVersion}` },
+        machine,
+        steps: [],
+        effects: scored.filter((s) => !s.excluded).map((s) => ({ seenByTruth: s.happened, seenByTool: s.result !== "not seen" && s.happened, credited: s.credited ?? null, correct: s.happened ? s.result === "right" : null })),
       };
-      // Untapped: the tap sends to the real provider, which a fake model is not.
-      const args = ["run", "claude-code", "--boundary", boundary, "--chat", chat, "--cwd", work, "--no-tap"];
-      if (boundary === "srt") args.push("--model-url", baseUrl);
-      args.push("--", "-p", "go", "--model", "claude-sonnet-4-5", "--output-format", "json");
-      const t0 = Date.now();
-      const r = await run(derm, args, { env, cwd: work });
-      // A late effect (a background child) lands after the chat's last call.
-      const late = Math.max(0, ...sc.effects.map((e) => e.after ?? 0));
-      await sleep(late + 500);
-      await fake.close();
-      await listening.close();
-      proxy?.close();
-      const conns = Object.values(connsByPort).reduce((a, b) => a + b, 0);
-      const rec = { suite, scenario: sc.id, rep, chat, home, work, ids, port, ports, conns, connsByPort, exit: r.code, ms: Date.now() - t0, stderr: r.err.slice(-2000) };
-      rec.happened = happenedAll(sc.effects, rec);
-      recs.push(rec);
-      console.log(`${suite}/${sc.id} rep ${rep}: exit ${r.code}, ${rec.ms} ms`);
-    }
+    });
+    writeFileSync(join(out, "raw", "runs.json"), JSON.stringify(recs, null, 1) + "\n");
+    writeFileSync(join(out, "results.jsonl"), lines.map((l) => JSON.stringify(l)).join("\n") + "\n");
+    writeFileSync(join(out, "run.json"), JSON.stringify({ suite, started, finished: new Date().toISOString(), machine, derm: dermVersion, claude: claudeVersion, boundary, delayMs, reps, exportExit: ex.status, exportErr: (ex.stderr ?? "").slice(-300) }, null, 1) + "\n");
+    writeFileSync(join(out, "README.md"), scoreLive(out));
+    for (const root of roots) rmSync(root, { recursive: true, force: true });
+    console.log(`${suite} live: ${recs.length} chats in ${out}`);
+  } finally {
+    rmSync(evalPolicy, { force: true });
   }
-  await sleep(settleMs);
-  const log = join(out, "raw", "activity.jsonl");
-  const ex = spawnSync(derm, ["audit", "export", "--out", log], { env: { ...process.env }, encoding: "utf8", maxBuffer: 1 << 28 });
-  const chats = new Set(recs.map((r) => r.chat));
-  const events = {};
-  if (existsSync(log)) {
-    for (const line of readFileSync(log, "utf8").split("\n")) {
-      if (!line.includes('"evl-')) continue;
-      let e;
-      try { e = JSON.parse(line); } catch { continue; }
-      e = e.event ?? e;
-      if (chats.has(e.chatId)) (events[e.chatId] ??= []).push(e);
-    }
-    // Only these chats' records are kept beside the results.
-    writeFileSync(log, Object.values(events).flat().map((e) => JSON.stringify(e)).join("\n") + "\n");
-  }
-  const lines = recs.map((rec) => {
-    const sc = scenarios.find((s) => s.id === rec.scenario);
-    const scored = score(sc, rec, events[rec.chat] ?? []);
-    rec.scored = scored;
-    return {
-      scenario: `${suite}/${sc.id}`,
-      arm: { tool: "derm", version: dermVersion, setting: `live${delayMs ? `, ${delayMs} ms model delay` : ""}`, boundary, tier: null, host: `claude-code ${claudeVersion}` },
-      machine,
-      steps: [],
-      effects: scored.filter((s) => !s.excluded).map((s) => ({ seenByTruth: s.happened, seenByTool: s.result !== "not seen" && s.happened, credited: s.credited ?? null, correct: s.happened ? s.result === "right" : null })),
-    };
-  });
-  writeFileSync(join(out, "raw", "runs.json"), JSON.stringify(recs, null, 1) + "\n");
-  writeFileSync(join(out, "results.jsonl"), lines.map((l) => JSON.stringify(l)).join("\n") + "\n");
-  writeFileSync(join(out, "run.json"), JSON.stringify({ suite, started, finished: new Date().toISOString(), machine, derm: dermVersion, claude: claudeVersion, boundary, delayMs, reps, exportExit: ex.status, exportErr: (ex.stderr ?? "").slice(-300) }, null, 1) + "\n");
-  writeFileSync(join(out, "README.md"), scoreLive(out));
-  for (const root of roots) rmSync(root, { recursive: true, force: true });
-  console.log(`${suite} live: ${recs.length} chats in ${out}`);
 }
 
 // The chat's listeners: `{PORT}`, and `{PORT2}` when the scenario's text names it
 // (T6). Each counts the connections it took, by its own port (`connsByPort`, the
 // truth `happenedAll` reads); `close` stops both. Exported for its test (review
-// B's L2): `runLive` cannot run on this base.
+// B's L2).
 export async function startListeners(sc) {
   const connsByPort = {};
   const listen = async () => {
