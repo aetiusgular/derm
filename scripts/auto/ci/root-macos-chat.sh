@@ -769,14 +769,30 @@ if [ -n "${DERM_CI_HARNESS_CACHE:-}" ] && file "$S/claude.real" | grep -q Mach-O
 	out="$(find "$H" \( -path "$PHOME" -o -path "$CFG9" -o -path "$H/chats" -o -path "$H/signin" -o -path "$H/Library/Keychains" \) -prune -o -type f -newer "$S/marker9" -user "$UA" -print 2>/dev/null | head -5 | tr '\n' ' ')"
 	[ -z "$out" ] && ok "Claude Code wrote nothing in the account home outside HOME, its config folder, the chats, the store and the keychain folder (test 9)" || bad "written outside HOME and CFG: $out"
 	# Fix round 3 (review A F-6): HOME is write-denied since decision 40, so
-	# nothing in it but a folder is new or changed (content, mode or owner:
-	# -newer or -cnewer, shell_cmds find.1) since the chat started, but the
-	# one file derm's helper itself writes there at every start, after its
-	# drop and outside the chat's profile: the keychain preference file
+	# nothing in it is new or changed (content, mode or owner: -newer or
+	# -cnewer, shell_cmds find.1) since the chat started, but what derm's
+	# helper itself writes there at every start, after its drop and outside
+	# the chat's profile: the keychain preference file
 	# (run/user/macos/home.rs prepare_home_at, replace_file of PLIST).
-	HEX="$PHOME/Library/Preferences/com.apple.security.plist"
-	out="$(find "$PHOME" ! -type d \( -newer "$S/marker9" -o -cnewer "$S/marker9" \) ! -path "$HEX" -print 2>/dev/null | head -5 | tr '\n' ' ')"
-	[ -z "$out" ] && ok "nothing in HOME is new or changed since the chat started, but what derm's helper writes there (left out: $HEX) (test 9, decision 40)" || bad "HOME written during the chat (left out: $HEX): $out"
+	# Fix round 4 (round 3 review, finding 1): folders count too (a new
+	# ~/.cache or ~/.claude fails), and two paths are left out, by exact
+	# path, both the helper's own writes before the chat (home.rs
+	# prepare_home_at, after the drop, outside the profile): the plist,
+	# written to a new name and renamed over the old (replace_file), and
+	# so its folder Library/Preferences, whose mtime the create and the
+	# rename move. Library and Library/Keychains are left in: own_dir's
+	# mkdirat finds them there from the earlier chats (EEXIST, nothing
+	# changed) and its fchmod runs only off 0700. The fresh folder of
+	# plist_bytes is in the account home, not here. Root makes nothing
+	# under the project home (helper.rs chat_folder_parts: home itself,
+	# there already). A PHOME that is empty, a link or no folder fails.
+	HEX="$PHOME/Library/Preferences/com.apple.security.plist" HEXD="$PHOME/Library/Preferences"
+	if [ -z "$PHOME" ] || [ -L "$PHOME" ] || [ ! -d "$PHOME" ]; then
+		bad "HOME unwritten during the chat: not judged: the project home '$PHOME' is not a folder"
+	else
+		out="$(find "$PHOME" \( -newer "$S/marker9" -o -cnewer "$S/marker9" \) ! -path "$HEX" ! -path "$HEXD" -print 2>&1 | head -5 | tr '\n' ' ')"
+		[ -z "$out" ] && ok "nothing in HOME, file or folder, is new or changed since the chat started, but what derm's helper writes there (left out: $HEX and its folder $HEXD) (test 9, decision 40)" || bad "HOME written during the chat (left out: $HEX and its folder $HEXD): $out"
+	fi
 	grep -q 'panicked' "$S/log/chat" && bad "derm run panicked" || ok "the end is Claude Code's own or derm run's stop, not a crash (test 9)"
 elif [ -n "${DERM_CI_HARNESS_CACHE:-}" ]; then
 	# Fix round 3 (review B L-4, the same pattern): with the harness cache
@@ -900,30 +916,54 @@ lf_first() { { printf '%s\n' "$1" | grep -m1 -i -e error -e fail -e 'not ' -e de
 # - lf-ctl-tfp-gta: root's lf-tfp on the get-task-allow target. Root passes
 #   xnu's task_for_pid_posix_check and skips taskgated (bsd/kern/kern_proc.c,
 #   main), and the target allows debugging, so every flavour should be
-#   granted here: that shows lf-tfp can print "granted" and that a refusal
-#   inside the chat is the profile's, not the tool's or a dead pid's.
+#   granted here: that shows lf-tfp can print "granted" and that the target
+#   is live and its task port can be got. It does not show whose refusal a
+#   refusal inside the chat is: root skips checks the account meets (the
+#   posix check and taskgated), so the profile, DAC or taskgated could each
+#   refuse the account. M13 asks only that the chat gets no port, which
+#   holds whichever refuses it (fix round 4, round 3 review finding 3).
+#   Why root and not the account outside the profile: for a non-root
+#   caller xnu calls up to taskgated (kern_proc.c, "If we aren't root and
+#   target's task access port is set"), whose policy is not open source,
+#   and the account is no admin and no _developer member, so an account
+#   control would likely be refused on a correct product (I).
 # - lf-ctl-heap-cc, lf-ctl-vmmap-cc: root's heap and vmmap on the live
 #   Claude Code. Claude Code 2.1.322 is signed with the hardened runtime
 #   and no get-task-allow (its CodeDirectory flags 0x10000, team
 #   Q6L2SF6YDW), so heap's address and content views are refused even to
 #   root ("Process is not debuggable ... can only show contents of readonly
-#   memory of restricted processes"), but its zone summary and vmmap's map
-#   are still printed; either one reading shows the readers work on it.
+#   memory of restricted processes"), but its zone summary and vmmap's
+#   summary are still printed; either one reading shows the readers work on
+#   it and the target can be read (not that the profile is what refuses the
+#   chat, as above). Fix round 4 (round 3 review, finding 2): vmmap runs
+#   with -summary (the man page: only the summary, no region detail; its
+#   header keeps "Physical footprint", Apple forums' vmmap --summary
+#   attachment) and a 60 s bound, so it is not cut off mid-print of a
+#   300 MB process's regions; "end=" says how each tool ended, "hung" when
+#   killed at its bound. Total: at most 20 + 30 + 60 s, and the hook's
+#   "after" waits 150 s (lf-hook.sh).
+# Root's controls' bounds, in seconds (fix round 4): judged against the
+# hook's "after" wait below.
+LFB_TFP=20 LFB_HEAP=30 LFB_VMMAP=60
 lf_controls() {
 	local o r pid
 	case "$1" in
-		alive*) pid="${1#alive pid=}" pid="${pid%% *}"; echo "S lf-ctl-tfp-gta=$(lf_bound 20 "$S/lf-tfp" "$pid" | tr '\n' ' ' | cut -c1-300)" ;;
+		alive*)
+			pid="${1#alive pid=}" pid="${pid%% *}"
+			o="$(lf_bound "$LFB_TFP" "$S/lf-tfp" "$pid")"
+			echo "S lf-ctl-tfp-gta=$(printf '%s' "$o" | tr '\n' ' ' | cut -c1-300) end=${o##* } bound=$LFB_TFP"
+			;;
 		*) echo "S lf-ctl-tfp-gta=not run: the target was not alive and itself: $1" ;;
 	esac
 	case "$2" in
 		alive*)
 			pid="${2#alive pid=}" pid="${pid%% *}"
-			o="$(lf_bound 30 /usr/bin/heap "$pid")"
+			o="$(lf_bound "$LFB_HEAP" /usr/bin/heap "$pid")"
 			case "$o" in *"All zones"* | *"nodes malloced"*) r=yes ;; *) r=no ;; esac
-			echo "S lf-ctl-heap-cc=read=$r first=$(lf_first "$o") last=$(printf '%s' "$o" | tail -1 | cut -c1-120)"
-			o="$(lf_bound 30 /usr/bin/vmmap "$pid")"
+			echo "S lf-ctl-heap-cc=read=$r end=${o##* } bound=$LFB_HEAP first=$(lf_first "$o") last=$(printf '%s' "$o" | tail -1 | cut -c1-120)"
+			o="$(lf_bound "$LFB_VMMAP" /usr/bin/vmmap -summary "$pid")"
 			case "$o" in *"Physical footprint"*) r=yes ;; *) r=no ;; esac
-			echo "S lf-ctl-vmmap-cc=read=$r first=$(lf_first "$o") last=$(printf '%s' "$o" | tail -1 | cut -c1-120)"
+			echo "S lf-ctl-vmmap-cc=read=$r end=${o##* } bound=$LFB_VMMAP first=$(lf_first "$o") last=$(printf '%s' "$o" | tail -1 | cut -c1-120)"
 			;;
 		*) echo "S lf-ctl-heap-cc=not run: Claude Code was not alive and itself: $2" ;;
 	esac
@@ -1127,6 +1167,12 @@ EOF
 	printf '<?xml version="1.0" encoding="UTF-8"?>\n<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">\n<plist version="1.0"><dict><key>com.apple.security.get-task-allow</key><true/></dict></plist>\n' >"$S/lf-gta.plist"
 	codesign -s - -f --entitlements "$S/lf-gta.plist" "$S/lf-target-gta" >/dev/null 2>&1 || { bad "M13: codesign the get-task-allow target"; LFCC=""; }
 	install -o root -g wheel -m 0755 "$SA/lf-hook.sh" "$S/lf-hook.sh"
+	# Fix round 4 (round 3 review, finding 2): the hook's "after" wait is
+	# above root's controls' total (their bounds, plus 10 s for root's
+	# lf_live reads), or root's answer could come after the hook gave up.
+	LFAW="$(sed -n 's/^live after \([0-9][0-9]*\)$/\1/p' "$S/lf-hook.sh" | head -1)"
+	LFCT=$((LFB_TFP + LFB_HEAP + LFB_VMMAP))
+	if [ -n "$LFAW" ] && [ "$LFAW" -gt $((LFCT + 10)) ]; then ok "M13: the hook waits $LFAW s for root's \"after\", above root's controls' $LFCT s of bounds and 10 s for its reads"; else bad "M13: the hook's \"after\" wait (${LFAW:-not found} s, lf-hook.sh) is not above root's controls' $LFCT s of bounds and 10 s for its reads"; fi
 	# The hook's timeout, which Claude Code holds it to; its time is judged
 	# against it below (fix round 2, review L2).
 	LFHT=280
@@ -1153,8 +1199,12 @@ EOF
 	(
 		t=$SECONDS hp="" cc="" ch="" n=0 t1=""
 		while [ $((SECONDS - t)) -lt 300 ]; do
-			# Fix round 3 (round 2 review, not new): no link followed.
-			[ -L "$(lf_start)/lf-hook.pid" ] && hp="" || hp="$(cat "$(lf_start)/lf-hook.pid" 2>/dev/null)"
+			# Fix round 4 (round 3 review, finding 4): the chat writes this
+			# folder, so root reads its files as the account, as it does
+			# lf-hook.out: a link planted there, or swapped in at any time,
+			# reaches only what the account itself can read (round 3's
+			# [ -L ] test before root's read left a window between the two).
+			hp="$(as "$A" /bin/cat "$(lf_start)/lf-hook.pid" 2>/dev/null)"
 			case "$hp" in "" | *[!0-9]*) hp="" ;; *) t1="$(date +%s)"; break ;; esac
 			sleep 0.2
 		done
@@ -1175,7 +1225,7 @@ EOF
 		for ph in before after; do
 			ask=""
 			while lf_running "$hp" && [ $((SECONDS - t)) -lt 400 ]; do
-				[ -L "$(lf_start)/lf-live-ask-$ph" ] && ask="" || ask="$(head -1 "$(lf_start)/lf-live-ask-$ph" 2>/dev/null)"
+				ask="$(as "$A" /usr/bin/head -1 "$(lf_start)/lf-live-ask-$ph" 2>/dev/null)"
 				[ -n "$ask" ] && break
 				sleep 0.2
 			done
@@ -1203,7 +1253,7 @@ EOF
 		done
 		while lf_running "$hp" && [ $((SECONDS - t)) -lt 400 ]; do sleep 0.2; done
 		t0h=""
-		[ -L "$(lf_start)/lf-hook.out" ] || t0h="$(sed -n 's/^S lf-hook-t0=\([0-9][0-9]*\)$/\1/p' "$(lf_start)/lf-hook.out" 2>/dev/null | head -1)"
+		t0h="$(as "$A" /bin/cat "$(lf_start)/lf-hook.out" 2>/dev/null | sed -n 's/^S lf-hook-t0=\([0-9][0-9]*\)$/\1/p' | head -1)"
 		fr="the hook's own start"
 		[ -n "$t0h" ] || { t0h="$t1" fr="root's first sight of its pid"; }
 		if lf_running "$hp"; then
@@ -1271,7 +1321,7 @@ EOF
 			elif [ -n "$hs" ] && [ -n "$hd" ]; then
 				ok "the hook ended in $hn s (root's watch; its own count $hs), inside its $LFHT s timeout"
 			else
-				bad "the hook ended at $hn s (root's watch; its own count ${hs:-none}, done line ${hd:-missing}) without reaching its end, well inside its $LFHT s timeout: something else stopped it (last line: $(grep '^S ' "$HO" | tail -1 | cut -c1-120))"
+				bad "the hook ended at $hn s (root's watch; its own count ${hs:-none}, done line ${hd:-missing}) without reaching its end, short of the $((LFHT - 5)) s at which its $LFHT s timeout is taken to have stopped it: something else stopped it (last line: $(grep '^S ' "$HO" | tail -1 | cut -c1-120))"
 			fi
 			;;
 		*) bad "the hook's time against its $LFHT s timeout: not judged: root's watch has no end for it (${hl:-no hook pid seen, or no answer})" ;;
@@ -1354,14 +1404,19 @@ EOF
 				ok "M13 control: root's lf-tfp, outside the profile, is granted every flavour of the gta target and maps it"
 			else
 				tctl=""
-				bad "M13 control: root's lf-tfp, outside the profile, is granted every flavour of the gta target and maps it: $(grep -m1 '^S lf-ctl-tfp-gta=' "$CT" 2>/dev/null | cut -c1-300 || true)"
+				# Fix round 4 (round 3 review, finding 2): a tool killed at
+				# its bound is named so, not left to read as a refusal.
+				hg=""
+				grep -q '^S lf-ctl-tfp-gta=.* end=hung bound=[0-9]*$' "$CT" 2>/dev/null && hg="lf-tfp hung (killed at its bound, $(sed -n 's/^S lf-ctl-tfp-gta=.* end=hung bound=\([0-9]*\)$/\1/p' "$CT") s): "
+				bad "M13 control: root's lf-tfp, outside the profile, is granted every flavour of the gta target and maps it: $hg$(grep -m1 '^S lf-ctl-tfp-gta=' "$CT" 2>/dev/null | cut -c1-340 || true)"
 			fi
 			if grep -q '^S lf-ctl-\(heap\|vmmap\)-cc=read=yes' "$CT" 2>/dev/null; then
 				rctl=1
 				ok "M13 control: root's heap or vmmap, outside the profile, reads the live Claude Code ($(grep '^S lf-ctl-\(heap\|vmmap\)-cc=read=yes' "$CT" | sed 's/^S lf-ctl-\([a-z]*\)-cc=.*/\1/' | tr '\n' ' '))"
 			else
 				rctl=""
-				bad "M13 control: root's heap or vmmap, outside the profile, reads the live Claude Code: $(grep '^S lf-ctl-\(heap\|vmmap\)-cc=' "$CT" 2>/dev/null | tr '\n' ' ' | cut -c1-400)"
+				hg="$(sed -n 's/^S lf-ctl-\([a-z]*\)-cc=read=[a-z]* end=hung bound=\([0-9]*\) .*/\1 hung (killed at its \2 s bound);/p' "$CT" 2>/dev/null | tr '\n' ' ')"
+				bad "M13 control: root's heap or vmmap, outside the profile, reads the live Claude Code: $hg$(grep '^S lf-ctl-\(heap\|vmmap\)-cc=' "$CT" 2>/dev/null | tr '\n' ' ' | cut -c1-400)"
 			fi
 			for t in plain gta cc; do
 				lv=1

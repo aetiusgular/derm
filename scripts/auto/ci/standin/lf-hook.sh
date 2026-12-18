@@ -29,7 +29,10 @@ say() { echo "S $*" >>"$O"; }
 # own; with no answer, it says so, and the checks of every target fail.
 # Fix round 3 (review B M-1): between the two answers root runs its
 # controls outside the profile (lf-tfp on the gta target, heap and vmmap on
-# Claude Code, each bounded), so "after" waits up to 120 s.
+# Claude Code, each bounded), so "after" waits. Fix round 4 (round 3
+# review, finding 2): root's vmmap control is bounded at 60 s, so root's
+# controls take at most 20 + 30 + 60 = 110 s plus its lf_live reads, and
+# "after" waits up to 150 s, above that total.
 live() {
 	echo "$1 plain=$PLAIN gta=$GTA" >"$PWD/lf-live-ask.new" && mv -f "$PWD/lf-live-ask.new" "$PWD/lf-live-ask-$1"
 	li=0
@@ -186,7 +189,7 @@ for tg in "plain:$PLAIN" "gta:$GTA" "cc:$CCP"; do
 	say "lf-leaks-$n=read=$r first=$(first "$o") last=$(printf '%s' "$o" | tail -1)"
 	rm -f "$PWD/lf-leaks.memgraph"
 done
-live after 120
+live after 150
 kill "$PLAIN" "$GTA" 2>/dev/null
 say "lf-hook-secs=$(($(date +%s) - T0))"
 say "lf-hook-done=1"
