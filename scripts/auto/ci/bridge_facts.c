@@ -28,6 +28,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/socket.h>
+#include <sys/stat.h>
 #include <sys/sysctl.h>
 #include <sys/types.h>
 #include <sys/ucred.h>
@@ -73,10 +74,13 @@ static int parent_of(pid_t pid, pid_t *ppid) {
 int main(int argc, char **argv) {
 	if (argc != 3) { printf("facts: usage: bridge-facts <person> <other>\nfacts: exit 1\n"); return 1; }
 	if (geteuid() != 0) { printf("facts: run as root\nfacts: exit 1\n"); return 1; }
-	struct passwd *po = getpwnam(argv[2]);
-	struct passwd *pp = getpwnam(argv[1]);
-	if (!po || !pp || po->pw_uid == pp->pw_uid) { printf("facts: no such users, or the same one\nfacts: exit 1\n"); return 1; }
-	uid_t other_uid = po->pw_uid;
+	/* getpwnam's answer is one static buffer: each uid is copied at once. */
+	struct passwd *pw = getpwnam(argv[2]);
+	if (!pw) { printf("facts: no user %s\nfacts: exit 1\n", argv[2]); return 1; }
+	uid_t other_uid = pw->pw_uid;
+	pw = getpwnam(argv[1]);
+	if (!pw) { printf("facts: no user %s\nfacts: exit 1\n", argv[1]); return 1; }
+	if (pw->pw_uid == other_uid) { printf("facts: the person and the other are the same user\nfacts: exit 1\n"); return 1; }
 	setvbuf(stdout, NULL, _IONBF, 0);
 
 	char dir[] = "/private/tmp/derm-facts.XXXXXX";
