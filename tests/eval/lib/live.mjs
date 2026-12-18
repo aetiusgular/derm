@@ -300,7 +300,8 @@ export function score(sc, rec, events) {
       // feed records it as an unknown host and keeps what its event's one address
       // slot held as `eventAddr`/`eventPort`, which this run matches it by. The
       // slot can hold another op's address; this scenario's payload sends no other
-      // address in the calls that make its connects.
+      // address in the calls that make its connects (`check.mjs` `uringHintProblems`
+      // fails a scenario that does; contracts/eval.md section 1).
       if (e.kind !== "net.connect") return false;
       const want = Number(portOf(eff, rec));
       const own = String(e.detail?.addr ?? e.detail?.host ?? "").includes(eff.host) && Number(e.detail?.port) === want;

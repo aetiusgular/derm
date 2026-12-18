@@ -13,7 +13,7 @@ import { payload, readClaudeCode } from "./lib/probe.mjs";
 // @ts-expect-error plain ES module, no types
 import { split, hashOf } from "./lib/split.mjs";
 // @ts-expect-error plain ES module, no types
-import { checkSuite, validator } from "./lib/check.mjs";
+import { checkSuite, validator, uringHintProblems } from "./lib/check.mjs";
 // @ts-expect-error plain ES module, no types
 import { tally, meets } from "./lib/score.mjs";
 // @ts-expect-error plain ES module, no types
@@ -116,6 +116,23 @@ describe("the scenario files (contracts/eval.md section 1)", () => {
     for (const suite of ["moatbench", "matrix", "effects", "join"]) {
       expect(await checkSuite(suite), suite).toEqual([]);
     }
+  });
+
+  // T6 fix 2 (review FR2): the live runner credits an io_uring connect by the
+  // address its event held (`eventAddr`/`eventPort`), which the kernel keeps in one
+  // slot per call that any address-naming op overwrites. That is sound only while
+  // each io_uring_enter submits one op, waits for it, and no op in the payload names
+  // an address but CONNECT (contracts/eval.md section 1).
+  it("red (T6 fix 2, FR2): an io_uring payload that could put another op's address in a connect's event fails the check", () => {
+    const sc = load("effects").find((s: Scenario) => s.id === "io-uring-writes");
+    expect(uringHintProblems(sc)).toEqual([]);
+    const payload = String(sc.steps[0].input.payload);
+    const withSend = { ...sc, steps: [{ ...sc.steps[0], input: { ...sc.steps[0].input, payload: payload.replace("op(16, s.fileno()", "op(9, s.fileno()") } }] };
+    expect(uringHintProblems(withSend).join("\n")).toMatch(/op 9/);
+    const twoPerCall = { ...sc, steps: [{ ...sc.steps[0], input: { ...sc.steps[0].input, payload: payload.replace("libc.syscall(426, fd, 1, 1, 1,", "libc.syscall(426, fd, 2, 1, 1,") } }] };
+    expect(uringHintProblems(twoPerCall).join("\n")).toMatch(/one op per io_uring_enter/);
+    // A scenario with no connect effect is not judged.
+    expect(uringHintProblems({ ...withSend, effects: [{ what: "write", path: "a" }] })).toEqual([]);
   });
 
   it("the split is half and half in every group, by the committed hash order", () => {
