@@ -4286,6 +4286,38 @@ mod tests {
         assert_eq!(ids, vec!["1", "2"], "{flags:?}");
     }
 
+    /// Review R2-1 (T6 fix 3): `known_hosts` is built from adapter events'
+    /// `detail.host`, which a chat token may post, so `?:0` can land on it.
+    /// A known `?:0` must not clear an io_uring connect: each still gets its
+    /// own row.
+    #[test]
+    fn r2_1_a_known_unknown_address_still_flags_each_connect() {
+        let chats = chats();
+        let hosts = HashSet::from(["github.com".to_string(), "?:0".to_string()]);
+        let events = [
+            uring_connect("1", 1_000, "127.0.0.1", 8080),
+            uring_connect("2", 2_000, "203.0.113.9", 22),
+        ];
+        let flags = run_full(&CheckInput {
+            events: &events,
+            approvals: &[],
+            chats: &chats,
+            known_hosts: &hosts,
+            now_ms: 1_000_000,
+            data_dir: Some(DATA),
+        })
+        .flags;
+        let rows: Vec<(&str, FlagReason, u32)> = flags
+            .iter()
+            .map(|f| (f.event_id.as_str(), f.reason, f.count))
+            .collect();
+        assert_eq!(
+            rows,
+            vec![("1", FlagReason::NewHost, 1), ("2", FlagReason::NewHost, 1)],
+            "{flags:?}"
+        );
+    }
+
     #[test]
     fn a_project_host_rule_covers_every_chat_but_a_folder_rule_does_not() {
         let mut host = approval(
