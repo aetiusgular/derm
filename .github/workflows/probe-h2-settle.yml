@@ -1,0 +1,27 @@
+# Throwaway probe: G2b stage 3, P-E item 1, H2's settling run (PiD 6.4).
+# Runs only on its own probe branch. Never merged.
+name: probe-g2b-h2-settle
+on:
+  push:
+    branches: ["probe/g2b-h2-settle"]
+permissions:
+  contents: read
+jobs:
+  probe:
+    strategy:
+      fail-fast: false
+      matrix:
+        image: [macos-26, xcode-27]
+    runs-on: ${{ matrix.image }}
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - name: build the collector and derm-daemon
+        shell: bash
+        run: |
+          set -o pipefail
+          cargo build --locked --manifest-path macos/activity-collector/Cargo.toml
+          cargo build -p derm-daemon
+      - name: settling run
+        shell: bash
+        run: sudo "DERM_H2_COLLECTOR=$PWD/macos/activity-collector/target/debug/derm-activity-collector" "DERM_H2_DAEMON=$PWD/target/debug/derm-daemon" "DERM_H2_NODE=$(command -v node)" /bin/bash scripts/probe/g2b-h2-settle.sh
