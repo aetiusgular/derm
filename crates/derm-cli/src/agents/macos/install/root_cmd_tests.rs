@@ -954,3 +954,32 @@ fn e5b_m1_an_install_refuses_when_it_cannot_read_the_crontab_or_jobs() {
         );
     }
 }
+
+/// G2a item 5, review round 2 R2-N1: `other_rules` lists `sudoers.d`
+/// through `Host::list_dir`, which since review round 1's M1 refuses on an
+/// error that is not "not found". An install that cannot read `sudoers.d`
+/// refuses before any change, naming the folder and the error, rather than
+/// reading it as holding no other person's rule.
+#[test]
+fn e5b_r2_n1_an_install_refuses_when_it_cannot_read_sudoers_d() {
+    let mut h = mac();
+    h.denied.insert(
+        SUDOERS_D.into(),
+        "Operation not permitted (os error 1)".into(),
+    );
+    let said = install_max(&Env::good(), &mut h);
+    assert_eq!(said.code, 1, "{said:?}");
+    let err = said.err.join("\n");
+    assert!(
+        err.contains(SUDOERS_D)
+            && err.contains("Operation not permitted")
+            && err.contains("nothing changed"),
+        "{err}"
+    );
+    assert!(read_registry(&h).unwrap().is_none(), "no registry");
+    assert!(
+        !h.calls.iter().any(|c| c.contains("sysadminctl")),
+        "no account made"
+    );
+    assert!(h.writes.is_empty(), "nothing written: {:?}", h.writes);
+}

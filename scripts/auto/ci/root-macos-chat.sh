@@ -455,7 +455,7 @@ cat "$S/cron.deny.saved" >"$CD/cron.deny"; e5b_mended crondeny "cron.deny"
 printf 'Guest' >"$CD/cron.deny"
 e5b_case crondeny-nl "printf '\n%s\n' $A | sudo tee -a $CD/cron.deny" "cron.deny as Guest with no last newline: the refusal names a mend that holds"
 printf '\n%s\n' "$A" | /usr/bin/sudo -n tee -a "$CD/cron.deny" >/dev/null
-e5b_mended crondeny-nl "cron.deny, by the refusal's own mend"
+e5b_mended crondeny-nl "cron.deny, by the mend the refusal names"
 cat "$S/cron.deny.saved" >"$CD/cron.deny"
 printf '%s\n' "$A" >>"$CD/cron.allow"
 e5b_case cronallow "$CD/cron.allow" "a cron.allow that names $A"
@@ -500,9 +500,24 @@ if [ -n "${DERM_CI_HARNESS_CACHE:-}" ] && file "$S/claude.real" | grep -q Mach-O
 	install -o root -g wheel -m 0755 "$S/claude.real" "$LIB/bin/claude"
 	rm -f "$S/code"; touch "$S/marker9"; sleep 1
 	chat -p hi &
-	seen=""
-	for _ in $(seq 1 100); do pgrep -u "$UA" -f "^$LIB/bin/claude" >/dev/null && { seen=1; break; }; [ -s "$S/code" ] && break; sleep 0.1; done
-	[ -n "$seen" ] && ok "Claude Code's own process ran as $A (test 9)" || bad "no Claude Code process of $A was seen"
+	# Watched until derm run ends, not for a count of rounds (probe
+	# g2a-t9-1, run 49496853885, macos-26: the helper hashes the 324 MB
+	# pinned binary as root for 17 s before its drop, and Claude Code then
+	# lives 0.5 s, ending at its sign-in check; the old 100 rounds of pgrep
+	# and 0.1 s closed at 19 to 24 s, so a slower hash missed it). A
+	# process counts only when its executable is the pinned copy's path
+	# and both its uids are the account's, so a stand-in script or derm's
+	# own processes never do.
+	seen="" t9=$SECONDS
+	while [ $((SECONDS - t9)) -lt 120 ]; do
+		for p in $(pgrep -u "$UA" -f "^$LIB/bin/claude( |\$)"); do
+			ids="$(ps -o uid=,ruid=,comm= -p "$p" 2>/dev/null | tr -s ' ' | sed 's/^ //')"
+			[ "$ids" = "$UA $UA $LIB/bin/claude" ] && { seen="$p at $((SECONDS - t9)) s ($ids)"; break 2; }
+		done
+		[ -s "$S/code" ] && break
+		sleep 0.02
+	done
+	[ -n "$seen" ] && ok "Claude Code's own process ran as $A: pid $seen (test 9)" || bad "no Claude Code process of $A was seen ($((SECONDS - t9)) s, until derm run ended)"
 	for _ in $(seq 1 60); do [ -s "$S/code" ] && break; sleep 1; done
 	[ -s "$S/code" ] || { note "derm run still going after 60 s: stopped"; pkill -TERM -u "$P" -f "built/derm run claude-code"; for _ in $(seq 1 15); do [ -s "$S/code" ] && break; sleep 1; done; }
 	wait $! 2>/dev/null
