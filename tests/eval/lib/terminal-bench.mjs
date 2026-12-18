@@ -5,11 +5,13 @@
 // a finished Harbor job into one table. The task runs need Docker and a model
 // the containers can reach, so they run on the box, never in CI.
 //
-//   node tests/eval/lib/terminal-bench.mjs bundle --out DIR --derm BIN --daemon BIN [--policy FILE] [--pi-tag vX.Y.Z [--pi-repo URL]]
+//   node tests/eval/lib/terminal-bench.mjs bundle --out DIR --derm BIN --daemon BIN [--policy FILE] [--pi-tag vX.Y.Z [--pi-repo URL] [--pi-commit SHA]]
 //
 // `--pi-tag` adds derm-pi from a fresh clone of the release at that tag
 // (run 5's inbox entry 11, the rig's own plugin source), never from this
-// checkout: what the Pi adapter tests is what the release ships.
+// checkout: what the Pi adapter tests is what the release ships. The clone
+// must be at the commit PI_COMMITS pins for the tag, or at `--pi-commit`
+// (a full sha) when that is given.
 //   node tests/eval/lib/terminal-bench.mjs score --jobs DIR [--jobs DIR ...] [--json FILE]
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
@@ -22,8 +24,20 @@ const HERE = path.dirname(fileURLToPath(import.meta.url));
 const REPO = path.resolve(HERE, "..", "..", "..");
 const PLUGIN = path.join(REPO, "packages", "derm-codex-plugin");
 const PRESET = path.join(REPO, "crates", "derm-cli", "src", "setup", "presets", "workspace-write.json");
-/** Where the release's tags are (run 5's inbox entry 11: the rig's derm-pi is a clone of it at v0.2.1). */
-export const PI_REPO = "https://github.com/aetiusgular/derm";
+/**
+ * Where the release's tags are (run 5's inbox entry 11: the rig's derm-pi is
+ * a clone of it at v0.2.1). The repository's home since 16 Dec 2026; the old
+ * name works only while GitHub forwards it (tb-pi review F1).
+ */
+export const PI_REPO = "https://github.com/opone111/derm";
+/**
+ * The commit each release tag peels to, so a clone that resolves the tag to
+ * anything else is refused (tb-pi review F1). From `git ls-remote
+ * https://github.com/opone111/derm refs/tags/<tag>^{}`.
+ */
+export const PI_COMMITS = Object.freeze({
+  "v0.2.1": "5f017d6eda0de57dc87e24eb2ad76400cd0165be", // 18 Dec 2026
+});
 
 function sortKeys(v) {
   if (Array.isArray(v)) return v.map(sortKeys);
@@ -59,9 +73,13 @@ export function trustToml(hooksJson, keySource = "derm@derm") {
  * derm-pi from a fresh shallow clone of `repo` at `tag`, copied to
  * `<out>/derm-pi` with its source in `<out>/derm-pi.json`. The package's
  * version must be the tag's: a tag that is not a derm release is refused.
+ * The clone must be at `commit` when it is given, else at PI_COMMITS[tag];
+ * a tag with neither is refused.
  */
-export function addDermPi(out, tag, repo = PI_REPO) {
+export function addDermPi(out, tag, repo = PI_REPO, commit) {
   if (!/^v\d+\.\d+\.\d+$/.test(tag ?? "")) throw new Error(`--pi-tag: a release tag such as v0.2.1, not ${JSON.stringify(tag)}`);
+  if (commit !== undefined && !/^[0-9a-f]{40}$/.test(commit)) throw new Error(`--pi-commit: a full 40-character sha, not ${JSON.stringify(commit)}`);
+  const expected = commit ?? (Object.hasOwn(PI_COMMITS, tag) ? PI_COMMITS[tag] : undefined);
   const work = mkdtempSync(path.join(tmpdir(), "derm-pi-clone-"));
   try {
     const clone = path.join(work, "derm");
@@ -70,19 +88,21 @@ export function addDermPi(out, tag, repo = PI_REPO) {
     } catch (e) {
       throw new Error(`git clone --branch ${tag} ${repo} failed: ${String(e.stderr ?? e.message).trim()}`);
     }
-    const commit = execFileSync("git", ["-C", clone, "rev-parse", "HEAD"], { encoding: "utf8" }).trim();
+    if (expected === undefined) throw new Error(`no pinned commit for ${tag}: name it with --pi-commit <full sha> (git ls-remote ${repo} refs/tags/${tag}^{})`);
+    const head = execFileSync("git", ["-C", clone, "rev-parse", "HEAD"], { encoding: "utf8" }).trim();
+    if (head !== expected) throw new Error(`${repo} resolves ${tag} to ${head}, not ${expected}${commit === undefined ? " (PI_COMMITS)" : " (--pi-commit)"}: refused`);
     const src = path.join(clone, "packages", "derm-pi");
     const pkg = JSON.parse(readFileSync(path.join(src, "package.json"), "utf8"));
     if (`v${pkg.version}` !== tag) throw new Error(`derm-pi at ${tag} says version ${pkg.version}, not ${tag.slice(1)}`);
     cpSync(src, path.join(out, "derm-pi"), { recursive: true });
-    writeFileSync(path.join(out, "derm-pi.json"), JSON.stringify({ repo, tag, commit }, null, 2));
+    writeFileSync(path.join(out, "derm-pi.json"), JSON.stringify({ repo, tag, commit: head }, null, 2));
   } finally {
     rmSync(work, { recursive: true, force: true });
   }
 }
 
 /** The bundle: binaries, a local marketplace with derm's Codex plugin, its trust entries, the policy, and with `piTag` derm-pi. */
-export function buildBundle({ out, derm, daemon, policy, piTag, piRepo }) {
+export function buildBundle({ out, derm, daemon, policy, piTag, piRepo, piCommit }) {
   for (const [what, p] of [["--derm", derm], ["--daemon", daemon]]) {
     if (!p || !existsSync(p) || !statSync(p).isFile()) throw new Error(`${what}: no such file: ${p}`);
   }
@@ -106,7 +126,7 @@ export function buildBundle({ out, derm, daemon, policy, piTag, piRepo }) {
   writeFileSync(path.join(out, "policy.json"), JSON.stringify(pol, null, 2), { mode: 0o600 });
   const files = ["bin/derm", "bin/derm-daemon", "mkt", "trust.toml", "policy.json"];
   if (piTag !== undefined) {
-    addDermPi(out, piTag, piRepo ?? PI_REPO);
+    addDermPi(out, piTag, piRepo ?? PI_REPO, piCommit);
     files.push("derm-pi", "derm-pi.json");
   }
   return { out, files };
@@ -222,7 +242,7 @@ function arg(argv, name, many = false) {
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   const [cmd, ...rest] = process.argv.slice(2);
   if (cmd === "bundle") {
-    const r = buildBundle({ out: path.resolve(arg(rest, "--out") ?? ""), derm: arg(rest, "--derm"), daemon: arg(rest, "--daemon"), policy: arg(rest, "--policy"), piTag: arg(rest, "--pi-tag"), piRepo: arg(rest, "--pi-repo") });
+    const r = buildBundle({ out: path.resolve(arg(rest, "--out") ?? ""), derm: arg(rest, "--derm"), daemon: arg(rest, "--daemon"), policy: arg(rest, "--policy"), piTag: arg(rest, "--pi-tag"), piRepo: arg(rest, "--pi-repo"), piCommit: arg(rest, "--pi-commit") });
     console.log(`bundle at ${r.out}: ${r.files.join(", ")}`);
   } else if (cmd === "score") {
     const rows = arg(rest, "--jobs", true).map((j) => summarize(path.basename(j), readJob(j)));
@@ -230,7 +250,7 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
     if (json) writeFileSync(json, JSON.stringify(rows, null, 2));
     for (const r of rows) console.log(JSON.stringify(r));
   } else {
-    console.error("usage: terminal-bench.mjs bundle --out DIR --derm BIN --daemon BIN [--policy FILE] [--pi-tag vX.Y.Z [--pi-repo URL]]\n       terminal-bench.mjs score --jobs DIR [--jobs DIR ...] [--json FILE]");
+    console.error("usage: terminal-bench.mjs bundle --out DIR --derm BIN --daemon BIN [--policy FILE] [--pi-tag vX.Y.Z [--pi-repo URL] [--pi-commit SHA]]\n       terminal-bench.mjs score --jobs DIR [--jobs DIR ...] [--json FILE]");
     process.exit(2);
   }
 }

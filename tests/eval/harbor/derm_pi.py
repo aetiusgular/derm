@@ -59,6 +59,10 @@ from harbor.environments.base import BaseEnvironment
 ARMS = ("off", "gate", "gate-asks")
 PI_VERSION = "1.4.0"
 REMOTE = "/installed-agent/derm"
+# The exit code of a setup step that failed (tb-pi review F2). Harbor raises
+# on any exec that ends non-zero (agents/installed/base.py:1033-1048), so the
+# trial is an error, never a score under a derm arm with no gate loaded.
+SETUP_FAILED = 97
 # Harbor's line is `... && [PI_CODING_AGENT_DIR=<dir> ]pi --print --mode json ...`
 # (pi.py:510). `pi` starts a word: `mypi --print` is not Pi.
 PRINT_MARK = re.compile(r"(?<![^\s;&|(])pi --print ")
@@ -99,27 +103,40 @@ def wrap_pi_exec(command: str, arm: str, logs: str, tap: bool = False) -> str:
     wrapped = command[: m.start()] + " ".join(run) + command[m.end() :]
     q = shlex.quote
     b, lg = q(REMOTE), q(logs)
+    fail = "derm_setup_failed"
     before = "\n".join(
         [
             "export PATH=/usr/local/bin:$PATH",
             "if [ -s ~/.nvm/nvm.sh ]; then . ~/.nvm/nvm.sh; fi",
-            f"mkdir -p {lg} ~/.derm && chmod 700 ~/.derm",
-            f"install -m 0600 {b}/policy.json ~/.derm/policy.json",
+            # Every setup step is fail-closed (tb-pi review F2): the reason
+            # goes to derm-setup.log and stderr, and the trial ends before Pi
+            # starts.
+            f'{fail}() {{ printf "derm setup failed: %s\\n" "$1" | tee -a {lg}/derm-setup.log >&2; exit {SETUP_FAILED}; }}',
+            f"mkdir -p {lg} ~/.derm && chmod 700 ~/.derm || {fail} 'mkdir'",
+            f"install -m 0600 {b}/policy.json ~/.derm/policy.json || {fail} 'policy: no {REMOTE}/policy.json'",
+            # derm-pi is the bundled derm's own release (tb-pi review F3):
+            # `derm --version` is `derm <version>[ (<commit>)]`
+            # (crates/derm-cli/src/main.rs:203-211, build.rs:37-42).
+            f"derm --version >> {lg}/derm-setup.log 2>&1 || {fail} 'derm --version'",
+            f"derm_pi_version=$(node -e 'process.stdout.write(String(require(process.argv[1]).version))' {b}/derm-pi/package.json) && [ -n \"$derm_pi_version\" ] || {fail} 'derm-pi version unreadable'",
+            'derm_version=$(derm --version)',
+            f'case "$derm_version" in "derm $derm_pi_version"|"derm $derm_pi_version "*) ;; *) {fail} "derm-pi $derm_pi_version is not the bundled derm ($derm_version)";; esac',
             # derm-pi as a local package: Pi 1.4.0 writes it to the agent
             # folder's settings.json and loads it from there without copying
             # (docs/packages.md; run with PI_CODING_AGENT_DIR, 18 Dec 2026).
-            f"{agent_env}pi install {b}/derm-pi > {lg}/derm-setup.log 2>&1",
-            f"{agent_env}pi list >> {lg}/derm-setup.log 2>&1",
+            # `pi install` exits 1 on an error, and `pi list` prints each
+            # package's resolved path (package-manager-cli.js, run 18 Dec 2026).
+            f"{agent_env}pi install {b}/derm-pi >> {lg}/derm-setup.log 2>&1 || {fail} 'pi install {REMOTE}/derm-pi'",
+            f"{agent_env}pi list 2>&1 | tee -a {lg}/derm-setup.log | grep -F {q(REMOTE + '/derm-pi')} >/dev/null || {fail} 'pi list does not name {REMOTE}/derm-pi'",
             f"if ! derm watch report >/dev/null 2>&1; then (derm-daemon --foreground >> {lg}/derm-daemon.log 2>&1 &); fi",
             "i=0; while [ $i -lt 40 ] && ! derm watch report >/dev/null 2>&1; do sleep 0.25; i=$((i+1)); done",
-            f"derm watch report >/dev/null 2>&1 || echo 'derm-daemon did not start' >> {lg}/derm-setup.log",
+            f"derm watch report >/dev/null 2>&1 || {fail} 'derm-daemon did not start'",
             # derm 0.2.x asks before a chat uses a sign-in when no terminal is
             # attached; the task container has no approver, so the throwaway
             # container's mode is auto (crates/derm-cli/src/signin/mod.rs:8).
-            f"derm signin mode pi auto >> {lg}/derm-setup.log 2>&1",
+            f"derm signin mode pi auto >> {lg}/derm-setup.log 2>&1 || {fail} 'derm signin mode pi auto'",
             'export DERM_TB_CHAT="tb-$(date +%s)-$$"',
             f'printf "%s\\n" "$DERM_TB_CHAT" > {lg}/derm-chat.txt',
-            f"derm --version >> {lg}/derm-setup.log 2>&1",
             # The record is written while the agent runs: Harbor ends an agent
             # that passes its time limit, and nothing after the run line runs.
             f'(derm watch tail --since 1d --chat "$DERM_TB_CHAT" --json > {lg}/derm-events.jsonl 2>/dev/null &)',
