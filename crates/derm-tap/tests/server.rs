@@ -1037,7 +1037,8 @@ fn mw5_33_a_call_is_stamped_when_its_item_ends_not_when_the_reply_does() {
 /// split and the stop reason reach the record. The SDK's recorded-format
 /// fixture is the body.
 #[test]
-fn t3_the_request_record_has_the_split_the_stop_reason_the_id_and_the_first_byte() {
+fn t3_sdk_fixture_stand_in_the_request_record_has_the_split_the_stop_reason_the_id_and_the_first_byte(
+) {
     let root = concat!(env!("CARGO_MANIFEST_DIR"), "/../../contracts/fixtures/tap/");
     let text =
         std::fs::read_to_string(format!("{root}anthropic-sdk.message-delta-fields.sse")).unwrap();

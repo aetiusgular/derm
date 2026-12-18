@@ -439,11 +439,21 @@ fn handle(inner: &Inner, req: http::Request, w: &mut TcpStream, close: bool) -> 
     let mut builder = ureq::http::Request::builder()
         .method(req.method.as_str())
         .uri(url.as_str());
+    // Review A F1 (case 114): every credential the tap knows for this
+    // request, as the client sent it and as it was forwarded, so an
+    // upstream that echoes one as its request id gets nothing recorded.
+    let mut credentials: Vec<String> = vec![route_text.clone()];
     for (n, v) in &req.headers {
+        if derm_core::redact::secret_like(n) || n.eq_ignore_ascii_case("cookie") {
+            credentials.push(v.clone());
+        }
         if !hop_by_hop(n, &listed) {
             // Wave 6's seam (lane 6C, `broker/`): the stub returns `v`.
-            let v = crate::broker::outbound_header(&chat.id, n, v);
-            builder = builder.header(n.as_str(), v.as_ref());
+            let out = crate::broker::outbound_header(&chat.id, n, v);
+            if out.as_ref() != v.as_str() {
+                credentials.push(out.to_string());
+            }
+            builder = builder.header(n.as_str(), out.as_ref());
         }
     }
     builder = builder.header("accept-encoding", "identity");
@@ -505,7 +515,8 @@ fn handle(inner: &Inner, req: http::Request, w: &mut TcpStream, close: bool) -> 
     // `src/internal/parse.ts:160`, `src/core/api-promise.ts:100`),
     // `x-request-id` for OpenAI (Codex 0.163.0
     // `codex-api/src/sse/responses.rs:35, 59-63`; openai-python 3.73.0
-    // `_response.py:282`). Only an id's form is kept (case 114).
+    // `_response.py:282`). Only an id's form is kept, never a secret's
+    // shape or this request's own credential (case 114, review A F1).
     let id_header = match api {
         Some(Api::AnthropicMessages) => Some("request-id"),
         Some(Api::OpenAiResponses) | Some(Api::OpenAiChat) => Some("x-request-id"),
@@ -513,7 +524,10 @@ fn handle(inner: &Inner, req: http::Request, w: &mut TcpStream, close: bool) -> 
     };
     rec.provider_request_id = id_header
         .and_then(|h| resp_headers.iter().find(|(n, _)| n.eq_ignore_ascii_case(h)))
-        .and_then(|(_, v)| crate::record::provider_request_id(v));
+        .and_then(|(_, v)| {
+            let creds: Vec<&str> = credentials.iter().map(String::as_str).collect();
+            crate::record::provider_request_id_beside(v, &creds)
+        });
     let event_stream = resp_headers.iter().any(|(n, v)| {
         n.eq_ignore_ascii_case("content-type")
             && v.to_ascii_lowercase().starts_with("text/event-stream")

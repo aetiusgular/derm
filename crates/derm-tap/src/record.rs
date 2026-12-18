@@ -501,17 +501,61 @@ fn id_chars(text: &str) -> bool {
 }
 
 /// A provider request id from a response header's value, kept only when the
-/// whole value has an id's form (`id_chars`, 1 to `MAX_REQUEST_ID` bytes):
-/// a header that carries anything else (a credential, a list, a line break,
-/// prose) is not kept at all, never cut down to a part (case 114, C-G5-7).
+/// whole value has an id's form (`id_chars`, 1 to `MAX_REQUEST_ID` bytes)
+/// and no known secret's shape (`secret_shaped`): a header that carries
+/// anything else (a credential, a list, a line break, prose) is not kept at
+/// all, never cut down to a part (case 114, C-G5-7). The form alone let a
+/// bare key through (review A F1): an Anthropic key or an OpenAI `sk-` key
+/// is all id characters and fits the length.
 pub fn provider_request_id(value: &str) -> Option<String> {
-    (!value.is_empty() && value.len() <= MAX_REQUEST_ID && id_chars(value))
+    (!value.is_empty() && value.len() <= MAX_REQUEST_ID && id_chars(value) && !secret_shaped(value))
         .then(|| value.to_string())
 }
 
-/// Review A F1 red-test stub: the fix lands in the next commit.
-pub fn provider_request_id_beside(value: &str, _credentials: &[&str]) -> Option<String> {
-    provider_request_id(value)
+/// `provider_request_id`, and never a value that is, holds, or is held in
+/// one of `credentials`: the values of the request's own credential headers
+/// as the client sent them and as they were forwarded, and their words
+/// (review A F1: an upstream that echoes the key, such as a debug proxy or
+/// a local gateway). A credential piece under 8 bytes is matched only when
+/// equal, so a scheme word or a short test value does not drop every id.
+pub fn provider_request_id_beside(value: &str, credentials: &[&str]) -> Option<String> {
+    let id = provider_request_id(value)?;
+    let mine = credentials.iter().any(|c| {
+        credential_pieces(c).any(|p| {
+            p == id || (p.len() >= MIN_CREDENTIAL_PIECE && (id.contains(p) || p.contains(&*id)))
+        })
+    });
+    (!mine).then_some(id)
+}
+
+/// The shortest credential piece matched inside an id, or an id inside it.
+const MIN_CREDENTIAL_PIECE: usize = 8;
+
+/// A credential header's value and its words: the whole value, the part
+/// after an auth scheme (`Bearer <key>`), and each word split on spaces,
+/// commas, semicolons and `=` (a cookie's values).
+fn credential_pieces(value: &str) -> impl Iterator<Item = &str> {
+    let value = value.trim();
+    std::iter::once(value)
+        .chain(value.split_once(' ').map(|(_, rest)| rest.trim()))
+        .chain(value.split(|c: char| c.is_whitespace() || matches!(c, ',' | ';' | '=')))
+        .filter(|p| !p.is_empty())
+}
+
+/// A known secret's shape, which no provider's request id has (Anthropic's
+/// are `req_` and base62, the errors page's `req_018EeWyXxfu5pfWkrYcMdjWG`;
+/// OpenAI's `req_` and hex): any value that begins `sk-` (Anthropic's
+/// `sk-ant-` keys and tokens, OpenAI's `sk-`, `sk-proj-`, `sk-svcacct-`,
+/// `sk-admin-`), in any letter case; a JWT or base64 JSON (`eyJ`, `{"`
+/// encoded); a Google API key (`AIza`); and every token shape derm's own
+/// redactor knows (`derm_core::redact::secret_word`: GitHub, GitLab and
+/// Slack prefixes, AWS key ids, derm's 64-hex tokens).
+fn secret_shaped(value: &str) -> bool {
+    let lower = value.to_ascii_lowercase();
+    lower.starts_with("sk-")
+        || value.starts_with("eyJ")
+        || value.starts_with("AIza")
+        || derm_core::redact::secret_word(value)
 }
 
 /// A stop reason as the record keeps it: the provider's word when it is one

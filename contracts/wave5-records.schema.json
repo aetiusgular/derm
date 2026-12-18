@@ -62,7 +62,7 @@
         "cacheReadTokens": { "type": ["integer", "null"], "minimum": 0 },
         "cacheWriteTokens": { "type": ["integer", "null"], "minimum": 0 },
         "stopReason": { "type": ["string", "null"], "pattern": "^[A-Za-z0-9_.:-]{1,64}$" },
-        "providerRequestId": { "type": ["string", "null"], "pattern": "^[A-Za-z0-9_.:-]{1,128}$" },
+        "providerRequestId": { "type": ["string", "null"], "pattern": "^(?![Ss][Kk]-)(?!eyJ)(?!AIza)[A-Za-z0-9_.:-]{1,128}$" },
         "firstByteMs": { "type": ["integer", "null"], "minimum": 0 },
         "durationMs": { "type": "integer", "minimum": 0 },
         "toolsOffered": { "type": "integer", "minimum": 0 },

@@ -308,7 +308,9 @@ pub struct ResponseInfo {
     pub cache_read_tokens: Option<u64>,
     /// Input tokens written to the cache (Anthropic
     /// `cache_creation_input_tokens`; the Responses API's
-    /// `input_tokens_details.cache_write_tokens`); `None` when not given.
+    /// `input_tokens_details.cache_write_tokens`; Chat Completions'
+    /// `prompt_tokens_details.cache_write_tokens`, openai-python 3.73.0
+    /// `types/completion_usage.py:43`); `None` when not given.
     pub cache_write_tokens: Option<u64>,
     /// Why the model stopped, in the provider's own word
     /// (`record::stop_word`): Anthropic's `stop_reason`, the Responses API's
@@ -724,8 +726,10 @@ impl ResponseParser {
     /// `input_tokens - cached_input`, `protocol/src/protocol.rs:2552-2554`),
     /// so it stays the sum; the details give the split, where Codex reads
     /// them (`codex-api/src/sse/responses.rs:129-152`) and where Chat
-    /// Completions puts them (`prompt_tokens_details`, openai-python 3.73.0
-    /// `types/completion_usage.py`; llama.cpp's `usage_json_oaicompat`).
+    /// Completions puts them (`prompt_tokens_details.cached_tokens` and
+    /// `.cache_write_tokens`, openai-python 3.73.0
+    /// `types/completion_usage.py:43, 46`; llama.cpp's
+    /// `usage_json_oaicompat`, which sends no `cache_write_tokens`).
     fn usage_openai(&mut self, u: Option<&Value>) {
         let Some(u) = u else { return };
         let get = |a: &str, b: &str| u.get(a).or_else(|| u.get(b)).and_then(Value::as_u64);
@@ -761,19 +765,25 @@ impl ResponseParser {
     }
 
     /// A whole Responses body's end: the reason it is incomplete, else its
-    /// `status` (openai-python 3.73.0 `types/responses/response.py:65-75,
-    /// 625-630`).
+    /// `status` when that is an end (openai-python 3.73.0
+    /// `types/responses/response.py:65-75, 625-630`: `completed`, `failed`,
+    /// `cancelled`, `incomplete`). `queued` and `in_progress` (a
+    /// `background: true` create) and any other value are not why the
+    /// model stopped, so they give no stop reason (review A F4).
     fn responses_status(&mut self, r: &Value) {
-        let status = r.get("status").and_then(Value::as_str);
-        if status == Some("incomplete") {
-            let reason = r.pointer("/incomplete_details/reason");
-            if reason.and_then(Value::as_str).is_some() {
-                self.stop_from(reason);
-            } else {
-                self.info.stop_reason = Some("incomplete".into());
+        match r.get("status").and_then(Value::as_str) {
+            Some("incomplete") => {
+                let reason = r.pointer("/incomplete_details/reason");
+                if reason.and_then(Value::as_str).is_some() {
+                    self.stop_from(reason);
+                } else {
+                    self.info.stop_reason = Some("incomplete".into());
+                }
             }
-        } else if status.is_some() {
-            self.stop_from(r.get("status"));
+            Some(end @ ("completed" | "failed" | "cancelled")) => {
+                self.info.stop_reason = Some(end.to_string());
+            }
+            _ => {}
         }
     }
 

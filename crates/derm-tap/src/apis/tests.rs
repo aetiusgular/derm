@@ -498,7 +498,7 @@ fn cut_before(stream: &[u8], before: &str) -> Vec<u8> {
 /// `message_start` ones (cumulative totals, "overwrite when present and
 /// never add", `@anthropic-ai/sdk` 1.22.0 `src/lib/MessageStream.ts:651-663`).
 #[test]
-fn t3_anthropic_sdk_stream_keeps_cache_read_and_write_apart() {
+fn t3_sdk_fixture_stand_in_keeps_cache_read_and_write_apart() {
     let info = parse_split(
         Api::AnthropicMessages,
         true,
@@ -517,7 +517,7 @@ fn t3_anthropic_sdk_stream_keeps_cache_read_and_write_apart() {
 /// The SDK's `assert_message_delta_omitted_usage_response`: a delta that
 /// leaves out the optional counters keeps the `message_start` values.
 #[test]
-fn t3_a_delta_that_omits_the_cache_counters_keeps_message_starts() {
+fn t3_sdk_fixture_stand_in_a_delta_that_omits_the_cache_counters_keeps_message_starts() {
     let info = parse_split(
         Api::AnthropicMessages,
         true,
@@ -535,7 +535,8 @@ fn t3_a_delta_that_omits_the_cache_counters_keeps_message_starts() {
 /// sum. Derived from the omitted-usage fixture by adding `input_tokens` to
 /// its delta; before T3 the sum dropped the cache counts here.
 #[test]
-fn t3_a_delta_with_input_and_no_cache_counters_keeps_the_cache_in_the_sum() {
+fn t3_hand_edited_sdk_fixture_stand_in_a_delta_with_input_and_no_cache_counters_keeps_the_cache_in_the_sum(
+) {
     let text = String::from_utf8(sdk_stream("anthropic-sdk.message-delta-omitted-usage.sse"))
         .unwrap()
         .replace(
@@ -552,7 +553,7 @@ fn t3_a_delta_with_input_and_no_cache_counters_keeps_the_cache_in_the_sum() {
 /// The plan's red test: a stream cut before `message_delta` keeps the input
 /// split from `message_start` and has no stop reason.
 #[test]
-fn t3_a_stream_cut_before_message_delta_keeps_the_split_and_no_stop_reason() {
+fn t3_sdk_fixture_stand_in_a_stream_cut_before_message_delta_keeps_the_split_and_no_stop_reason() {
     let whole = sdk_stream("anthropic-sdk.message-delta-fields.sse");
     let info = parse_split(
         Api::AnthropicMessages,
@@ -613,7 +614,7 @@ fn t3_no_cache_counters_means_unknown_not_zero() {
 /// A whole Messages body: `stop_reason` and the cache counters from its
 /// `usage` (the base's fixture, with the counters added).
 #[test]
-fn t3_a_whole_anthropic_body_gives_the_split_and_stop_reason() {
+fn t3_hand_shaped_stand_in_a_whole_anthropic_body_gives_the_split_and_stop_reason() {
     let body = json!({"id":"msg_01","type":"message","role":"assistant","model":"claude-fixture","content":[],"stop_reason":"max_tokens","usage":{"input_tokens":12,"cache_read_input_tokens":900,"cache_creation_input_tokens":300,"output_tokens":40}});
     let info = parse_split(Api::AnthropicMessages, false, body.to_string().as_bytes());
     assert_eq!(info.input_tokens, Some(1212));
@@ -703,7 +704,7 @@ fn t3_codex_responses_usage_keeps_cached_and_cache_write_apart() {
 /// (`types/responses/response.py:65-75, 625-630`: the reasons and the
 /// statuses).
 #[test]
-fn t3_responses_stop_reason_from_incomplete_and_failed() {
+fn t3_hand_shaped_stand_in_responses_stop_reason_from_incomplete_and_failed() {
     let incomplete = sse(&[(
         "response.incomplete",
         json!({"type": "response.incomplete", "sequence_number": 9, "response": {"id": "resp_2", "object": "response", "status": "incomplete", "incomplete_details": {"reason": "max_output_tokens"}, "usage": {"input_tokens": 50, "input_tokens_details": {"cached_tokens": 0}, "output_tokens": 64, "total_tokens": 114}}}),
@@ -777,7 +778,7 @@ fn t3_chat_usage_cached_tokens_and_finish_reason() {
 /// `cache_creation_input_tokens`, and `message_delta` gives only
 /// `output_tokens` beside a `timings` object.
 #[test]
-fn t3_llama_cpp_anthropic_usage_has_no_cache_write() {
+fn t3_hand_shaped_from_source_stand_in_llama_cpp_anthropic_usage_has_no_cache_write() {
     let events = [
         (
             "message_start",
