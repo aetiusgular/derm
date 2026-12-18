@@ -10,6 +10,7 @@
 //! derm agents logout <harness> [--account <slug>]
 //! derm agents installer <folder>
 //! sudo derm agents policy <slug> --write
+//! derm agents macos-ready
 //! ```
 //!
 //! - `add` prints the installer line and runs it under `sudo` only after a
@@ -62,14 +63,16 @@ use std::process::{Command, Stdio};
 use crate::connect::write::{Confirm, Tty};
 use registry::Account;
 
-pub const USAGE: &str = "usage: derm agents <add|list|login|status|logout|installer|policy> ...
+pub const USAGE: &str =
+    "usage: derm agents <add|list|login|status|logout|installer|policy|macos-ready> ...
   derm agents add <slug> --subscription <label> [--print]
   derm agents list
   derm agents login <claude-code|codex> [--account <slug>]
   derm agents status [--account <slug>]
   derm agents logout <claude-code|codex> [--account <slug>]
   derm agents installer <folder>
-  sudo derm agents policy <slug> --write   (Linux)";
+  sudo derm agents policy <slug> --write   (Linux)
+  derm agents macos-ready   (macOS agent accounts: the stages this derm lifts, G2b)";
 
 /// The installer this derm runs: lane L2's package
 /// (`packaging/linux/agent-user/`, plans/parallel_build_accounts.md section

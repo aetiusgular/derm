@@ -24,9 +24,10 @@ pub(crate) const NOT_READY: &str = "macOS agent accounts are not ready (goal G2)
 pub(crate) const ASK: &str = "macos-accounts-test";
 
 /// G2b PA-13 (decisions 15 and 16, L1 v5): every harness with a macOS
-/// account stage, in the order its lift comes. Stage 1 is Claude Code; stage
-/// 2 Codex, after the launch; stage 3 Pi, its own lift on its own yes, after
-/// its own acceptance (G2b lines 11 to 18). Each stage lifts on its own yes.
+/// account stage, by stage number. Stage 1 is Claude Code; stage 2 Codex,
+/// after the launch; stage 3 Pi, its own lift on its own yes, after its own
+/// acceptance (G2b lines 11 to 18). Each stage lifts on its own yes, and the
+/// numbers are not an order: G2b v5 may lift stage 3 before stage 2.
 pub(crate) const STAGES: [(&str, u8); 3] = [("claude-code", 1), ("codex", 2), ("pi", 3)];
 
 /// The harnesses derm's gate runs for in a macOS account chat (G2b PA-13's

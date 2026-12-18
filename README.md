@@ -37,7 +37,7 @@ Status: released on GitHub ([releases](https://github.com/aetiusgular/derm/relea
 
 ## Agent accounts (Linux)
 
-macOS agent accounts are not ready: on a Mac `derm run --account`, `derm agents add` and `login`, and the macOS installer refuse (goal G2). Use `--boundary srt` or `sbx` there.
+macOS agent accounts are not ready: on a Mac `derm run --account`, `derm agents add` and `login`, and the macOS installer refuse (goal G2). Use `--boundary srt` or `sbx` there. `derm agents macos-ready` prints the G2b stages the derm you run lifts (none yet).
 
 An agent account is a separate Linux user your agents run as, one per subscription (`derm-<slug>`), so a chat cannot read your files, your sign-ins or derm's own token. Each chat on it runs in its own Landlock domain and mount layer, and the account's firewall table lets it reach loopback only ([packaging/linux/agent-user/README.md](packaging/linux/agent-user/README.md)).
 

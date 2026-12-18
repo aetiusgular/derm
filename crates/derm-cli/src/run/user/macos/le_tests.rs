@@ -308,7 +308,9 @@ fn g2b_e_the_lift_is_one_line_and_off_until_tonys_yes() {
 /// Guard, PA-17's check (design 3.5; G2b v4 decision 40): a macOS account
 /// chat writes neither the account's home nor its own `HOME`, so nothing in
 /// `HOME` carries across projects or chats. The helper takes only the
-/// project's own folders as write roots.
+/// project's own folders as write roots. This is the argument layer only
+/// (`parse_args`); the profile's own write deny on the account home is
+/// `launch.rs`'s tests' (review A L-4).
 #[test]
 fn g2b_e_pa_17_a_chat_never_writes_the_account_home_or_its_home() {
     let ok = chat_line("claude-code");
