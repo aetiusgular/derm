@@ -295,7 +295,9 @@ starts_block() {
 	# and its own Codex home among its write roots, as every Codex chat
 	# `derm run` starts has; the helper refuses one with no Codex home. By $h,
 	# as the rest of the line: other blocks call this with their own.
-	chat() { as "$P" /usr/bin/sudo -n -- "$helper" --account "$I" --home "$h" --chat ci-m12 --chat-dir "$h/chats/ci-m12" --write-root "$h/projects/0123456789abcdef/home" --write-root "$h/projects/0123456789abcdef/codex" --store "$h/signin/codex" --plan "$T/cplan" -- "$LIB/bin/codex" chat-started 2>&1; }
+	# G2b decision 40 (b) (L-F; changed set-up, recorded): the project's write
+	# root is its working folder, never its home, which the helper refuses.
+	chat() { as "$P" /usr/bin/sudo -n -- "$helper" --account "$I" --home "$h" --chat ci-m12 --chat-dir "$h/chats/ci-m12" --write-root "$h/projects/0123456789abcdef/work" --write-root "$h/projects/0123456789abcdef/codex" --store "$h/signin/codex" --plan "$T/cplan" -- "$LIB/bin/codex" chat-started 2>&1; }
 	starts() { # $1 what, $2 run|refuse, $3 the refusal's words
 		local out code m want
 		for m in login chat; do

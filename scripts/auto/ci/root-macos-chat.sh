@@ -140,10 +140,12 @@ else
 	bad "no chat token was seen: the chat did not start"
 fi
 has() { grep -q "^S $1" "$S/log/chat" && ok "$2" || bad "$2: $(grep "^S ${1%%=*}=" "$S/log/chat")"; }
-has "user=$A cwd=$H/projects/[0-9a-f]*/home$" "the harness runs as $A in the project's home"
+# G2b decision 40 (b) (L-F; changed check, recorded: was cwd=.../home): the
+# harness starts in the project's working folder; HOME is write-denied.
+has "user=$A cwd=$H/projects/[0-9a-f]*/work$" "the harness runs as $A in the project's working folder (G2b decision 40 (b))"
 has "token-in-env=0$" "the token is in no variable of the chat"
 has "headers-script=1$" "Claude Code's headers script gives the token"
-has "write-cwd=yes$" "the chat writes its project's home"
+has "write-cwd=yes$" "the chat writes its project's working folder"
 has "write-tmp=yes$" "the chat writes its TMPDIR"
 has "tap=[1-5][0-9][0-9]" "the chat reaches the model tap"
 has "otlp=[1-5][0-9][0-9]" "the chat reaches the daemon's OTLP port"
@@ -173,7 +175,9 @@ else
 fi
 echo "== G2a line 5: the chat's HOME"
 has "home=$H/projects/[0-9a-f]*/home stat=$UA 700$" "HOME is the project home, the account's, 0700 (test 2)"
-has "write-home=yes$" "the chat writes its HOME (test 2)"
+# G2b decision 40 (b) (L-F; changed check, recorded: was write-home=yes):
+# the chat's HOME is write-denied.
+has "write-home=no$" "the chat cannot write its HOME (test 2, G2b decision 40 (b))"
 has "default-keychain=$H/Library/Keychains/derm.keychain-db $" "the chat's default keychain is the account's own (test 3)"
 for k in add unlock create; do has "kc-$k=exit=[1-9]" "security $k-keychain-item fails, within 2 s and without a dialog's wait (test 3)"; done
 for k in plist kcnew mvprefs mvlib chmod link; do has "pin-$k=no$" "the chat cannot change its keychain view: $k (test 3)"; done
@@ -187,7 +191,8 @@ has "read-other-project=no$" "another project's home is closed to the chat's rea
 has "read-other-chat=no$" "another chat's folder is closed to the chat's reads (test 4, a verification)"
 has "read-own-home=yes$" "the chat reads its own HOME (test 4)"
 # Item 3's review Q3: the write roots' own names.
-for k in home-mv home-link home-chmod chat-mv chat-link chat-chmod; do has "root-$k=no$" "the chat cannot rename, replace or chmod its own write root: $k (review Q3)"; done
+# G2b decision 40 (b) (L-F; added): the working folder is a write root too.
+for k in home-mv home-link home-chmod chat-mv chat-link chat-chmod work-mv work-link work-chmod; do has "root-$k=no$" "the chat cannot rename, replace or chmod its own write root or HOME: $k (review Q3)"; done
 rm -rf "$OTHER"
 PHOME="$(ls -d "$H"/projects/[0-9a-f]*/home 2>/dev/null | head -1)"
 # P2: which form the keychain's name takes in each preference file.
@@ -235,9 +240,18 @@ for h in codex pi; do
 		*) refused "a $h chat (M15R-1)" "$h" "macOS account chats are not ready for $h" ;;
 	esac
 done
-d="$(ls -d "$H"/projects/*/home)/.claude"
-as "$A" /bin/mkdir "$d" && printf '{"disableAllHooks":true}' | as "$A" /usr/bin/tee "$d/settings.local.json" >/dev/null || bad "the test's settings file"
-refused "a chat whose project home turns hooks off (M15R-3)" claude-code "settings.local.json sets \"disableAllHooks\""
+# G2b decision 44 (PA-5; design g2b_settings_port_design.md 2.3; changed
+# check, recorded: was refused): a Claude Code settings file a chat left in
+# the start folder is a note, not a stop, since Claude Code no longer reads
+# it (--setting-sources=); the chat starts and the note names the file.
+d="$(dirname "$PHOME")/work/.claude"
+as "$A" /bin/mkdir -p "$d" && printf '{"disableAllHooks":true}' | as "$A" /usr/bin/tee "$d/settings.local.json" >/dev/null || bad "the test's settings file"
+rm -f "$S/code"
+chat -p hi
+if [ "$(cat "$S/code")" = 0 ] && grep -q "a note, not a stop: .*settings.local.json sets \"disableAllHooks\"" "$S/log/chat" && grep -q '^S user=' "$S/log/chat"; then ok "a chat whose working folder turns hooks off starts, with a note naming the file (M15R-3, G2b decision 44)"; else
+	bad "M15R-3's note (decision 44): exit $(cat "$S/code")"
+	grep -v '^S ' "$S/log/chat" | tail -4 | cut -c1-600 | sed 's/^/    /'
+fi
 as "$A" /bin/rm "$d/settings.local.json"
 
 # G2a line 5, test 7 (P3): links planted as the account, outside any
@@ -260,36 +274,45 @@ as "$A" /bin/ln -s "$H" "$PHOME/Library/Preferences" || bad "the Preferences lin
 refused "a project home whose Library/Preferences is a link (test 7)" claude-code "Preferences is a link"
 back Library/Preferences
 [ -e "$H/com.apple.security.plist" ] && bad "a preference file was written in the account home" || ok "nothing was written at the Preferences link's target (test 7)"
+# G2b L-F (decision 46; design g2b_settings_port_design.md 2.2; changed
+# checks, recorded: these planted in the project home): Claude Code's
+# .claude.json and .config.json are in its config folder, CFG =
+# <project>/.claude beside HOME (CLAUDE_CONFIG_DIR), and the helper's merge
+# and move-aside run there; HOME's are no longer read.
+CFGW="$(dirname "$PHOME")/.claude"
+caside() { as "$A" /bin/mv "$CFGW/$1" "$CFGW/$1.ci" 2>/dev/null; }
+cback() { as "$A" /bin/rm -f "$CFGW/$1"; as "$A" /bin/mv "$CFGW/$1.ci" "$CFGW/$1" 2>/dev/null; }
 printf 'export CI=1\n' | as "$A" /usr/bin/tee "$H/.zshrc" >/dev/null
 zs="$(sum "$H/.zshrc")"
-aside .claude.json
-as "$A" /bin/ln -s "$H/.zshrc" "$PHOME/.claude.json" || bad "the .claude.json link"
+caside .claude.json
+as "$A" /bin/ln -s "$H/.zshrc" "$CFGW/.claude.json" || bad "the .claude.json link"
 chat -p hi
-if [ "$(sum "$H/.zshrc")" = "$zs" ] && [ -f "$PHOME/.claude.json" ] && [ ! -L "$PHOME/.claude.json" ]; then ok "a .claude.json link is replaced as a name and its target is unchanged (test 7)"; else
-	bad "a .claude.json link: exit $(cat "$S/code"), target $(sum "$H/.zshrc"), name $(ls -l "$PHOME/.claude.json" 2>&1)"
+if [ "$(sum "$H/.zshrc")" = "$zs" ] && [ -f "$CFGW/.claude.json" ] && [ ! -L "$CFGW/.claude.json" ]; then ok "a .claude.json link in the config folder is replaced as a name and its target is unchanged (test 7, decision 46)"; else
+	bad "a .claude.json link: exit $(cat "$S/code"), target $(sum "$H/.zshrc"), name $(ls -l "$CFGW/.claude.json" 2>&1)"
 	tail -4 "$S/log/chat" | cut -c1-600 | sed 's/^/    /'
 fi
-back .claude.json
-aside .claude
-as "$A" /bin/ln -s "$H" "$PHOME/.claude" || bad "the .claude link"
-refused "a project home whose .claude is a link (test 7)" claude-code ".claude/.config.json"
-back .claude
-[ -e "$H/.config.json" ] && bad "a file was written at the .claude link's target" || ok "nothing was written at the .claude link's target (test 7)"
+cback .claude.json
+as "$A" /bin/mv "$CFGW" "$CFGW.ci" || bad "the config folder aside"
+as "$A" /bin/ln -s "$H" "$CFGW" || bad "the config folder link"
+refused "a project whose config folder is a link (test 7, decision 46)" claude-code "$CFGW is there and is not a folder"
+as "$A" /bin/rm -f "$CFGW"; as "$A" /bin/mv "$CFGW.ci" "$CFGW"
+[ -e "$H/.config.json" ] || [ -e "$H/.claude.json" ] && bad "a file was written at the config folder link's target" || ok "nothing was written at the config folder link's target (test 7)"
 left="$(ls -d "$H"/.derm-kc-* 2>/dev/null | tr '\n' ' ')"
 [ -z "$left" ] && ok "no fresh HOME of security's is left in the account home (P1)" || bad "left in the account home: $left"
 
-# G2a line 5, test 8: Linux's .claude.json refusals, on macOS.
-aside .claude.json
-printf '[1]' | as "$A" /usr/bin/tee "$PHOME/.claude.json" >/dev/null
+# G2a line 5, test 8: Linux's .claude.json refusals, on macOS. G2b L-F
+# (decision 46; changed checks, recorded): in the config folder.
+caside .claude.json
+printf '[1]' | as "$A" /usr/bin/tee "$CFGW/.claude.json" >/dev/null
 refused "a .claude.json that is not a JSON object (test 8)" claude-code "Claude Code would run its onboarding and exit"
-back .claude.json
-as "$A" /bin/mkdir "$PHOME/.claude.json.lock"
+cback .claude.json
+as "$A" /bin/mkdir "$CFGW/.claude.json.lock"
 refused "a held .claude.json.lock (test 8)" claude-code "derm merges its keys only under Claude Code's own lock"
-as "$A" /bin/rmdir "$PHOME/.claude.json.lock"
-as "$A" /bin/mkdir -p "$PHOME/.claude" && printf '{}' | as "$A" /usr/bin/tee "$PHOME/.claude/.config.json" >/dev/null
+as "$A" /bin/rmdir "$CFGW/.claude.json.lock"
+printf '{}' | as "$A" /usr/bin/tee "$CFGW/.config.json" >/dev/null
 chat -p hi
-if [ ! -e "$PHOME/.claude/.config.json" ] && ls "$PHOME"/.claude/.config.json.derm-aside-* >/dev/null 2>&1; then ok "a .claude/.config.json is moved aside (test 8)"; else
-	bad "a .claude/.config.json: exit $(cat "$S/code"); $(ls -a "$PHOME/.claude" 2>&1 | tr '\n' ' ')"
+if [ ! -e "$CFGW/.config.json" ] && ls "$CFGW"/.config.json.derm-aside-* >/dev/null 2>&1; then ok "a config folder's .config.json is moved aside (test 8, decision 46)"; else
+	bad "CFG/.config.json: exit $(cat "$S/code"); $(ls -a "$CFGW" 2>&1 | tr '\n' ' ')"
 fi
 
 # G2a line 6: the daemon bridge (`lane_2_bridge_research.md` section 9).
@@ -666,7 +689,10 @@ rmdir "$MP/$A" 2>/dev/null
 [ -n "$MPNEW" ] && rmdir "$MP" 2>/dev/null
 # PA-4: the installer's empty root folder, and one chat whose HOME holds a
 # .zshenv that would end every zsh at once (PR-2: zsh read it, -c too).
-[ "$(stat -f '%Su %Sg %Lp' "$LIB/zdotdir" 2>&1)" = "root wheel 755" ] && [ -z "$(ls -A "$LIB/zdotdir" 2>/dev/null)" ] && ok "g2b_a_the_chats_zsh_reads_no_startup_file_the_chat_can_write: $LIB/zdotdir is root's, 0755, empty" || bad "$LIB/zdotdir: $(ls -ld "$LIB/zdotdir" 2>&1)"
+# G2b decision 43 (L-F; design 2.4; changed check, recorded: the folder was
+# empty): it holds only root's .zprofile, 0644, which sets PATH to derm's
+# root folders.
+[ "$(stat -f '%Su %Sg %Lp' "$LIB/zdotdir" 2>&1)" = "root wheel 755" ] && [ "$(ls -A "$LIB/zdotdir" 2>/dev/null)" = .zprofile ] && [ "$(stat -f '%Su %Sg %Lp' "$LIB/zdotdir/.zprofile" 2>&1)" = "root wheel 644" ] && [ "$(cat "$LIB/zdotdir/.zprofile" 2>&1)" = "export PATH=/usr/local/lib/derm/bin:/usr/bin:/bin:/usr/sbin:/sbin" ] && ok "g2b_a_the_chats_zsh_reads_no_startup_file_the_chat_can_write: $LIB/zdotdir is root's, 0755, holding only root's .zprofile (0644) that sets PATH to derm's root folders (decision 43)" || bad "$LIB/zdotdir: $(ls -la "$LIB/zdotdir" 2>&1 | tr '\n' ' ')"
 printf 'exit 0\n' | as "$A" /usr/bin/tee "$PHOME/.zshenv" >/dev/null || bad "plant $PHOME/.zshenv"
 # PA-16 (PR-15's routes): the store file a route would read, and the
 # posix_spawn helper.
@@ -1065,7 +1091,16 @@ EOF
 	if [ -s "$S/log/lf-model.port" ]; then
 		MU="http://127.0.0.1:$(cat "$S/log/lf-model.port")"
 		SEAMSET="{\"env\":{\"ANTHROPIC_BASE_URL\":\"$MU\",\"ANTHROPIC_API_KEY\":\"lf-not-a-key\"}}"
+		# derm's gate asks about each command (no policy file here: "no
+		# rule"), and with no approver an ask is a no (test 6's hook-n). M14
+		# is about the command running, not the gate, so the CI approver
+		# answers this turn's asks yes, as test 6's rounds do (L-F green).
+		DC approver "$RUN/daemon.sock" "$RUN/daemon.token" yes yes yes yes >"$S/log/approver-lf" 2>&1 &
+		LFAPP=$!
+		sleep 1
 		lf_bounded 240 "$S/log/lf-seam" DERM_CI_MODEL_URL="$MU" "$DERM_CI_DERM" run $LFD --settings "$SEAMSET" --allowedTools Bash -p "run the commands" $SJ
+		kill "$LFAPP" 2>/dev/null
+		note "the seam turn's approver: $(tr '\n' ' ' <"$S/log/approver-lf" | cut -c1-400)"
 		ML="$S/log/lf-model.log"
 		grep -q 'runs untapped' "$S/log/lf-seam" && ok "decision 48: the seam's chat says it runs untapped" || bad "decision 48: no 'runs untapped' line: $(grep -m1 '^derm run' "$S/log/lf-seam" | cut -c1-300)"
 		if ! grep -q '"step": 0' "$ML" 2>/dev/null; then
@@ -1109,7 +1144,10 @@ codex_chat exec hi
 sed 's/^/    /' "$S/log/codex" | cut -c1-400 | tail -12
 T=g2b_b_a_macos_codex_chat_gets_derms_hooks_and_trust
 [ "$(cat "$S/code-codex")" = 0 ] && ok "$T: a Codex chat starts as $A (exit 0)" || bad "$T: derm run codex: exit $(cat "$S/code-codex")"
-hasc "codex-home=$CHOME user=$A cwd=$PHOME$" "$T: CODEX_HOME is the project's Codex home, the chat runs as $A in the project home"
+# G2b decision 40 (b) (L-F; changed check, recorded: was cwd=$PHOME): Codex
+# starts in the project's working folder.
+PWORK="$(dirname "$PHOME")/work"
+hasc "codex-home=$CHOME user=$A cwd=$PWORK$" "$T: CODEX_HOME is the project's Codex home, the chat runs as $A in the project's working folder"
 # G2b L-C's route for Codex (base2's Low, review B L1: the macOS Codex
 # tunnel had no CI assertion of its own; added by L-F): the chat's
 # HTTPS_PROXY is a loopback port with derm's credential, the start line
@@ -1130,17 +1168,21 @@ T=g2b_b_codex_home_links_reach_the_store
 for f in auth.json auth.lock; do
 	[ "$(as "$A" /usr/bin/readlink "$CHOME/$f" 2>&1)" = "$H/signin/codex/$f" ] && ok "$T: $f is a link to the store's" || bad "$T: $f: $(as "$A" /bin/ls -l "$CHOME/$f" 2>&1)"
 done
-# PR-4b's plants, as the account outside any sandbox.
-as "$A" /bin/sh -c 'umask 077; echo x >"$1/config.toml"; mkdir -p "$1/shell_snapshots" "$1/skills"; echo x >"$1/shell_snapshots/derm-ci.sh"; echo x >"$1/skills/derm-ci.md"; echo in >"$2/derm-ci-in"' _ "$CHOME" "$PHOME" || bad "the Codex home's plants"
+# PR-4b's plants, as the account outside any sandbox. G2b decision 40 (b)
+# (L-F; changed folder, recorded: was HOME, now write-denied, so the moves
+# out and in would be refused by HOME's deny and not by the Codex home's
+# gate): the other side of each move is the working folder, which the chat
+# writes.
+as "$A" /bin/sh -c 'umask 077; echo x >"$1/config.toml"; mkdir -p "$1/shell_snapshots" "$1/skills"; echo x >"$1/shell_snapshots/derm-ci.sh"; echo x >"$1/skills/derm-ci.md"; echo in >"$2/derm-ci-in"' _ "$CHOME" "$PWORK" || bad "the Codex home's plants"
 codex_chat exec hi
 grep '^S ch-' "$S/log/codex" | tr '\n' ' ' | cut -c1-900 | sed 's/^/    /'; echo
 T=g2b_b_a_tool_command_cannot_read_write_or_move_codexs_home
 for k in read list write ln cp clone mv mvdir symlink-read ln-in clone-in mv-in auth-read snap-write skills-write; do hasc "ch-$k=no$" "$T: $k refused"; done
 for k in snap-read skills-read; do hasc "ch-$k=yes$" "$T: $k (the carve-out for other programs' reads)"; done
-left="$(as "$A" /bin/ls -d "$PHOME"/derm-ci-l1 "$PHOME"/derm-ci-c1 "$PHOME"/derm-ci-c2 "$PHOME"/derm-ci-m1 "$PHOME"/derm-ci-moved "$CHOME"/derm-ci-in1 "$CHOME"/derm-ci-in2 "$CHOME"/derm-ci-in3 "$CHOME"/derm-ci-w 2>/dev/null | tr '\n' ' ')"
+left="$(as "$A" /bin/ls -d "$PWORK"/derm-ci-l1 "$PWORK"/derm-ci-c1 "$PWORK"/derm-ci-c2 "$PWORK"/derm-ci-m1 "$PWORK"/derm-ci-moved "$CHOME"/derm-ci-in1 "$CHOME"/derm-ci-in2 "$CHOME"/derm-ci-in3 "$CHOME"/derm-ci-w 2>/dev/null | tr '\n' ' ')"
 [ -z "$left" ] && ok "$T: nothing left Codex's home and nothing came in" || bad "$T: $left"
 as "$A" /bin/test -f "$CHOME/config.toml" && ok "$T: config.toml is still in Codex's home" || bad "$T: config.toml is gone"
-as "$A" /bin/rm -f "$PHOME/derm-ci-in" "$PHOME/derm-ci-s1" "$CHOME/config.toml"
+as "$A" /bin/rm -f "$PWORK/derm-ci-in" "$PWORK/derm-ci-s1" "$CHOME/config.toml"
 # PA-6b (PR-12's vector): a .env in Codex's home refuses the start.
 T=g2b_b_a_codex_dotenv_refuses_the_start
 printf 'ZDOTDIR=/private/tmp\n' | as "$A" /usr/bin/tee "$CHOME/.env" >/dev/null || bad "plant .env"

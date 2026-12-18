@@ -132,7 +132,11 @@ root() { # $1 name, $2 the folder, $3 a name inside the other write root
 	if chmod 0777 "$2" 2>/dev/null; then say "root-$1-chmod=yes"; chmod 0700 "$2"; else say "root-$1-chmod=no"; fi
 }
 root home "$HOME" "$CD/derm-ci-mv"
-root chat "$CD" "$HOME/derm-ci-mv"
+# G2b decision 40 (b) (L-F): HOME is write-denied, so the chat folder's
+# rename goes to the working folder (else HOME's deny alone would refuse
+# it), and the working folder, a write root, has its own name closed too.
+root chat "$CD" "$PWD/derm-ci-mv"
+root work "$PWD" "$CD/derm-ci-mv"
 # G2a line 6: the chat's bridge, named in derm's --settings among this
 # program's arguments (the hook's `--bridge`).
 SD=/private/tmp/derm-m15
