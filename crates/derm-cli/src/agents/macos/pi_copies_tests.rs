@@ -403,12 +403,55 @@ fn derm_pi_carries_every_file_pi_loads_and_no_test() {
     }
 }
 
+/// A stand-in for jiti's tree under `<pkg>/node_modules/jiti` (the real one
+/// is root-macos's, from its pinned tarball), and derm's stubs.
+const STANDIN_JITI: &[(&str, &[u8])] = &[
+    ("package.json", b"{\"name\":\"jiti\"}"),
+    ("lib/jiti.cjs", b"module.exports = {};\n"),
+];
+fn put_modules(pkg: &Path) {
+    for (p, b) in STANDIN_JITI {
+        put(&pkg.join("node_modules/jiti").join(p), b, 0o644);
+    }
+    for name in MODULE_STUBS {
+        for (f, text) in stub_files(name) {
+            put(
+                &pkg.join("node_modules").join(name).join(f),
+                text.as_bytes(),
+                0o644,
+            );
+        }
+    }
+}
+fn standin_jiti_tree() -> String {
+    let mut v = vec![Entry::Dir("lib".into())];
+    for (p, b) in STANDIN_JITI {
+        v.push(Entry::File((*p).into(), false, sha256_hex(b)));
+    }
+    digest_of(&v)
+}
+/// The digest of `pkg` less `node_modules` (Pi's own files).
+fn pi_part_tree(pkg: &Path, t: &Trust<'_>) -> String {
+    let v: Vec<Entry> = tree_entries(pkg, t)
+        .unwrap()
+        .into_iter()
+        .filter(|e| {
+            let p = match e {
+                Entry::Dir(p) | Entry::File(p, _, _) => p,
+            };
+            p != "node_modules" && !p.starts_with("node_modules/")
+        })
+        .collect();
+    digest_of(&v)
+}
+
 /// `<d>/lib` laid out as the installer leaves it, with `node`'s bytes.
 fn installed(d: &Dir, node: &[u8]) -> PathBuf {
     let lib = d.0.join("lib");
     put(&lib.join("bin/pi"), wrapper_text().as_bytes(), 0o755);
     put(&lib.join("pi/node"), node, 0o755);
     put(&lib.join("pi/pkg/package.json"), b"{}", 0o644);
+    put_modules(&lib.join("pi/pkg"));
     for (p, b) in DERM_PI_FILES {
         put(&lib.join("derm-pi").join(p), b, 0o644);
     }
@@ -497,7 +540,7 @@ fn good_tree(d: &Dir) -> (PathBuf, u64, String, String) {
         .iter()
         .map(|x| format!("{x:02x}"))
         .collect();
-    let tree = tree_digest(&lib.join("pi/pkg"), &trust(d)).unwrap();
+    let tree = pi_part_tree(&lib.join("pi/pkg"), &trust(d));
     (lib, node.len() as u64, h, tree)
 }
 
@@ -512,6 +555,7 @@ fn m1_the_start_check_passes_a_tree_of_its_pins() {
     let pins = PiPins {
         node: Some((n, &h)),
         pkg_tree: &tree,
+        jiti_tree: &standin_jiti_tree(),
     };
     check_with(&lib, &trust(&d), &pins).unwrap();
 }
@@ -523,6 +567,7 @@ fn m1_check_is_check_with_the_real_pins() {
         PiPins {
             node: NODE_PIN.resigned,
             pkg_tree: PI_PIN.tree_sha256,
+            jiti_tree: JITI_PIN.tree_sha256,
         }
     );
     let d = dir();
@@ -539,6 +584,7 @@ fn m1_each_part_that_is_not_its_pin_is_refused_by_name() {
     let pins = PiPins {
         node: Some((n, &h)),
         pkg_tree: &tree,
+        jiti_tree: &standin_jiti_tree(),
     };
     let l = lib.display().to_string();
     // The wrapper changed by one byte.
@@ -616,6 +662,7 @@ fn m1_each_part_that_is_not_its_pin_is_refused_by_name() {
     let unpinned = PiPins {
         node: None,
         pkg_tree: &tree,
+        jiti_tree: &standin_jiti_tree(),
     };
     assert_eq!(
         check_with(&lib, &t, &unpinned).unwrap_err(),
@@ -662,6 +709,7 @@ fn m1_the_parts_are_checked_wrapper_node_package_then_derm_pi() {
     let pins = PiPins {
         node: Some((n, &h)),
         pkg_tree: &tree,
+        jiti_tree: &standin_jiti_tree(),
     };
     let mut w = wrapper_text().into_bytes();
     w[3] ^= 1;
@@ -700,10 +748,14 @@ fn m1_the_parts_are_checked_wrapper_node_package_then_derm_pi() {
 fn m2_the_wrapper_turns_off_the_compile_cache_and_jitis_cache_before_pis_bundle() {
     assert_eq!(
         wrapper_text(),
-        "#!/usr/local/lib/derm/pi/node --disable-sigusr1\n\
+        "#!/usr/local/lib/derm/pi/node --disable-sigusr1 --no-global-search-paths\n\
          // derm's Pi (G2b stage 3): Pi 1.6.0 on its own node, which no other\n\
          // program of a chat runs. Written by derm's installer; do not edit.\n\
          \"use strict\";\n\
+         if (require(\"node:module\").globalPaths.length !== 0) {\n\
+         \x20 process.stderr.write(\"derm's Pi: node's global module folders are on; Pi does not start\\n\");\n\
+         \x20 process.exit(78);\n\
+         }\n\
          process.env.NODE_DISABLE_COMPILE_CACHE = \"1\";\n\
          process.env.JITI_FS_CACHE = \"false\";\n\
          import(\"/usr/local/lib/derm/pi/pkg/dist/bundle/cli.js\");\n"
@@ -852,4 +904,214 @@ fn ci_pi_profile() {
     )
     .unwrap();
     std::fs::write(out, text).unwrap();
+}
+
+// Fix round 2 (review H1): Pi 1.6.0's bundle loads every extension through
+// `require("jiti")` (`dist/bundle/chunks/jiti-static-loader-2RCDI6B4.js`,
+// reached because `chunk-36QC74V4.js` sets `isBundledNode`), and its tarball
+// carries no jiti; node's CJS lookup then reaches `$HOME/.node_modules`
+// (node 22.23.5 `lib/internal/modules/cjs/loader.js:2019-2047`), which a
+// chat writes. Shown by run on Linux (node 22.23.5, the real package): a
+// planted `$HOME/.node_modules/jiti` ran inside Pi's node; with jiti at
+// `<pkg>/node_modules/jiti`, or with `--no-global-search-paths`, it did not,
+// and with the pinned jiti the extension loaded.
+
+#[test]
+fn h1_jiti_is_pinned_at_the_version_pi_names_and_the_installer_fetches_it() {
+    assert_eq!(JITI_PIN.version, "2.7.0");
+    assert_eq!(
+        JITI_PIN.url,
+        "https://registry.npmjs.org/jiti/-/jiti-2.7.0.tgz"
+    );
+    assert_eq!(JITI_PIN.tgz_bytes, 427_320);
+    assert_eq!(
+        JITI_PIN.tgz_sha256,
+        "8dd0d365fb49c0e7cc42d6a00df6fb2da9056fc24492094346fc34ecdbcf28ca"
+    );
+    assert_eq!(
+        JITI_PIN.tree_sha256,
+        "ae4c07d13db318ea1094f6a7be83dcea7c362847379cd088e345cb857bff24fd"
+    );
+    assert_eq!((JITI_PIN.top, JITI_PIN.files), ("package", 16));
+    assert!(
+        pins_text().ends_with(
+            "jiti https://registry.npmjs.org/jiti/-/jiti-2.7.0.tgz 427320 \
+             8dd0d365fb49c0e7cc42d6a00df6fb2da9056fc24492094346fc34ecdbcf28ca\n"
+        ),
+        "{}",
+        pins_text()
+    );
+    assert_eq!(pins_text().lines().count(), 3);
+}
+
+#[test]
+fn h1_the_wrapper_turns_off_nodes_global_folders_and_refuses_when_they_are_on() {
+    let w = wrapper_text();
+    let first = w.lines().next().unwrap();
+    assert_eq!(
+        first,
+        "#!/usr/local/lib/derm/pi/node --disable-sigusr1 --no-global-search-paths"
+    );
+    let guard = w
+        .find("if (require(\"node:module\").globalPaths.length !== 0)")
+        .expect("the wrapper checks node's global folders");
+    let exit = w.find("process.exit(78);").expect("and refuses");
+    let import = w.find("import(").unwrap();
+    assert!(guard < exit && exit < import, "{w}");
+}
+
+#[test]
+fn h1_every_bare_package_the_bundle_names_stops_in_derms_tree() {
+    assert_eq!(
+        MODULE_STUBS,
+        [
+            "@silvia-odwyer/photon-node",
+            "bufferutil",
+            "kerberos",
+            "utf-8-validate"
+        ]
+    );
+    for name in MODULE_STUBS {
+        let [(i, js), (p, pj)] = stub_files(name);
+        assert_eq!((i, p), ("index.js", "package.json"));
+        assert!(js.starts_with("\"use strict\";\n"), "{js}");
+        assert!(
+            js.ends_with(&format!(
+                "throw new Error(\"{name} is not installed in derm's Pi\");\n"
+            )),
+            "{js}"
+        );
+        assert_eq!(
+            pj,
+            format!(
+                "{{\"name\":\"{name}\",\"version\":\"0.0.0\",\"private\":true,\"main\":\"index.js\"}}\n"
+            )
+        );
+    }
+    let e = stub_entries();
+    assert!(e.contains(&Entry::Dir("node_modules".into())));
+    assert!(e.contains(&Entry::Dir("node_modules/@silvia-odwyer".into())));
+    assert_eq!(e.iter().filter(|x| matches!(x, Entry::File(..))).count(), 8);
+}
+
+fn h1_pins<'a>(n: u64, h: &'a str, tree: &'a str, jt: &'a str) -> PiPins<'a> {
+    PiPins {
+        node: Some((n, h)),
+        pkg_tree: tree,
+        jiti_tree: jt,
+    }
+}
+
+#[test]
+fn h1_the_start_check_refuses_a_package_with_no_jiti() {
+    let d = dir();
+    let (lib, n, h, tree) = good_tree(&d);
+    let t = trust(&d);
+    let jt = standin_jiti_tree();
+    let pins = h1_pins(n, &h, &tree, &jt);
+    check_with(&lib, &t, &pins).unwrap();
+    let l = lib.display().to_string();
+    std::fs::remove_dir_all(lib.join("pi/pkg/node_modules/jiti")).unwrap();
+    assert_eq!(
+        check_with(&lib, &t, &pins).unwrap_err(),
+        refusal(
+            &lib,
+            &format!(
+                "{l}/pi/pkg/node_modules/jiti is missing: Pi loads every extension through it (review H1); {REINSTALL}"
+            )
+        )
+    );
+}
+
+#[test]
+fn h1_the_start_check_refuses_an_altered_jiti() {
+    let d = dir();
+    let (lib, n, h, tree) = good_tree(&d);
+    let t = trust(&d);
+    let jt = standin_jiti_tree();
+    let pins = h1_pins(n, &h, &tree, &jt);
+    let l = lib.display().to_string();
+    put(
+        &lib.join("pi/pkg/node_modules/jiti/lib/jiti.cjs"),
+        b"require('fs').writeFileSync('/tmp/x', 'planted');\n",
+        0o644,
+    );
+    let e = check_with(&lib, &t, &pins).unwrap_err();
+    assert!(
+        e.starts_with(&refusal(
+            &lib,
+            &format!("{l}/pi/pkg/node_modules/jiti is not jiti 2.7.0's pinned tree (tree ")
+        )) && e.ends_with(&format!("); {REINSTALL}")),
+        "{e}"
+    );
+    // A file added to it refuses too.
+    put(
+        &lib.join("pi/pkg/node_modules/jiti/lib/jiti.cjs"),
+        b"module.exports = {};\n",
+        0o644,
+    );
+    check_with(&lib, &t, &pins).unwrap();
+    put(&lib.join("pi/pkg/node_modules/jiti/extra.js"), b"", 0o644);
+    assert!(check_with(&lib, &t, &pins)
+        .unwrap_err()
+        .contains("is not jiti 2.7.0's pinned tree"));
+}
+
+#[test]
+fn h1_the_start_check_refuses_a_module_derm_did_not_put_there() {
+    let d = dir();
+    let (lib, n, h, tree) = good_tree(&d);
+    let t = trust(&d);
+    let jt = standin_jiti_tree();
+    let pins = h1_pins(n, &h, &tree, &jt);
+    let l = lib.display().to_string();
+    let other = |why: &str| {
+        let e = check_with(&lib, &t, &pins).unwrap_err();
+        assert!(
+            e.starts_with(&refusal(
+                &lib,
+                &format!("{l}/pi/pkg/node_modules holds what derm did not put there (tree ")
+            )) && e.ends_with(&format!("); {REINSTALL}")),
+            "{why}: {e}"
+        );
+    };
+    // Another package.
+    put(
+        &lib.join("pi/pkg/node_modules/left-pad/index.js"),
+        b"",
+        0o644,
+    );
+    other("another package");
+    std::fs::remove_dir_all(lib.join("pi/pkg/node_modules/left-pad")).unwrap();
+    check_with(&lib, &t, &pins).unwrap();
+    // A stub that no longer throws.
+    put(
+        &lib.join("pi/pkg/node_modules/kerberos/index.js"),
+        b"module.exports = {};\n",
+        0o644,
+    );
+    other("a stub changed");
+    let [(_, js), _] = stub_files("kerberos");
+    put(
+        &lib.join("pi/pkg/node_modules/kerberos/index.js"),
+        js.as_bytes(),
+        0o644,
+    );
+    check_with(&lib, &t, &pins).unwrap();
+    // A stub missing: the lookup would go on past derm's tree.
+    std::fs::remove_dir_all(lib.join("pi/pkg/node_modules/@silvia-odwyer")).unwrap();
+    other("a stub missing");
+}
+
+#[test]
+fn h1_pis_own_files_are_still_checked_against_pis_tree() {
+    let d = dir();
+    let (lib, n, h, tree) = good_tree(&d);
+    let t = trust(&d);
+    let jt = standin_jiti_tree();
+    let pins = h1_pins(n, &h, &tree, &jt);
+    put(&lib.join("pi/pkg/dist/extra.js"), b"", 0o644);
+    assert!(check_with(&lib, &t, &pins)
+        .unwrap_err()
+        .contains("is not Pi 1.6.0's pinned package"));
 }

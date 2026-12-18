@@ -104,6 +104,92 @@ pub(crate) const PI_PIN: TreePin = TreePin {
     version: "1.6.0",
 };
 
+/// `jiti` 2.7.0, the version Pi 1.6.0's `package.json` pins exactly (V: the
+/// registry's `dependencies.jiti` = "2.7.0" for
+/// `@earendil-works/pi-coding-agent@1.6.0`). Pi's bundle marks itself
+/// `isBundledNode` (`dist/bundle/chunks/chunk-36QC74V4.js`), so every
+/// extension, derm-pi's gate among them, loads through
+/// `chunks/jiti-static-loader-2RCDI6B4.js`, which is
+/// `createRequire(import.meta.url)("jiti")`, and the tarball carries no
+/// `jiti` (review H1). Installed at `<pkg>/node_modules/jiti`, the first
+/// folder node's lookup reaches from `dist/bundle/chunks` that holds it
+/// (V: the registry's tarball, sha512 = its `dist.integrity`
+/// `AC/7JofJ…bKbNgQ==`; 16 regular files under `package/`, no dependency).
+pub(crate) const JITI_PIN: TreePin = TreePin {
+    url: "https://registry.npmjs.org/jiti/-/jiti-2.7.0.tgz",
+    tgz_bytes: 427_320,
+    tgz_sha256: "8dd0d365fb49c0e7cc42d6a00df6fb2da9056fc24492094346fc34ecdbcf28ca",
+    top: "package",
+    tree_sha256: "ae4c07d13db318ea1094f6a7be83dcea7c362847379cd088e345cb857bff24fd",
+    files: 16,
+    version: "2.7.0",
+};
+
+/// The other packages Pi 1.6.0's bundle names by a bare specifier and does
+/// not carry (V: every `require`/`import()` of a non-built-in name in
+/// `dist/bundle`, read; review H1), each loaded in a `try` that carries on
+/// without it: `@silvia-odwyer/photon-node` (image resizing, `import()`),
+/// `kerberos` (Negotiate proxy auth, `import()`), `bufferutil` and
+/// `utf-8-validate` (ws's speed-ups, `require` unless `WS_NO_*`). derm puts
+/// a stub of each at `<pkg>/node_modules/<name>` that throws, so node's
+/// lookup stops in derm's pinned tree and never reaches a copy elsewhere on
+/// the Mac (`/usr/local/lib/node_modules`, `/node_modules`, …): the feature
+/// is off, as with the bare package. `@aws-sdk/signature-v4-crt` is only
+/// named in an error's text (nothing loads it) and `typebox/*` only in the
+/// text of generated code, so neither needs one.
+pub(crate) const MODULE_STUBS: [&str; 4] = [
+    "@silvia-odwyer/photon-node",
+    "bufferutil",
+    "kerberos",
+    "utf-8-validate",
+];
+
+/// A stub's two files (relative to its folder, text): a CommonJS
+/// `package.json` and an `index.js` that throws, for `require` and
+/// `import()` alike.
+pub(crate) fn stub_files(name: &str) -> [(&'static str, String); 2] {
+    [
+        (
+            "index.js",
+            format!(
+                "\"use strict\";\n\
+                 // derm's Pi (G2b stage 3): Pi 1.6.0 loads {name} if it can; derm does\n\
+                 // not install it, and this file ends node's lookup in derm's tree.\n\
+                 throw new Error({:?});\n",
+                format!("{name} is not installed in derm's Pi")
+            ),
+        ),
+        (
+            "package.json",
+            format!("{{\"name\":{name:?},\"version\":\"0.0.0\",\"private\":true,\"main\":\"index.js\"}}\n"),
+        ),
+    ]
+}
+
+/// The entries the stubs make under `node_modules` (with `node_modules`
+/// itself and every folder above a stub), as [`tree_entries`] reads them.
+pub(crate) fn stub_entries() -> Vec<Entry> {
+    let mut v = vec![Entry::Dir("node_modules".into())];
+    for name in MODULE_STUBS {
+        let base = format!("node_modules/{name}");
+        if let Some((scope, _)) = name.split_once('/') {
+            let d = Entry::Dir(format!("node_modules/{scope}"));
+            if !v.contains(&d) {
+                v.push(d);
+            }
+        }
+        v.push(Entry::Dir(base.clone()));
+        for (f, text) in stub_files(name) {
+            v.push(Entry::File(
+                format!("{base}/{f}"),
+                false,
+                sha256_hex(text.as_bytes()),
+            ));
+        }
+    }
+    v
+}
+
 /// The official node's entitlements, in its blob's order (V: read from
 /// node 22.23.5 darwin-arm64's embedded entitlements, `pi_fixtures`; the
 /// Pi design 5.2 read the same set with `codesign` on CI).
@@ -620,7 +706,10 @@ pub(crate) fn check(lib: &Path, t: &Trust<'_>) -> Result<(), String> {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct PiPins<'a> {
     pub node: Option<(u64, &'a str)>,
+    /// Pi's own files: the package less `node_modules`.
     pub pkg_tree: &'a str,
+    /// `node_modules/jiti`'s tree (review H1).
+    pub jiti_tree: &'a str,
 }
 
 impl PiPins<'static> {
@@ -628,6 +717,7 @@ impl PiPins<'static> {
         PiPins {
             node: NODE_PIN.resigned,
             pkg_tree: PI_PIN.tree_sha256,
+            jiti_tree: JITI_PIN.tree_sha256,
         }
     }
 }
