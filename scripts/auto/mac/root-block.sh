@@ -611,7 +611,7 @@ rm -f -- "$kt"
 
 # G2a line 6: a pin still at its placeholder (all zeros, before the CI run
 # that makes the artifact) is never installed on a person's Mac.
-PIN_COMMIT='bfc3a73e9b12026ea7417cd7ca58c4070f275f21'
+PIN_COMMIT='958469d5197920f9da32c6d44f8a44844c56ab39'
 case $PIN_COMMIT in
 0000000000000000000000000000000000000000) [ "$CI" = 1 ] || stop "the g2a-bridge pin is still its placeholder; this block is not the one to run" ;;
 esac
@@ -1372,10 +1372,10 @@ exit 1
 DERM_EOF
 cat >"$t/g2a-bridge.pin" <<'DERM_EOF'
 repo opone111/derm
-commit bfc3a73e9b12026ea7417cd7ca58c4070f275f21
-artifact 17245915272
-bytes 15840251
-sha256 39f87aaa5382d9f720c83a2f19f9ed6b986a4ae7a6744113d258e86e9b8df8cb
+commit 958469d5197920f9da32c6d44f8a44844c56ab39
+artifact 17292255966
+bytes 15846009
+sha256 25c41ca73fe1bc703680df6104264a4698390929b9ca757a1dde770f44ef426b
 DERM_EOF
 cat >"$t/inventory.sh" <<'DERM_EOF'
 # shellcheck shell=sh
