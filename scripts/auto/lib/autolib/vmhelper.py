@@ -192,13 +192,14 @@ class Helper:
         self.gone = gone or (lambda: False)
         self.env = {"PATH": PATH, "LANG": "C.UTF-8", "HOME": state, "INCUS_CONF": os.path.join(state, "incus")}
 
-    def _call(self, args, timeout=600, stdin=None, out=None, out_cap=MAX_OUT, check=True):
+    def _call(self, args, timeout=600, stdin=None, out=None, out_cap=MAX_OUT, check=True, err=None):
         """incus with args, in its own process group, its streams pumped with
-        caps; killed with its group on a timeout, a cap or an error."""
+        caps; killed with its group on a timeout, a cap or an error. Its
+        stderr goes to `err`, else to the caller's."""
         p = subprocess.Popen([self.incus, *args], stdin=subprocess.PIPE if stdin is not None else subprocess.DEVNULL,
                              stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=self.env, start_new_session=True)
         sink_out = Capped(out if out is not None else self.err, out_cap)
-        sink_err = Capped(self.err, MAX_ERR)
+        sink_err = Capped(err if err is not None else self.err, MAX_ERR)
         errs = []
 
         def pump(src, sink):
@@ -275,7 +276,17 @@ class Helper:
         return 0
 
     def stop(self):
-        self._call(["stop", self.vm, "--force"], timeout=T_STOP, check=False)
+        """May fail on purpose (a VM already stopped): incus's own words then go
+        out marked as allowed, not as a bare error (Tony's sitting, 19 Dec)."""
+        said = io.BytesIO()
+        rc = self._call(["stop", self.vm, "--force"], timeout=T_STOP, check=False, err=said)
+        mark = b"auto-vm: incus stop (exit %d; allowed to fail, as when the VM is not running): " % rc
+        lines = said.getvalue().splitlines()
+        if lines:
+            try:
+                self.err.write(b"".join(mark + x + b"\n" for x in lines))
+            except OSError:
+                pass  # the caller has gone; the stop itself is done
         return 0
 
     def restore(self, snap):

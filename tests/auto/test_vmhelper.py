@@ -143,8 +143,8 @@ class Helper(unittest.TestCase):
         err = self.err.getvalue().decode()
         lines = err.splitlines()
         self.assertNotIn("Error: The instance is already stopped", lines)
-        self.assertTrue(any(x.startswith("auto-vm: ") and "expected" in x and x.endswith("Error: The instance is already stopped")
-                            for x in lines), err)
+        marked = "auto-vm: incus stop (exit 1; allowed to fail, as when the VM is not running): "
+        self.assertIn(marked + "Error: The instance is already stopped", lines)
         self.assertIn("Error: snapshot gone", lines)  # a call whose failure matters keeps its own words
 
     def test_status_prints_the_vms_state(self):
