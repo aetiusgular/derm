@@ -140,6 +140,34 @@ class Notes(unittest.TestCase):
         for line in out.splitlines():
             self.assertTrue(line.startswith("  note: undo: "), line)
 
+    def test_review_l2_json_values_basic_auth_and_slashed_base64_are_redacted(self):
+        # Fix round 3, review L2: a quote after the key, `Authorization:
+        # Basic`, and base64 that `/` breaks into runs under 32 characters.
+        b64 = "dGhpcyBpcyBhIHNlY3JldA/aGVsbG8gd29ybGQgdGhpcw/c29tZXRoaW5nZWxzZQ=="
+        text = (
+            '{"token":"abcd1234secretvalue"}\n'
+            "{'password': 'pa55word99x'}\n"
+            '"secret" = "s3cr3tvalue77"\n'
+            "curl: Authorization: Basic dXNlcjpwYXNz\n"
+            f"key {b64} end\n"
+            "undo with: sudo /usr/local/lib/derm/agent-user/uninstall.sh --account cim15\n"
+        )
+        out = self.notes("install", text)
+        for secret in (
+            "abcd1234secretvalue",
+            "pa55word99x",
+            "s3cr3tvalue77",
+            "dXNlcjpwYXNz",
+            "dGhpcyBpcyBhIHNlY3JldA",
+            "aGVsbG8gd29ybGQgdGhpcw",
+            "c29tZXRoaW5nZWxzZQ",
+        ):
+            self.assertNotIn(secret, out)
+        # A long absolute path is not a secret and stays readable.
+        self.assertIn("sudo /usr/local/lib/derm/agent-user/uninstall.sh --account cim15", out)
+        self.assertIn(" end", out)
+        self.assertEqual(len(out.splitlines()), 6)
+
     def test_control_characters_go(self):
         out = self.notes("install", b"a\x1b[31mred\x07\x00b\r\nnext\n")
         self.assertNotIn("\x1b", out)
@@ -193,23 +221,43 @@ class Cleanup(unittest.TestCase):
         self.log.write_text("")
         self.s = self.d / "s"
         self.s.mkdir()
+        self.glog = self.d / "glog"
+        self.glog.write_text("")
 
     def undo(self, code=1):
         u = self.lib / "agent-user/uninstall.sh"
         u.write_text(UNDO.format(log=self.log, code=code))
         u.chmod(0o755)
 
-    def cleanup(self, tried_a, tried_b, accounts="", daemon=""):
+    def cleanup(self, tried_a, tried_b, accounts="", daemon="", gate="yes", extra=""):
+        # Fix round 3 (review L1): the clean-up runs derm's undo only when
+        # /usr/local, /usr/local/lib, $LIB, $LIB/agent-user and the program
+        # are each root's alone (root_alone). This folder is the test's, not
+        # root's, so these tests answer for root_alone with a stand-in that
+        # logs what it was asked (gate="yes" or "no"); gate="" keeps the
+        # script's own check.
+        stub = ""
+        if gate:
+            stub = 'root_alone() { echo "root_alone $*" >>"$T_GLOG"; [ "$T_GATE" = yes ] || { echo "$1 is not root\'s (owner uid 501)"; return 1; }; }\n'
         body = (
             STUBS
+            + stub
             + f'LIB="{self.lib}" SLUG=cim15 A=derm-cim15 P=derm-runner S="{self.s}"\n'
             + f'SWITCH="{self.d}/switch" DAEMON="{daemon}"\n'
             + f"TRIED_A={tried_a} TRIED_B={tried_b}\n"
+            + extra
             + "cleanup\n"
         )
         p = bash(
             body,
-            {"T_LOG": str(self.log), "T_ACCOUNTS": accounts, "T_AUID": "502", "T_PUID": "502"},
+            {
+                "T_LOG": str(self.log),
+                "T_ACCOUNTS": accounts,
+                "T_AUID": "502",
+                "T_PUID": "502",
+                "T_GLOG": str(self.glog),
+                "T_GATE": gate,
+            },
         )
         self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
         return p.stdout, self.log.read_text()
@@ -254,6 +302,113 @@ class Cleanup(unittest.TestCase):
         out, _ = self.cleanup(tried_a=0, tried_b=1)
         self.assertIn("  LEFT: the second account's undo failed\n", out)
         self.assertIn("  note: the second account's undo: derm agents: no registry", out)
+
+
+    # Fix round 3, review L1: the undo runs as root, so the clean-up first
+    # checks that nobody but root could have put it there.
+    def test_review_l1_the_undo_runs_only_when_root_alone_passes_for_all_five(self):
+        self.undo(code=0)
+        out, log = self.cleanup(tried_a=1, tried_b=1)
+        u = f"{self.lib}/agent-user"
+        self.assertEqual(
+            self.glog.read_text(),
+            f"root_alone /usr/local /usr/local/lib {self.lib} {u} {u}/uninstall.sh\n",
+        )
+        self.assertEqual(log, "undo --account cim15b --yes\nundo --account cim15 --yes\n")
+
+    def test_review_l1_a_folder_or_program_not_roots_alone_means_no_undo_and_a_left_line(self):
+        self.undo(code=0)
+        out, log = self.cleanup(tried_a=1, tried_b=1, gate="no")
+        self.assertEqual(log, "")
+        self.assertIn("  LEFT: derm's undo was not run: /usr/local is not root's (owner uid 501)\n", out)
+        self.assertIn(f"  LEFT: {self.lib}\n", out)
+
+    def test_review_l1_a_planted_stand_in_not_roots_is_not_run_by_the_real_check(self):
+        # The script's own root_alone, no stand-in for it: the program here
+        # is not root's (as root, it is given to uid 65534; as anyone else,
+        # it is theirs), so the clean-up must not run it.
+        self.undo(code=0)
+        prog = self.lib / "agent-user/uninstall.sh"
+        if os.geteuid() == 0:
+            os.chown(prog, 65534, 65534)
+        out, log = self.cleanup(tried_a=1, tried_b=0, gate="")
+        self.assertEqual(log, "")
+        self.assertIn("  LEFT: derm's undo was not run: ", out)
+        self.assertNotIn("failed", out)
+
+    def test_review_l1_nothing_to_undo_asks_nothing(self):
+        self.undo(code=0)
+        out, log = self.cleanup(tried_a=0, tried_b=0)
+        self.assertEqual(self.glog.read_text(), "")
+        self.assertNotIn("LEFT: derm's undo", out)
+
+    def test_review_l3_the_link_goes_only_when_it_names_this_runs_folder(self):
+        ln = self.d / "derm-m15"
+        os.symlink(self.s, ln)
+        out, _ = self.cleanup(tried_a=0, tried_b=0, extra=f'SL="{ln}"\n')
+        self.assertFalse(os.path.lexists(ln))
+        self.assertFalse(self.s.exists())
+        other = self.d / "elsewhere"
+        other.mkdir()
+        self.s.mkdir()
+        os.symlink(other, ln)
+        out, _ = self.cleanup(tried_a=0, tried_b=0, extra=f'SL="{ln}"\n')
+        self.assertTrue(os.path.islink(ln))
+        self.assertIn(f"  LEFT: {ln}\n", out)
+
+    def test_review_l3_no_folder_yet_removes_nothing(self):
+        # The trap is set before mktemp: S is still empty.
+        p = bash(STUBS + f'LIB="{self.lib}" SLUG=cim15 A=derm-cim15 P=derm-runner S="" SL=""\n'
+                 + f'SWITCH="{self.d}/switch" DAEMON="" TRIED_A=0 TRIED_B=0\ncd "{self.d}" && cleanup\n',
+                 {"T_LOG": str(self.log), "T_ACCOUNTS": ""})
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        self.assertTrue(self.s.exists())
+        self.assertTrue(self.lib.exists())
+
+
+class RootAlone(unittest.TestCase):
+    """Fix round 3, review L1: root_alone, the clean-up's own check, as
+    install.sh's check_one: there, not a link, a folder or a regular file,
+    uid 0, no group or world write bit."""
+
+    def run_it(self, *paths):
+        p = bash("root_alone " + " ".join(f'"{x}"' for x in paths))
+        return p.returncode, p.stdout + p.stderr
+
+    def test_root_folders_and_a_root_program_pass(self):
+        code, out = self.run_it("/usr", "/usr/bin", "/usr/bin/env")
+        self.assertEqual(code, 0, out)
+
+    def test_what_is_not_roots_alone_is_refused_and_named(self):
+        with tempfile.TemporaryDirectory() as d:
+            f = Path(d) / "prog"
+            f.write_text("#!/bin/sh\n")
+            f.chmod(0o755)
+            if os.geteuid() == 0:
+                os.chown(f, 65534, 65534)
+            code, out = self.run_it("/usr", str(f))
+            self.assertNotEqual(code, 0)
+            self.assertIn(f"{f} is not root's", out)
+            ln = Path(d) / "link"
+            os.symlink("/usr/bin/env", ln)
+            code, out = self.run_it(str(ln))
+            self.assertNotEqual(code, 0)
+            self.assertIn(f"{ln} is a link", out)
+            code, out = self.run_it(f"{d}/none")
+            self.assertNotEqual(code, 0)
+            self.assertIn(f"{d}/none", out)
+
+    def test_a_group_or_world_writable_one_is_refused(self):
+        with tempfile.TemporaryDirectory() as d:
+            for mode in (0o775, 0o757, 0o1777):
+                g = Path(d) / f"w{mode:o}"
+                g.mkdir()
+                g.chmod(mode)
+                code, out = self.run_it(str(g))
+                self.assertNotEqual(code, 0, out)
+                # As root the folder is root's, so the mode is the reason.
+                if os.geteuid() == 0:
+                    self.assertIn(f"{g} is group or world writable", out)
 
 
 class Before(unittest.TestCase):
@@ -316,6 +471,19 @@ class Wiring(unittest.TestCase):
         self.assertLess(t.index("TRIED_B=1"), t.index('sh "$PKG/install.sh" --account "${SLUG}b"'))
         self.assertRegex(t, r'uninstall\.sh" --account "\$\{SLUG\}b" --yes >"\$S/undo-b\.out" 2>&1 && TRIED_B=0')
         self.assertRegex(t, r'uninstall\.sh" --account "\$SLUG" --yes >"\$S/undo\.out" 2>&1 && TRIED_A=0')
+
+    def test_review_l3_the_work_folder_is_mktemps_not_a_fixed_name(self):
+        t = self.text
+        # No fixed $S under /private/tmp that another local user could make first.
+        self.assertEqual(re.findall(r"(?m)^[^#\n]*\bS=/private/tmp/derm-m15\b.*$", t), [])
+        self.assertEqual(
+            len(re.findall(r'(?m)^S="\$\(/usr/bin/mktemp -d /private/tmp/derm-m15\.XXXXXX\)"', t)), 1
+        )
+        # The stand-in's fixed name is only a link root makes to it, by one
+        # symlink(2) that fails if anything is there, after the trap is set.
+        self.assertLess(t.index("trap cleanup EXIT"), t.index('S="$(/usr/bin/mktemp -d'))
+        self.assertLess(t.index('S="$(/usr/bin/mktemp -d'), t.index("symlink($ARGV[0], $ARGV[1])"))
+        self.assertEqual(len(re.findall(r"(?m)^SL=/private/tmp/derm-m15$", t)), 1)
 
     def test_the_audit_and_cron_notes_come_before_the_first_real_install(self):
         t = self.text

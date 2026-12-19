@@ -46,10 +46,13 @@ HC="${DERM_CI_HARNESS_CACHE:-}"
 HCARGS=()
 [ -n "$HC" ] && HCARGS=(--harness-cache "$HC")
 IPLIST=/Library/LaunchDaemons/io.github.aetiusgular.derm.agents-pf.plist
+# G2a line 6 fix 3 (takeback_block): the account, and what it plants.
+TB_SLUG=cit TB_RULE=/private/etc/sudoers.d/derm-zzci TB_TAB=/usr/lib/cron/tabs/derm-cit
 
 for x in "$A" "$B" "$C" "$I" "${I}b"; do id "$x" >/dev/null 2>&1 && { echo "$x exists; this test starts from none" >&2; exit 2; }; done
 for g in "$G" "$DG"; do dscl . -read "/Groups/$g" >/dev/null 2>&1 && { echo "$g exists" >&2; exit 2; }; done
 for d in "$LIB" "$REGDIR" /private/var/lib/derm; do [ -e "$d" ] && { echo "$d exists; this test starts from none" >&2; exit 2; }; done
+for f in "$TB_RULE" "$TB_TAB"; do { [ -e "$f" ] || [ -L "$f" ]; } && { echo "$f exists; this test plants it and removes it" >&2; exit 2; }; done
 
 ok() { echo "  pass: $*"; PASSED=$((PASSED + 1)); }
 bad() { echo "  FAIL: $*"; FAILED=$((FAILED + 1)); }
@@ -77,6 +80,8 @@ cleanup() {
 	fi
 	rm -rf /private/var/db/derm
 	rm -f "/private/etc/sudoers.d/derm-${SUDO_USER:-none}" /private/etc/ssh/sshd_config.d/100-derm.conf
+	# Fix 3's plants (takeback_block), if a stop left one.
+	rm -f "$TB_RULE" "$TB_TAB"
 	dseditgroup -o delete "$DG" >/dev/null 2>&1
 	# p5e: a uchg/uappnd entry a failed check left would stop rm -rf.
 	[ -e /private/var/lib/derm ] && chflags -R -P nouchg,nouappnd /private/var/lib/derm >/dev/null 2>&1
@@ -519,6 +524,51 @@ cache_block() {
 		rm -rf "$LIB" "$REGDIR" "$bad_hc" /private/etc/ssh/sshd_config.d/100-derm.conf
 	done
 }
+# G2a line 6 fix round 3 (the driver's call 2, review of fix 2): a stop in
+# install.sh's step 4 before derm's registry is written makes no account, and
+# derm's undo then refuses ("no registry"), so install.sh takes back its own
+# steps 1, 1b and 2 and agents.lock (run m-20261219-0142 stranded them on
+# Tony's Mac). Two such stops: (a) other_rules, a derm-* file in sudoers.d
+# that is not the person's (root_cmd.rs, the run's cause 1), and (b) a later
+# one, cron_left, a crontab left for the account's name (cron.rs
+# nothing_left), the last check before the registry. derm's checks are not
+# changed; each plant is root's and removed right after.
+takeback_block() {
+	local pkg out code why planted want left x dropin=/private/etc/ssh/sshd_config.d/100-derm.conf
+	echo "== a stop in step 4 before derm's registry takes install.sh's steps 1, 1b and 2 back (G2a line 6 fix 3)"
+	pkg="$(cd "$(dirname "$0")/../../.." && pwd)/packaging/macos/agent-user"
+	for why in other_rules cron_left; do
+		if [ -e "$LIB" ] || [ -e "$REGDIR" ] || [ -e "$dropin" ] || [ -L "$dropin" ]; then
+			bad "$why: derm's folders or $dropin are there before the install: $(ls -d "$LIB" "$REGDIR" "$dropin" 2>/dev/null | tr '\n' ' ')"
+			continue
+		fi
+		id "derm-$TB_SLUG" >/dev/null 2>&1 && { bad "$why: a user derm-$TB_SLUG is there"; continue; }
+		case "$why" in
+		other_rules) planted="$TB_RULE" want="$TB_RULE is not ${SUDO_USER:-}'s rule" ;;
+		cron_left) planted="$TB_TAB" want="derm-$TB_SLUG has a crontab, $TB_TAB" ;;
+		esac
+		if [ -e "$planted" ] || [ -L "$planted" ]; then bad "$why: $planted is there before the plant"; continue; fi
+		# An empty file of root's: an empty sudoers.d file is no rule, and an
+		# empty crontab for a user who does not exist runs nothing.
+		(umask 077; : >"$planted") && chown root:wheel "$planted" && chmod 0440 "$planted" || { bad "$why: could not plant $planted"; rm -f "$planted"; continue; }
+		out="$(sh "$pkg/install.sh" --account "$TB_SLUG" --subscription CI --derm "$DERM_CI_DERM" ${HCARGS[@]+"${HCARGS[@]}"} --yes </dev/null 2>&1)"; code=$?
+		rm -f "$planted"
+		case "$code:$out" in
+		1:*"== 4. the account derm-$TB_SLUG"*"$want"*"nothing changed"*) ok "$why: install.sh stops in step 4 before the registry ($want)" ;;
+		*) bad "$why: install.sh: exit $code: $(printf '%s' "$out" | tail -4 | tr '\n' ';' | cut -c1-600)" ;;
+		esac
+		case "$out" in *"   DenyGroups derm-agents"*) ;; *) note "$why: step 2 wrote no $dropin on this image: $(printf '%s' "$out" | grep 'NOT INSTALLED' | head -1)" ;; esac
+		left=""
+		for x in "$LIB" "$REGDIR" "$dropin"; do { [ -e "$x" ] || [ -L "$x" ]; } && left="$left $x"; done
+		if [ -z "$left" ]; then
+			ok "$why: nothing of derm's is left after install.sh exits $code: no root copy, no harness copy, no install.sha256, no agents.lock, no $dropin"
+		else
+			bad "$why: left after install.sh exits $code:$left: $(find "$LIB" "$REGDIR" "$dropin" 2>/dev/null | tr '\n' ' ' | cut -c1-600)"
+		fi
+		id "derm-$TB_SLUG" >/dev/null 2>&1 && bad "$why: the install made derm-$TB_SLUG"
+		rm -rf "$LIB" "$REGDIR" "$dropin"
+	done
+}
 # M1-3: where a sign-in's harness runs when the person runs derm in a folder
 # of their own: 0700, and one open to all below it, which an inherited
 # working folder would hand the account past the 0700. The harness is a
@@ -602,6 +652,7 @@ installer_undo() {
 }
 once_block
 cache_block
+takeback_block
 installer_block
 
 echo "== derm's root helper and run-as (p3c's root-macos blocks; contract C5)"

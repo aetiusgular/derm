@@ -421,6 +421,18 @@ jobs:
           [ ! -e /private/etc/derm/test-bridge-walls-off ] || { echo "::error::the switch file is there"; rc=1; }
           sudo rm -rf "$b"
           exit $rc
+      # G2a line 6 fix round 3 (review I1): bridge-mac.sh's helpers (scrub,
+      # notes_of, root_alone, the clean-up) under macOS's /bin/bash 3.2 and
+      # BSD sed, tr, head and cut, as the runner's user. The node job runs
+      # the same file on Linux; a green bridge-mac.sh run here reaches the
+      # scrub only on a failure. Last, after every root step, whatever they
+      # did, so a failure here stops none of them.
+      - name: bridge-mac.sh's helpers on macOS (bash 3.2, BSD tools)
+        if: ${{ !cancelled() }}
+        shell: bash
+        run: |
+          /bin/bash --version | head -1
+          python3 scripts/auto/ci/test_bridge_mac.py
   # G2a line 6 on the Mac runner: the step fetches the bundle with no
   # credential. This job fetches it the same way, with no token, and prints
   # what root's pin on Tony's Mac must hold (status doc g2a_bridge_step.md).
