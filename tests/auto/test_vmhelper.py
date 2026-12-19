@@ -127,6 +127,26 @@ class Helper(unittest.TestCase):
         with self.assertRaises(vmhelper.Refused):
             self.helper(suite_dir=sd).do("probe", {"kind": "codex"})
 
+    def test_the_tolerant_stops_stderr_is_marked_and_a_restores_is_not(self):
+        # Tony's sitting, 19 Dec: auto-tony run printed incus's own
+        # "Error: The instance is already stopped" from the stop before the
+        # restore, which may fail on purpose (check=False).
+        self.stub.write_text(STUB.replace(
+            "if args[:3] ==",
+            'if args[:1] == ["stop"]:\n'
+            '    sys.stderr.write("Error: The instance is already stopped\\n"); sys.exit(1)\n'
+            'elif args[:2] == ["snapshot", "restore"]:\n'
+            '    sys.stderr.write("Error: snapshot gone\\n"); sys.exit(1)\n'
+            "elif args[:3] ==", 1) % {"log": str(self.log)})
+        with self.assertRaises(RuntimeError):
+            self.helper().do("restore", {"snap": "clean"})
+        err = self.err.getvalue().decode()
+        lines = err.splitlines()
+        self.assertNotIn("Error: The instance is already stopped", lines)
+        self.assertTrue(any(x.startswith("auto-vm: ") and "expected" in x and x.endswith("Error: The instance is already stopped")
+                            for x in lines), err)
+        self.assertIn("Error: snapshot gone", lines)  # a call whose failure matters keeps its own words
+
     def test_status_prints_the_vms_state(self):
         self.helper().do("status", {})
         self.assertEqual(self.out.getvalue(), b"Stopped\n")
