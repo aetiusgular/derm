@@ -541,6 +541,13 @@ class Root(TonyBase):
         self.run_root(["run", "r07"])
         self.assertIn("sudo auto-tony approver", self.said.getvalue())
 
+    def test_r07_says_to_leave_tmux_copy_mode(self):
+        # Tony's sitting, 19 Dec: in tmux copy mode the answer went to tmux,
+        # not to the card, and the countdown stood still on his screen.
+        self.run_root(["run", "r07"])
+        self.assertIn("if the countdown is not ticking, press q first (tmux copy mode swallows your answer)",
+                      self.said.getvalue())
+
     def test_a_header_that_is_not_a_tony_request_is_refused_before_incus_runs(self):
         fake = self.tmp / "fake-session"
         req = {"id": "r-20261205-0700", "commit": self.c2, "branch": "lane/acct-A4", "suiteRef": self.c2,
@@ -804,6 +811,13 @@ class Approver(TonyBase):
         self.assertIn("card 1: renewal? [y/N]", out)
         self.assertIn("GOT n", out)
         self.assertIn("GOT no", out)
+
+    def test_the_approvers_banner_says_to_leave_tmux_copy_mode(self):
+        fd = hold_marker(self.marker)
+        self.addCleanup(os.close, fd)
+        self.assertEqual(self.run_approver(), 0, self.said.getvalue())
+        self.assertIn("if the countdown is not ticking, press q first (tmux copy mode swallows your answer)",
+                      self.said.getvalue())
 
     def test_the_approver_stops_when_the_run_ends(self):
         """L3: it never stays on for a later worker run."""
