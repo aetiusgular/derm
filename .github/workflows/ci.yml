@@ -372,6 +372,11 @@ jobs:
       # M1-4: a real `derm run --account` chat with a real daemon.
       - run: sudo DERM_ROOT_MACOS_TEST=1 "DERM_CI_DERM=$PWD/target/accounts-test/debug/derm" "DERM_CI_DAEMON=$PWD/target/debug/derm-daemon" DERM_CI_HARNESS_CACHE=/private/var/root/derm-harness-cache scripts/auto/ci/root-macos-chat.sh
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+      # G2b P-C fix round 3: the per-row time limit root-macos-pi.sh puts
+      # on each row (rowlimit.pl), tested on this image's perl and bash 3.2
+      # first, as the runner's user.
+      - run: scripts/auto/ci/rowlimit_test.sh
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
       # G2b stage 3, lane P-C: Pi's root copies and PI-4t (the Pi design
       # 3.4's T1 to T8, line 11), after the other scripts, from none.
       - run: sudo DERM_ROOT_MACOS_TEST=1 "DERM_CI_DERM=$PWD/target/accounts-test/debug/derm" "DERM_CI_TESTS=${{ steps.build.outputs.tests }}" scripts/auto/ci/root-macos-pi.sh
@@ -418,6 +423,9 @@ jobs:
       # folders in it (Mistral Vibe; box test, 19 Nov 2026). The runner is
       # not root, which is the case this shows.
       - run: node tests/cli-contract/lib/rmTree.selftest.mjs
+      # G2b P-C fix round 3: root-macos-pi.sh's per-row time limit
+      # (rowlimit.pl), its Linux half; root-macos runs it on macOS too.
+      - run: bash scripts/auto/ci/rowlimit_test.sh
       # tests/cli-contract needs the real Claude Code and Codex CLIs; it runs
       # when they are installed (integration installs them under /tmp/cli).
       - name: cli contract
