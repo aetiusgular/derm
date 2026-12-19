@@ -562,6 +562,35 @@ describe("the library's check, on the old repository URL", () => {
     "https://x@github.com/aetiusgular/derm",
     // Any repository of the retired login is a stranger's to take.
     "https://github.com/aetiusgular/tk",
+    // Fix round 6 (M1): what a URL parser and git make of the path and host.
+    // Dot segments, plain and percent-encoded, which git and browsers drop.
+    "https://github.com/./aetiusgular/derm",
+    "https://github.com/x/../aetiusgular/derm",
+    "https://github.com/%2e/aetiusgular/derm",
+    "https://github.com/%2E/aetiusgular/derm",
+    "https://github.com/a/%2e%2e/aetiusgular/derm",
+    "https://github.com/a/.%2E/aetiusgular/derm",
+    "https://github.com/x/y/../../aetiusgular/derm",
+    "git+https://github.com/./aetiusgular/derm.git",
+    "ssh://git@github.com/./aetiusgular/derm.git",
+    "ssh://git@GitHub.com:22/x/../aetiusgular/derm.git",
+    "git@github.com:./aetiusgular/derm.git",
+    "git@github.com:x/../aetiusgular/derm.git",
+    // Backslashes, tabs and newlines, which the WHATWG parser maps or drops.
+    "https://github.com\\aetiusgular\\derm",
+    "https://github.com\\.\\aetiusgular\\derm",
+    "https://github.com/aetius\tgular/derm",
+    "https://github.com/\taetiusgular/derm",
+    "https://github.com/aetiusgular\n/derm",
+    // A trailing-dot host, and a fullwidth one.
+    "https://github.com./aetiusgular/derm",
+    "https://GITHUB.COM./aetiusgular/derm",
+    "https://www.github.com./aetiusgular/derm",
+    "https://\uff47\uff49\uff54\uff48\uff55\uff42.com/aetiusgular/derm",
+    // Percent-encoded letters of the owner.
+    "https://github.com/%61etiusgular/derm",
+    "https://github.com/aetiusgu%6Car/derm",
+    "https://github.com/%41ETIUSGULAR/derm",
   ];
   const NEW_SPELLINGS = [
     "https://github.com/opone111/derm",
@@ -574,6 +603,17 @@ describe("the library's check, on the old repository URL", () => {
     "io.github.aetiusgular/library-docs",
     "@aetiusgular/derm-gate",
     "",
+    // Fix round 6: the same forms, for a host or an owner that is not it.
+    "https://github.com/./opone111/derm",
+    "https://github.com/x/../opone111/derm",
+    "https://github.com/%6Fpone111/derm",
+    "https://github.com./opone111/derm",
+    "https://github.com.evil.example/./aetiusgular/derm",
+    "https://gitlab.com/./aetiusgular/derm",
+    "https://github.co/x/../aetiusgular/derm",
+    "git@github.com:./opone111/derm.git",
+    "https://github.com/%61etiusgular2/derm",
+    "not a url at all",
   ];
 
   it("is found in each spelling the repository-URL guard knows, and only there", () => {
@@ -618,6 +658,14 @@ describe("the library's check, on the old repository URL", () => {
     // The control: the same skill at the new URL passes clean.
     expect(await newSkill("https://github.com/opone111/derm", "mallory")).toEqual([]);
     for (const u of OLD_SPELLINGS.slice(0, 8))
+      expect(await newSkill(u, "mallory"), u).toContain("error verify/old-repo");
+  });
+
+  it("refuses a stranger's new skill whose git package reaches the old URL through dot segments or a trailing-dot host", async () => {
+    // Every spelling round 6 added to OLD_SPELLINGS (after the `tk` one).
+    const viaParser = OLD_SPELLINGS.slice(OLD_SPELLINGS.indexOf("https://github.com/aetiusgular/tk") + 1);
+    expect(viaParser.length).toBe(24);
+    for (const u of viaParser)
       expect(await newSkill(u, "mallory"), u).toContain("error verify/old-repo");
   });
 

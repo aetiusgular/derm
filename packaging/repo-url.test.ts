@@ -185,6 +185,27 @@ describe("the repository's URL", () => {
     expect(all.some((h) => leaves(l, h))).toBe(true);
   });
 
+  // The LEAVE entry for library/publish/publish.test.ts is a line shape
+  // (review of fix round 5, L1): pin what it leaves to the items of that
+  // file's two spellings lists, so an old URL anywhere else in the file,
+  // even in the same shape, is still found.
+  it("leaves in library/publish/publish.test.ts only the items of its spellings lists", () => {
+    const file = "library/publish/publish.test.ts";
+    const l = LEAVE.find((x) => x.path.test(file))!;
+    const left = all.filter((h) => h.file === file && leaves(l, h)).map((h) => h.n);
+    const lines = readFileSync(join(ROOT, file), "utf8").split("\n");
+    const items: number[] = [];
+    for (const name of ["OLD_SPELLINGS", "NEW_SPELLINGS"]) {
+      const start = lines.indexOf(`  const ${name} = [`);
+      expect(start, name).toBeGreaterThanOrEqual(0);
+      const end = lines.indexOf("  ];", start);
+      expect(end, name).toBeGreaterThan(start);
+      for (let i = start + 1; i < end; i++) if (l.line!.test(lines[i]!) && new RegExp(DERM_ERE).test(lines[i]!)) items.push(i + 1);
+    }
+    expect(items.length).toBeGreaterThan(10);
+    expect(left.sort((a, b) => a - b)).toEqual(items.sort((a, b) => a - b));
+  });
+
   it("is found in each spelling", () => {
     const spellings = [
       "https://github.com/aetiusgular/derm",
