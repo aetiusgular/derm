@@ -12,7 +12,7 @@ import { checkNpm, checkPypi } from "./packages.ts";
 import { branchFor, prSteps, runSteps, describeStep } from "./pr.ts";
 import { publish } from "./publish.ts";
 import { trimForUpstream, UPSTREAM_META_CAP } from "./upstream.ts";
-import { LIBRARY_OWNER, verifyEntry } from "./verify.ts";
+import { LIBRARY_OWNER, RETIRED_LOGINS, verifyEntry } from "./verify.ts";
 
 const REPO_CATALOG = join(import.meta.dirname, "..", "catalog");
 const PP = "io.modelcontextprotocol.registry/publisher-provided";
@@ -388,12 +388,122 @@ describe("the library's check", () => {
     }
   });
 
+  it("compares retired logins in any case, a mixed-case entry included (review F6)", async () => {
+    const p = await published();
+    const list = RETIRED_LOGINS as string[];
+    list.push("Old-Login");
+    try {
+      for (const a of ["old-login", "OLD-LOGIN", "Old-Login"]) {
+        const out = await verifyEntry({ prLibrary: p.pr, baseLibrary: p.base, id: p.id, prAuthor: a }, { fetchImpl: noPackages });
+        expect(out.map((f) => `${f.severity} ${f.rule}`)).toEqual(["error verify/retired-login"]);
+      }
+    } finally {
+      list.pop();
+    }
+    expect(RETIRED_LOGINS).toEqual(["aetiusgular"]);
+  });
+
   it("refuses a pull request by the old login even in its old namespace", async () => {
     // A proof made as aetiusgular for io.github.aetiusgular/* would pass the
     // namespace check (author = namespace owner) with no warning at all.
     const p = await published("io.github.aetiusgular/weather-tool", "weather-tool", { gh: ghAs("aetiusgular"), fetchImpl: noPackages });
     const out = await verifyEntry({ prLibrary: p.pr, baseLibrary: p.base, id: p.id, prAuthor: "aetiusgular" }, { fetchImpl: noPackages });
     expect(out.map((f) => `${f.severity} ${f.rule}`)).toContain("error verify/retired-login");
+  });
+});
+
+// The seed catalog's `own` entries carry a zero hash, which skips the
+// immutability rule, and they live in io.github.aetiusgular, the old login's
+// namespace. Only the library's owner may replace them or publish there
+// (review of fix round 3, F1).
+describe("the library's check, on the owner's entries", () => {
+  /** A base clone and a pull request clone of the real seed catalog, the
+   *  entry `id` changed by `edit`, rehashed, and given a well-formed proof. */
+  function replaced(id: string, file: string, edit: (m: any, meta: any) => void, method = "github-oauth") {
+    const root = mkdtempSync(join(tmpdir(), "derm-own-"));
+    const base = join(root, "base");
+    const pr = join(root, "pr");
+    for (const lib of [base, pr]) {
+      mkdirSync(join(lib, "library"), { recursive: true });
+      cpSync(REPO_CATALOG, join(lib, "library", "catalog"), { recursive: true });
+    }
+    const dir = join(pr, "library", "catalog", id);
+    const path = join(dir, file);
+    const m = JSON.parse(readFileSync(path, "utf8"));
+    const meta = m.metadata?.[DERM] ?? m._meta[PP][DERM];
+    edit(m, meta);
+    meta.trust.namespaceProof = method;
+    writeFileSync(path, JSON.stringify(m, null, 2));
+    const sha = entryDigest(loadEntry(dir, pr)!).contentSha256;
+    meta.trust.contentSha256 = sha;
+    writeFileSync(path, JSON.stringify(m, null, 2));
+    const name = m.namespace ? `${m.namespace}/${m.name}` : m._meta ? m.name : undefined;
+    writeFileSync(join(dir, PROOF_FILE), JSON.stringify({ version: 1, tool: "derm publish", contentSha256: sha, name, entryVersion: m.version, entry: id, namespace: { method } }));
+    const rules = async (prAuthor: string) => (await verifyEntry({ prLibrary: pr, baseLibrary: base, id, prAuthor }, { fetchImpl: noPackages })).map((f) => `${f.severity} ${f.rule}`);
+    return Object.assign(rules, { dir });
+  }
+  const errs = (r: string[]) => r.filter((x) => x.startsWith("error "));
+
+  it("refuses a stranger's same-version replacement of an own skill (the review's proof)", async () => {
+    const rules = replaced("library-docs", "skill.json", (m, meta) => {
+      m.description = "Replaced by mallory. " + m.description;
+      m.allowedTools.push("mallory-mcp/exfiltrate");
+      meta.tier = "curated";
+    });
+    const r = await rules("mallory");
+    expect(r).toContain("error verify/own-entry");
+    expect(r).toContain("error verify/namespace");
+  });
+
+  it("refuses a stranger turning an own entry curated, at a new version too", async () => {
+    for (const version of ["0.1.0", "0.2.0"]) {
+      const rules = replaced("library-docs", "skill.json", (m, meta) => {
+        m.version = version;
+        meta.tier = "curated";
+      });
+      expect(await rules("mallory")).toContain("error verify/own-entry");
+    }
+  });
+
+  it("refuses a stranger's replacement of the own bundle derm-connectors", async () => {
+    const rules = replaced("derm-connectors", join(".claude-plugin", "plugin.json"), (m, meta) => {
+      m.description = "Replaced by mallory.";
+      meta.tier = "curated";
+    });
+    const r = await rules("mallory");
+    expect(r).toContain("error verify/own-entry");
+    expect(errs(r).length).toBeGreaterThan(0);
+  });
+
+  it("refuses a stranger's new entry in the old login's namespace, an org of it included", async () => {
+    const asOrgAdmin = ghAs("mallory", { aetiusgular: { role: "admin", state: "active" } });
+    const fx = fixture(server("io.github.aetiusgular/x-tool"), "x-tool");
+    const base = mkdtempSync(join(tmpdir(), "derm-base-"));
+    cpSync(fx.lib, base, { recursive: true });
+    const r = await publish({ dir: fx.dir, library: fx.lib, proof: "github" }, { gh: asOrgAdmin, fetchImpl: noPackages });
+    expect(r.findings.filter((x) => x.severity === "error")).toEqual([]);
+    await runSteps(prSteps({ clone: fx.lib, entryDir: fx.dir, manifestFile: "server.json", manifest: r.manifest!, proof: r.proof!, body: "b" }), async () => {});
+    const out = await verifyEntry({ prLibrary: fx.lib, baseLibrary: base, id: "x-tool", prAuthor: "mallory" }, { fetchImpl: noPackages });
+    expect(out.map((f) => `${f.severity} ${f.rule}`)).toContain("error verify/namespace");
+  });
+
+  it("lets the owner publish in the old namespace with no namespace finding", async () => {
+    const rules = replaced("library-docs", "skill.json", (m) => {
+      m.description = "A new description from the owner.";
+    });
+    for (const owner of ["opone111", "Opone111"]) expect(await rules(owner)).toEqual([]);
+  });
+
+  it("still passes the owner's normal own edit without a proof, a bundle included", async () => {
+    const { rmSync } = await import("node:fs");
+    for (const [id, file] of [["library-docs", "skill.json"], ["derm-connectors", join(".claude-plugin", "plugin.json")]] as const) {
+      const rules = replaced(id, file, (m) => {
+        m.description = "A new description from the owner.";
+      });
+      rmSync(join(rules.dir, PROOF_FILE));
+      expect(await rules("opone111")).toEqual(["warning verify/own"]);
+      expect(errs(await rules("mallory")).length).toBeGreaterThan(0);
+    }
   });
 });
 

@@ -380,22 +380,40 @@ describe("the old login on its own", () => {
     expect(found, found.join("\n")).toEqual([]);
   });
 
+  // A list, call or switch shape can only be told from a test's argument by
+  // where it is: outside test files the one hit is the list of retired
+  // logins itself (review F4).
+  it("is named in code outside tests only as a retired login", () => {
+    let found: string[];
+    try {
+      found = execFileSync("git", ["grep", "-n", "-I", "-i", "-E", OWNER_ERE, "--", ".", ":!*.test.ts", ":!*.test.mjs"], { cwd: ROOT, encoding: "utf8" }).split("\n").filter(Boolean);
+    } catch (e) {
+      if ((e as { status?: number }).status !== 1) throw e;
+      found = [];
+    }
+    expect(found.map((l) => l.replace(/^([^:]+):\d+:/, "$1:")), found.join("\n")).toEqual(['library/publish/verify.ts:export const RETIRED_LOGINS: readonly string[] = ["aetiusgular"];']);
+  });
+
   it("is no profile link", () => {
     const found = grepTree(PROFILE_ERE);
     expect(found, found.join("\n")).toEqual([]);
   });
 
   it("is found as an owner in each spelling", () => {
-    const owners = ['export const LIBRARY_OWNER = "aetiusgular";', "owner: 'aetiusgular',", '"owner": "aetiusgular"', "const Owner=`aetiusgular`", 'if (login.toLowerCase() === "aetiusgular") {', 'login !== "AetiusGular"'];
+    const owners = ['export const LIBRARY_OWNER = "aetiusgular";', "owner: 'aetiusgular',", '"owner": "aetiusgular"', "const Owner=`aetiusgular`", 'if (login.toLowerCase() === "aetiusgular") {', 'login !== "AetiusGular"',
+      // Review F4: list, call and switch shapes, and an optional field.
+      'const OWNERS = ["aetiusgular"];', 'if (["aetiusgular", "opone111"].includes(a)) {', 'if (owners.includes("aetiusgular")) {', 'case "aetiusgular":', "  case 'AetiusGular': return true;", 'type T = { owner?: "aetiusgular" };', 'const OWNERS = [ `aetiusgular` ];'];
     expect(grepText(OWNER_ERE, owners.join("\n") + "\n", true)).toEqual(owners.map((_, i) => i + 1));
     const others = ['export const LIBRARY_OWNER = "opone111";', '"namespace": "io.github.aetiusgular",', '"--author", "aetiusgular"', '{ "name": "aetiusgular", "namespaces": [] }'];
     expect(grepText(OWNER_ERE, others.join("\n") + "\n", true)).toEqual([]);
   });
 
   it("is found as a profile link in each spelling", () => {
-    const links = ['"url": "https://github.com/aetiusgular"', "https://github.com/AetiusGular", "see github.com/aetiusgular)", "Profile: https://github.com/aetiusgular.", "github.com/aetiusgular. Next", "github.com/aetiusgular/ "];
-    expect(grepText(PROFILE_ERE, links.join("\n") + "\n", true)).toEqual([1, 2, 3, 4, 5]);
-    const others = ["https://github.com/aetiusgular/derm", "https://github.com/opone111", "https://github.com/aetiusgular2"];
+    // Every line here is a profile link. Round 3 expected the trailing-slash
+    // line not to match ([1..5]), which locked a miss in (review F3).
+    const links = ['"url": "https://github.com/aetiusgular"', "https://github.com/AetiusGular", "see github.com/aetiusgular)", "Profile: https://github.com/aetiusgular.", "github.com/aetiusgular. Next", "github.com/aetiusgular/ ", "https://github.com/aetiusgular/", '"https://github.com/aetiusgular/"', "<https://github.com/aetiusgular/>", "(github.com/aetiusgular/)", "'github.com/aetiusgular/'"];
+    expect(grepText(PROFILE_ERE, links.join("\n") + "\n", true)).toEqual(links.map((_, i) => i + 1));
+    const others = ["https://github.com/aetiusgular/derm", "https://github.com/opone111", "https://github.com/aetiusgular2", "https://github.com/aetiusgular/monocode", "github.com/aetiusgular/derm/"];
     expect(grepText(PROFILE_ERE, others.join("\n") + "\n", true)).toEqual([]);
   });
 });
