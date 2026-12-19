@@ -39,16 +39,43 @@ note() { echo "  note: $*"; }
 # KEY=<base64> is still caught, while KEY=/path, =/path and relative paths
 # with "-", "_" or "." in every 32 characters stay readable. A quoted value
 # after a key goes whole, spaces and all.
+# Fix round 5 (review F1-F5; the driver's rule: no secret round 3 redacted
+# may leak, readability second). Every run of 32 or more of
+# [A-Za-z0-9_+/=-] after a space, quote or other non-token character is
+# marked (\001 ... \002; scrub drops any in its input first) and then
+# redacted whole, a leading KEY= kept, unless it is a plain path: an optional
+# KEY= then "/"-separated words of at most one capital (first) and
+# [a-z0-9_-], each under 32, with at least one "/". So base64url tails,
+# KEY=/<base64> and tokens mixing "/" with "-" or "_" go, while
+# HOME=/private/var/lib/derm/agents/cim15 and relative paths stay; a path
+# with a CamelCase word (/Library/Developer/CommandLineTools/...) or a word of
+# 32 or more in a run of 32 or more is redacted (readability lost there).
+# Also: a quoted value may hold \" ; Authorization: <scheme> <value>;
+# key/_key/-key as a keyword; --*pass/token/secret/key options; JWTs.
+# The round-4 slashed rule stays, with the review's F1 tail, as a second net.
 scrub() {
+	local a b c k p
+	a=$'\001' b=$'\002'
+	c='[A-Za-z0-9_+/=-]'
+	k='[A-Za-z_][A-Za-z0-9_]{0,30}='
+	p="(([A-Za-z_][A-Za-z0-9_]*)?=)?/?[A-Z]?[a-z0-9_-]{0,30}(/[A-Z]?[a-z0-9_-]{0,30})+"
 	sed -E \
+		-e "s/[$a$b]//g" \
 		-e 's/^/ /' \
 		-e 's#(://)[^/@ ]*@#\1<credential>@#g' \
 		-e 's/(Bearer|bearer|BEARER)[ :]+[^ ]+/\1 <redacted>/g' \
 		-e 's/(Basic|basic|BASIC)[ ]+[^ ]+/\1 <redacted>/g' \
-		-e "s/([Tt]oken|TOKEN|[Pp]assword|PASSWORD|[Ss]ecret|SECRET)([\"']?[ ]*[=:][ ]*)(\"[^\"]*\"|'[^']*')/\\1\\2<redacted>/g" \
-		-e "s/([Tt]oken|TOKEN|[Pp]assword|PASSWORD|[Ss]ecret|SECRET)[\"']?([ ]*[=:][ ]*)[\"']?[^ \"']+/\\1\\2<redacted>/g" \
+		-e "s/([Aa]uthorization|AUTHORIZATION)([\"']?[ ]*[=:][ ]*)[A-Za-z]+[ ]+[^ \"']+/\\1\\2<redacted>/g" \
+		-e "s/(--([a-z0-9]+-)*(pass|password|passphrase|token|secret|key))([ =]+)(\"([^\\\\\"]|\\\\.)*\"|'[^']*'|[^ \"']+)/\\1\\4<redacted>/g" \
+		-e "s/([Tt]oken|TOKEN|[Pp]assword|PASSWORD|[Ss]ecret|SECRET|[^A-Za-z0-9][Kk]ey|[_-][Kk]ey|[^A-Za-z0-9]KEY|[_-]KEY)([\"']?[ ]*[=:][ ]*)(\"([^\\\\\"]|\\\\.)*\"|'[^']*')/\\1\\2<redacted>/g" \
+		-e "s/([Tt]oken|TOKEN|[Pp]assword|PASSWORD|[Ss]ecret|SECRET|[^A-Za-z0-9][Kk]ey|[_-][Kk]ey|[^A-Za-z0-9]KEY|[_-]KEY)[\"']?([ ]*[=:][ ]*)[\"']?[^ \"']+/\\1\\2<redacted>/g" \
 		-e 's/(gh[pousr]_|github_pat_|sk-ant-)[A-Za-z0-9_-]+/<redacted>/g' \
-		-e 's#([^A-Za-z0-9_+/.-])[A-Za-z0-9+][A-Za-z0-9+/]{31,}={0,2}#\1<redacted>#g' \
+		-e 's/([^A-Za-z0-9_-])eyJ[A-Za-z0-9_-]*[.][A-Za-z0-9_-]*[.][A-Za-z0-9_-]*/\1<redacted>/g' \
+		-e "s#([^A-Za-z0-9_+/=.-])($c{32,})#\\1$a\\2$b#g" \
+		-e "s#$a($p)$b#\\1#g" \
+		-e "s#$a($k)([^$b]{8,})$b#\\1<redacted>#g" \
+		-e "s#$a[^$b]*$b#<redacted>#g" \
+		-e 's#([^A-Za-z0-9_+/.-])[A-Za-z0-9+][A-Za-z0-9+/]{31,}[A-Za-z0-9_+/=-]*#\1<redacted>#g' \
 		-e 's/[A-Za-z0-9_+=-]{32,}/<redacted>/g' \
 		-e 's/[0-9]{12,}/<number>/g' \
 		-e 's/^ //'
