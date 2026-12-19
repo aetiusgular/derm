@@ -268,6 +268,8 @@ class Before(unittest.TestCase):
                 + "P=derm-runner A=derm-cim15\n"
                 + f'CRON="{d}/cron"\n'
                 + f'mkdir -p "$CRON/jobs"\n'
+                + f'SUDOERS_D="{d}/sudoers.d"\n'
+                + 'mkdir -p "$SUDOERS_D" && : >"$SUDOERS_D/derm-runner" && : >"$SUDOERS_D/derm-derm-runner.derm-new" && : >"$SUDOERS_D/other"\n'
                 + "before_install\n"
             )
             p = bash(body, {"T_AUID": "4294967295", "T_PUID": "502", "T_LOG": f"{d}/log", "T_ACCOUNTS": ""})
@@ -277,6 +279,14 @@ class Before(unittest.TestCase):
         self.assertIn("  note: before the install: lstat ", out)
         self.assertIn("tabs/derm-cim15: No such file or directory", out)
         self.assertIn("  note: before the install: read ", out)
+        # Cause 1 of the triage (root_cmd.rs other_rules): a derm-* file in
+        # sudoers.d that is not derm-<person> refuses the install; names only.
+        self.assertIn(
+            "  note: before the install: derm-* files in sudoers.d: derm-derm-runner.derm-new derm-runner "
+            "(derm's root copy refuses an install while one is there that is not derm-derm-runner)",
+            out,
+        )
+        self.assertNotIn(" other", out)
         self.assertNotIn("0x0a000001", out)
         self.assertNotIn("termid", out)
         for line in out.splitlines():
