@@ -913,7 +913,7 @@ def _root_run(cfg, proc, incus, lock, marker, ask, p, say, lock_wait, tmpd):
     p("steps, in this order: %s" % " ".join(req["steps"]))
     for s in appr:
         p("%s needs you at derm's approver: once the build has started, in a second terminal run "
-          "sudo auto-tony approver" % s)
+          "sudo auto-tony approver; %s" % (s, COPY_MODE))
     if ends:
         p("%s logs out the test account's stored sign-ins, which every auto step uses; after this run, sign in "
           "again with T4: %s" % (" ".join(ends), SIGNIN))
@@ -1009,6 +1009,10 @@ def _incus_env():
             "INCUS_CONF": os.path.join(vmhelper.STATE, "incus")}
 
 
+# Tony's sitting, 19 Dec: in tmux copy mode (scrolled back) the keys go to
+# tmux, not to the card, and the card's countdown stands still on the screen.
+COPY_MODE = "if the countdown is not ticking, press q first (tmux copy mode swallows your answer)"
+
 def root_approver(cfg, incus=vmhelper.INCUS, marker=MARKER, euid=None, tty=None, say=None, inp=None, poll=3,
                   wait_s=1800, signals=True):
     """derm's own terminal approver (`derm watch --approve`), as the suite's
@@ -1061,7 +1065,7 @@ def root_approver(cfg, incus=vmhelper.INCUS, marker=MARKER, euid=None, tty=None,
         p("the suite's person %s has no uid in the VM" % PERSON)
         return 1
     p("derm's approver for %s: answer each card here and press Enter (y allows one call; anything else denies). "
-      "Do not type a password here." % _printable(m.get("id")))
+      "Do not type a password here; %s." % (_printable(m.get("id")), COPY_MODE))
     argv = [incus, "exec", "-T", vm, "--", "/usr/sbin/runuser", "-u", PERSON, "--", "/usr/bin/env",
             "HOME=/home/" + PERSON, "XDG_RUNTIME_DIR=/run/user/" + uid, "PATH=/usr/local/bin:/usr/bin:/bin",
             "SHELL=/bin/sh", "/usr/bin/script", "-q", "-f", "-e", "-E", "never", "-c",
