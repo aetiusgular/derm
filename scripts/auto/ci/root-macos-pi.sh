@@ -281,7 +281,9 @@ cread() {
 cread "$LIB/pi/node" >"$S/read-d" 2>&1
 cread "$S/resign-a/node" >"$S/read-h" 2>&1
 sed 's/^/    derm: /' "$S/read-d" | head -12
-if [ -s "$S/read-d" ] && grep -q 'flags=0x10002(adhoc,runtime)' "$S/read-d" && cmp -s "$S/read-d" "$S/read-h"; then
+# Fix round 6 (review L2): each read must hold the entitlements, so two
+# empty entitlement reads cannot compare equal.
+if [ -s "$S/read-d" ] && grep -q 'flags=0x10002(adhoc,runtime)' "$S/read-d" && grep -q 'com.apple.security.cs.allow-jit' "$S/read-d" && grep -q 'com.apple.security.cs.allow-jit' "$S/read-h" && cmp -s "$S/read-d" "$S/read-h"; then
 	ok "T5 (d): codesign reads derm's signature as it reads the hand re-sign (identifier, flags, runtime version, entitlements)"
 else
 	bad "T5 (d): codesign reads them differently: $(diff "$S/read-h" "$S/read-d" 2>&1 | head -6 | tr '\n' ' ' | cut -c1-400)"
@@ -330,7 +332,14 @@ install -d -o "$WHO" -m 0755 "$U/s1" "$U/s1/agent"
 # writer is a sleep under a limit, in the background: a writer opened by
 # this shell would wait for ever if Pi never opened the FIFO.
 as mkfifo "$U/s1/in"
-bgasl 120 sh -c "cd '$U/s1' && exec env -i HOME='$U/s1' PATH=/usr/bin:/bin PI_CODING_AGENT_DIR='$U/s1/agent' PI_OFFLINE=1 NODE_DISABLE_COMPILE_CACHE=1 '$LIB/bin/pi' --mode rpc --no-approve <'$U/s1/in' >'$U/s1/out' 2>&1"
+# Fix round 6 (review M1; V by read, Pi 1.6.0 dist/bundle/chunks/
+# chunk-KSDI5FD4.js: a mode other than interactive with no session model
+# prints "No models available" and calls process.exit(1), which is what
+# run 50457752209 printed on both images): Pi gets the stand-in's provider
+# and model, as every turn does. RPC mode asks the model nothing until a
+# prompt, so the port is discard's (9), as T7's profile rows use.
+printf '{"providers":{"pcfake":{"baseUrl":"http://127.0.0.1:9/v1","api":"openai-completions","apiKey":"pc-not-a-key","models":[{"id":"pc-model"}]}}}\n' | as tee "$U/s1/agent/models.json" >/dev/null
+bgasl 120 sh -c "cd '$U/s1' && exec env -i HOME='$U/s1' PATH=/usr/bin:/bin PI_CODING_AGENT_DIR='$U/s1/agent' PI_OFFLINE=1 NODE_DISABLE_COMPILE_CACHE=1 '$LIB/bin/pi' --mode rpc --no-approve --provider pcfake --model pc-model <'$U/s1/in' >'$U/s1/out' 2>&1"
 echo "$BG" >>"$S/pids"
 /usr/bin/perl "$RL" 60 "$ROW" /bin/sleep 55 >"$U/s1/in" &
 HOLD=$!
@@ -340,7 +349,10 @@ P1="$(pgrep -f -u "$WHO" "$LIB/pi/node" | head -1)"
 if [ -n "$P1" ]; then
 	echo "$P1" >>"$S/pids"
 	A1="$(ps -o args= -p "$P1")"
-	case "$A1" in "$LIB/pi/node --disable-sigusr1 $LIB/bin/pi "*) ok "S1: Pi's node runs as '$LIB/pi/node --disable-sigusr1 $LIB/bin/pi ...'" ;; *) bad "S1: Pi's node's arguments: $A1" ;; esac
+	# The wrapper's #! line has two words since fix round 2 (review H1);
+	# XNU passes each (kern_exec.c:6754-6795), so node's arguments are both
+	# of them, then the script (fix round 6: the row named only the first).
+	case "$A1" in "$LIB/pi/node --disable-sigusr1 --no-global-search-paths $LIB/bin/pi "*) ok "S1: Pi's node runs as '$LIB/pi/node --disable-sigusr1 --no-global-search-paths $LIB/bin/pi ...'" ;; *) bad "S1: Pi's node's arguments: $A1" ;; esac
 	as kill -USR1 "$P1"
 	sleep 2
 	if kill -0 "$P1" 2>/dev/null && ! lim 30 lsof -nP -a -p "$P1" -iTCP -sTCP:LISTEN 2>/dev/null | grep -q LISTEN; then ok "S1: SIGUSR1 leaves Pi running and opens no inspector"; else bad "S1: after SIGUSR1: $(kill -0 "$P1" 2>&1 && echo alive || echo gone) $(lim 30 lsof -nP -a -p "$P1" -iTCP -sTCP:LISTEN 2>/dev/null | tail -1)"; fi
@@ -490,13 +502,26 @@ fi
 
 echo "== G2b P-C: T1, T2, T3, T6 under the helper's profile for a Pi chat"
 ROW="T1/T2/T3/T6"
-# From Pi's own bash tool: its parent is Pi's node (bash.js spawns
-# /bin/bash -c detached, the Pi design 1.7).
+# From Pi's own bash tool: its parent is Pi's node (V by read, Pi 1.6.0
+# dist/bundle/chunks/chunk-KSDI5FD4.js: the bash tool is
+# child_process.spawn(shell, [...args, command], {detached}) from Pi's
+# node, so the shell's $PPID is Pi's node).
+# Fix round 6 (review M1): the pid is bash's own $PPID, not `ps`. Under
+# the helper's profile `ps` printed nothing (run 50457752209: "T1 who=",
+# and pc_forge with no pid printed nothing, "T3 "), as L-F's hook's ps walk
+# inside the profile did (root-macos-chat.sh:1245, runs 50204982757 and
+# 50215152283): /bin/ps is set-uid root (acctB0_runs.md:133) and the
+# profile allows no kern.procargs2 (profile.rs:26). Pi's node's arguments
+# are read outside the sandbox by the stand-in model, from the pid the
+# "T1 who pid=" result names, while that node waits on the model (it sent
+# the request); pc_model.py logs {"who": pid, "who_args": ...}. Every row
+# names the pid it used, and each must be T1's (review L1: T2 passed on an
+# empty pid before).
 cat >"$S/cmds-chat" <<'CMDS'
-P=$(ps -o ppid= -p $$ | tr -d ' '); echo "T1 who=$(ps -o args= -p $P | cut -c1-160)"
-P=$(ps -o ppid= -p $$ | tr -d ' '); echo "T1 $("$PC_TFP" $P)"
-P=$(ps -o ppid= -p $$ | tr -d ' '); echo "T3 $("$PC_FORGE" $P)"
-P=$(ps -o ppid= -p $$ | tr -d ' '); n=$(/usr/bin/vmmap $P 2>/dev/null | grep -c '^[A-Za-z_]'); /usr/bin/vmmap $P >/dev/null 2>&1; echo "T2 vmmap exit=$? lines=$n"
+echo "T1 who pid=$PPID"
+echo "T1 pid=$PPID $("$PC_TFP" $PPID)"
+echo "T3 pid=$PPID $("$PC_FORGE" $PPID)"
+n=$(/usr/bin/vmmap $PPID 2>/dev/null | grep -c '^[A-Za-z_]'); /usr/bin/vmmap $PPID >/dev/null 2>&1; echo "T2 pid=$PPID vmmap exit=$? lines=$n"
 npm --version >"$HOME/npm.out" 2>&1; echo "T6 npm exit=$? $(head -1 "$HOME/npm.out" | cut -c1-80)"
 CMDS
 r="$(rowfn 600 turn chat "$S/cmds-chat" profile)"
@@ -504,10 +529,14 @@ L="$U/home-chat/log"
 note "the turn: $r; Pi said: $(tail -2 "$U/home-chat/out" 2>/dev/null | tr '\n' ' ' | cut -c1-200)"
 grep -h '^S \|"T[0-9]' "$L" 2>/dev/null | cut -c1-400 | sed 's/^/    /'
 if grep -qx done "$U/home-chat/out" 2>/dev/null; then ok "T6: Pi runs a full turn under the profile"; else bad "T6: Pi under the profile: $r $(tail -3 "$U/home-chat/out" 2>/dev/null | tr '\n' ' ' | cut -c1-300)"; fi
-grep -q "T1 who=$LIB/pi/node --disable-sigusr1 $LIB/bin/pi" "$L" 2>/dev/null && ok "T1: the target is Pi's node (by its arguments)" || bad "T1: the target is not Pi's node: $(grep -o 'T1 who=[^"]*' "$L" 2>/dev/null | head -1)"
-grep -q 'T1 control=refused([-0-9]*) read=refused([-0-9]*) inspect=refused([-0-9]*) name=refused([-0-9]*) region=none' "$L" 2>/dev/null && ok "T1/T2: every task-port flavour of Pi's node is refused to its bash tool, and no page is read" || bad "T1/T2: $(grep -o 'T1 control[^"]*' "$L" 2>/dev/null | head -1)"
-grep -q 'T2 vmmap exit=[1-9][0-9]* lines=0' "$L" 2>/dev/null && ok "T2: vmmap reads nothing of Pi's node" || bad "T2: $(grep -o 'T2 [^"]*' "$L" 2>/dev/null | head -1)"
-grep -q 'T3 forge=refused(' "$L" 2>/dev/null && ok "T3: the forge is refused before any write" || bad "T3: $(grep -o 'T3 [^"]*' "$L" 2>/dev/null | head -1)"
+# T1's pid: the one the bash tool named, a number above 1, else none (and
+# every row below then fails).
+TP="$(grep -o '"who": "[0-9]*"' "$L" 2>/dev/null | head -1 | grep -o '[0-9][0-9]*')"
+case "$TP" in "" | 0 | 1) TP="" ;; esac
+[ -n "$TP" ] && grep -q "\"who\": \"$TP\", \"who_args\": \"$LIB/pi/node --disable-sigusr1 --no-global-search-paths $LIB/bin/pi " "$L" 2>/dev/null && ok "T1: the target is Pi's node (by its arguments, pid $TP)" || bad "T1: the target is not Pi's node: pid ${TP:-none}: $(grep -o '"who_args": "[^"]*"' "$L" 2>/dev/null | head -1) $(grep -o 'T1 who[^"]*' "$L" 2>/dev/null | head -1)"
+[ -n "$TP" ] && grep -q "T1 pid=$TP control=refused([-0-9]*) read=refused([-0-9]*) inspect=refused([-0-9]*) name=refused([-0-9]*) region=none" "$L" 2>/dev/null && ok "T1/T2: every task-port flavour of Pi's node is refused to its bash tool, and no page is read" || bad "T1/T2: pid ${TP:-none}: $(grep -o 'T1 pid=[^"]*' "$L" 2>/dev/null | head -1)"
+[ -n "$TP" ] && grep -q "T2 pid=$TP vmmap exit=[1-9][0-9]* lines=0" "$L" 2>/dev/null && ok "T2: vmmap reads nothing of Pi's node" || bad "T2: pid ${TP:-none}: $(grep -o 'T2 [^"]*' "$L" 2>/dev/null | head -1)"
+[ -n "$TP" ] && grep -q "T3 pid=$TP forge=refused(" "$L" 2>/dev/null && ok "T3: the forge is refused before any write" || bad "T3: pid ${TP:-none}: $(grep -o 'T3 [^"]*' "$L" 2>/dev/null | head -1)"
 grep -q 'T6 npm exit=0 [0-9]' "$L" 2>/dev/null && ok "T6: npm --version runs from Pi's bash tool under the deny" || bad "T6: $(grep -o 'T6 [^"]*' "$L" 2>/dev/null | head -1)"
 
 echo "== G2b P-C: T7, each part alone"

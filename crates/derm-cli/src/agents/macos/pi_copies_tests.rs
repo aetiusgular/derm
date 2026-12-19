@@ -1425,6 +1425,14 @@ fn d_a_mach_o_derm_cannot_sign_is_refused_and_left_as_it_was() {
             "a code limit not 16-aligned",
             le_patch(good.clone(), 208, 0x5231),
         ),
+        // Fix round 6 (review L3): the case above also breaks "the
+        // signature ends the file"; this one is consistent in every other
+        // respect (LC_CODE_SIGNATURE's space and __LINKEDIT both end the
+        // file), so only the 16-alignment rule refuses it.
+        (
+            "only the code limit not 16-aligned",
+            small_macho(0x4000, 0x5231, 0x4000, SIG),
+        ),
         (
             "too little room for derm's signature",
             small_macho(0x4000, 0x5230, 0x400, &[]),

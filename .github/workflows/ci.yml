@@ -381,6 +381,10 @@ jobs:
       # first, as the runner's user.
       - run: scripts/auto/ci/rowlimit_test.sh
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+      # G2b P-C fix round 6 (review M1): the stand-in model's "who" lookup,
+      # which root-macos-pi.sh's T1 reads, on this image's python and ps.
+      - run: scripts/auto/ci/standin/pc_model_test.sh
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
       # G2b stage 3, lane P-C: Pi's root copies and PI-4t (the Pi design
       # 3.4's T1 to T8, line 11), after the other scripts, from none.
       # Each row has its own limit (rowlimit.pl); this is the step's.
@@ -432,6 +436,8 @@ jobs:
       # G2b P-C fix round 3: root-macos-pi.sh's per-row time limit
       # (rowlimit.pl), its Linux half; root-macos runs it on macOS too.
       - run: bash scripts/auto/ci/rowlimit_test.sh
+      # G2b P-C fix round 6: the stand-in model's "who" lookup (T1).
+      - run: bash scripts/auto/ci/standin/pc_model_test.sh
       # tests/cli-contract needs the real Claude Code and Codex CLIs; it runs
       # when they are installed (integration installs them under /tmp/cli).
       - name: cli contract
