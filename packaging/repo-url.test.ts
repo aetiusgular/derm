@@ -373,7 +373,10 @@ describe("the Homebrew tap", () => {
 // tree, tests included; the list, call and case shapes are a test's argument
 // too, so OWNER_ERE holds outside tests only (the test below).
 const OWNER_ASSIGN_ERE = "(owner[A-Za-z_]*\\??[\"']?[ \t]*[:=]+|[!=]==?)[ \t]*[\"'`]aetiusgular[\"'`]";
-const OWNER_ERE = "(owner[A-Za-z_]*\\??[\"']?[ \t]*[:=]+|[!=]==?|[\\[(]|case[ \t]+)[ \t]*[\"'`]aetiusgular[\"'`]";
+// R2 (review of round 4): a list's later item (`[` and a comma before it,
+// no `]` between, so an argument list's `"--author", "aetiusgular"` is not
+// one), `case` with no space, and a default after `??` or `||`.
+const OWNER_ERE = "(owner[A-Za-z_]*\\??[\"']?[ \t]*[:=]+|[!=]==?|[\\[(]|\\[[^]]*,|case[ \t]*|[?][?]|[|][|])[ \t]*[\"'`]aetiusgular[\"'`]";
 // The profile: the login and then the end, a character no path goes on with,
 // a sentence's full stop, or a slash and then a quote, space, bracket or end.
 const PROFILE_ERE = "github\\.com/aetiusgular([^A-Za-z0-9/_.%\\\\-]|\\.([^A-Za-z0-9]|$)|/([\"'`[:space:])>]|$)|$)";

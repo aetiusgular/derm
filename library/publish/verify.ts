@@ -38,6 +38,32 @@ export function isRetiredLogin(login: string): boolean {
 
 const isOwner = (login: string): boolean => login.toLowerCase() === LIBRARY_OWNER;
 
+/** Whether `s` names a GitHub repository of a retired login, in any spelling
+ *  the repository-URL guard knows (packaging/repo-url.test.ts): any case, a
+ *  `.git` or trailing slash, a URL-encoded slash or colon, `www.`, a port,
+ *  userinfo, the scp form `git@github.com:<login>/<repo>`. Anyone may
+ *  register the login and then the repository, so an installer that follows
+ *  the URL fetches a stranger's files. */
+export function namesRetiredRepo(s: string): boolean {
+  const t = s.toLowerCase().replace(/%2f/g, "/").replace(/%3a/g, ":").replace(/%40/g, "@").replace(/\\/g, "/");
+  for (const m of t.matchAll(/(?:^|[^a-z0-9.-])(?:www\.)?github\.com(?::[0-9]*)?[/:]+([a-z0-9-]+)\/+[^/]/g)) if (isRetiredLogin(m[1]!)) return true;
+  return false;
+}
+
+/** The git packages of `data` whose URL names a retired login's repository. */
+function retiredRepoPackages(data: Record<string, unknown>): Finding[] {
+  const packages = data["packages"];
+  if (!Array.isArray(packages)) return [];
+  const out: Finding[] = [];
+  for (const p of packages) {
+    if (!p || typeof p !== "object") continue;
+    const url = (p as Record<string, unknown>)["url"];
+    if ((p as Record<string, unknown>)["registryType"] === "git" && typeof url === "string" && namesRetiredRepo(url))
+      out.push(f("verify/old-repo", "error", `the git package ${JSON.stringify(url.slice(0, 200))} names a repository of a retired login, free for anyone to register; the library is https://github.com/${LIBRARY_OWNER}/derm`));
+  }
+  return out;
+}
+
 const f = (rule: string, severity: "error" | "warning", message: string): Finding => ({ rule, severity, path: "", message });
 
 /** `prLibrary` is the pull request's checkout, `baseLibrary` the base
@@ -51,24 +77,26 @@ export async function verifyEntry(o: { prLibrary: string; baseLibrary: string; i
   const dir = join(prRoot, "library", "catalog", o.id);
   const entry = existsSync(dir) ? loadEntry(dir, prRoot) : undefined;
   if (!entry) return [f("verify/no-entry", "error", `library/catalog/${o.id} holds no manifest`)];
+  // Before every early return below, the owner's no-proof edit included.
+  out.push(...retiredRepoPackages(entry.data));
   const proofPath = join(dir, PROOF_FILE);
   // The proof is a stranger's file: a regular file under 2 MB, never a link out of the checkout.
   let proofRaw: unknown;
   if (existsSync(proofPath)) {
     const st = lstatSync(proofPath);
-    if (!st.isFile() || st.size > 2 * 1024 * 1024) return [f("verify/no-proof", "error", `${PROOF_FILE} is not a regular file under 2 MB`)];
+    if (!st.isFile() || st.size > 2 * 1024 * 1024) return [...out, f("verify/no-proof", "error", `${PROOF_FILE} is not a regular file under 2 MB`)];
     try {
       proofRaw = JSON.parse(readFileSync(proofPath, "utf8")) as unknown;
     } catch {
-      return [f("verify/no-proof", "error", `${PROOF_FILE} is not JSON`)];
+      return [...out, f("verify/no-proof", "error", `${PROOF_FILE} is not JSON`)];
     }
   }
   const meta = getMeta(entry.kind, entry.data);
   const tier = meta?.tier;
   if (!isProof(proofRaw)) {
     // The library's owner edits own entries without the publish flow.
-    if (tier === "own" && isOwner(o.prAuthor)) return [f("verify/own", "warning", "an own entry changed by the library's owner; no proof expected")];
-    return [f("verify/no-proof", "error", `library/catalog/${o.id}/${PROOF_FILE} is missing or not a derm publish proof`)];
+    if (tier === "own" && isOwner(o.prAuthor)) return out.length ? out : [f("verify/own", "warning", "an own entry changed by the library's owner; no proof expected")];
+    return [...out, f("verify/no-proof", "error", `library/catalog/${o.id}/${PROOF_FILE} is missing or not a derm publish proof`)];
   }
   const proof = proofRaw;
   if (tier === "mirrored") out.push(f("verify/tier", "error", "`mirrored` is the mirror's tier, never a pull request's"));
@@ -111,8 +139,10 @@ export async function verifyEntry(o: { prLibrary: string; baseLibrary: string; i
     const ns = namespaceOf(name);
     if ("error" in ns) out.push(f("verify/namespace", "error", ns.error));
     else if (ns.kind === "github") {
-      // The old login's namespace is the library owner's; anyone may register the login.
-      if (isRetiredLogin(ns.owner)) {
+      // The old login's namespace is the library owner's; anyone may register
+      // the login. The owner's own login is a user's, no org's: nobody else
+      // publishes in it either (review of round 4, R1).
+      if (isRetiredLogin(ns.owner) || isOwner(ns.owner)) {
         if (!isOwner(o.prAuthor)) out.push(f("verify/namespace", "error", `io.github.${ns.owner} is the library owner's; only ${LIBRARY_OWNER} publishes there`));
         else if (proof.namespace.method !== "github-oauth") out.push(f("verify/namespace", "error", "a GitHub namespace is proved by its owner's account"));
       } else if (proof.namespace.method !== "github-oauth") out.push(f("verify/namespace", "error", "a GitHub namespace is proved by its owner's account"));
