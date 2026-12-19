@@ -17,8 +17,11 @@ root on purpose and nothing outside a temporary folder is touched.
     python3 scripts/auto/ci/test_bridge_mac.py
 """
 
+import base64
 import os
+import random
 import re
+import string
 import subprocess
 import tempfile
 import unittest
@@ -33,6 +36,23 @@ PAT = "github_pat_" + "11ABCDEFG0123456789_abcdefghijklmnopqrstuvwxyz"
 ANT = "sk-ant-" + "api03-abcdefghijklmnopqrstuvwxyz0123456789"
 PF_TOKEN = "9941715821290441041"
 URL_SECRET = "s3cr3tpass"
+
+
+# Round 3's scrub (505637ff), verbatim: the fuzz holds this round to it.
+ROUND3_SCRUB = r"""scrub() {
+	sed -E \
+		-e 's/^/ /' \
+		-e 's#(://)[^/@ ]*@#\1<credential>@#g' \
+		-e 's/(Bearer|bearer|BEARER)[ :]+[^ ]+/\1 <redacted>/g' \
+		-e 's/(Basic|basic|BASIC)[ ]+[^ ]+/\1 <redacted>/g' \
+		-e "s/([Tt]oken|TOKEN|[Pp]assword|PASSWORD|[Ss]ecret|SECRET)[\"']?([ ]*[=:][ ]*)[\"']?[^ \"']+/\\1\\2<redacted>/g" \
+		-e 's/(gh[pousr]_|github_pat_|sk-ant-)[A-Za-z0-9_-]+/<redacted>/g' \
+		-e 's#([^A-Za-z0-9_+/=.-])[A-Za-z0-9_+=-][A-Za-z0-9_+/=-]{31,}#\1<redacted>#g' \
+		-e 's/[A-Za-z0-9_+=-]{32,}/<redacted>/g' \
+		-e 's/[0-9]{12,}/<number>/g' \
+		-e 's/^ //'
+}
+"""
 
 
 def bash(body, env=None):
@@ -229,6 +249,171 @@ class Notes(unittest.TestCase):
         self.assertIn("done", out)
         self.assertIn("kept", out)
         self.assertEqual(len(out.splitlines()), 3)
+
+    def scrub(self, text):
+        """scrub alone, on `text`, by the script's own function."""
+        f = self.d / "in"
+        f.write_bytes(text.encode() if isinstance(text, str) else text)
+        p = bash(f'scrub <"{f}"')
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        return p.stdout
+
+    def test_round5_f1_a_base64url_tail_after_32_letters_and_digits_goes_too(self):
+        # Fix round 5, review F1: the slashed rule stopped at "-" or "_"
+        # after 32 or more letters and digits, and what followed was left.
+        run = "AbCdEfGhIjKlMnOpQrStUvWxYz0123456789"
+        rng = random.Random(51)
+        while True:  # a real 32-byte urlsafe key whose first 32 are alnum
+            key = base64.urlsafe_b64encode(bytes(rng.getrandbits(8) for _ in range(32))).decode()
+            if re.fullmatch(r"[A-Za-z0-9]{32}.*[-_].*", key):
+                break
+        text = (
+            f"KEY={run}-tail_tail2\n"
+            f"x: {run}-tail_tail2\n"
+            f"{run}_tail-tail2 end\n"
+            f"AUTHKEY={key}\n"
+            f"x: {key}\n"
+        )
+        out = self.notes("install", text)
+        self.assertNotIn("tail", out)
+        for i in range(len(key) - 7):
+            self.assertNotIn(key[i : i + 8], out)
+        self.assertIn("AUTHKEY=", out)
+        self.assertIn(" end", out)
+        self.assertEqual(out.count("<redacted>"), 5, out)
+
+    def test_round5_f2_key_equals_slash_base64_is_redacted_plain_paths_stay(self):
+        # Fix round 5, review F2: KEY=/<base64> (1 standard base64 value in
+        # 64 starts with "/", JPEG data with "/9j/") leaked whole in round 4.
+        # The driver's choice: a "/"-run of 32 or more stays readable only
+        # when every segment is a plain path word (at most one capital, at
+        # its start; letters, digits, "-" and "_"; under 32), so a path like
+        # HOME=/private/var/lib/derm/agents/cim15 stays and base64 does not.
+        aws = "/K7MDENG/bPxRfiCYEXAMPLEKEYwJalrXUtnFEMI"
+        jpeg = "/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAgGBgcGBQgHBwcJCQgKDBQNDAsLDBkSEx"
+        long_seg = "/usr/local/" + "a" * 40 + "/bin"
+        camel = "/Library/Developer/CommandLineTools/usr/bin"
+        text = (
+            f"AWS_SECRET_ACCESS_KEY={aws} end\n"
+            f"AUTHKEY={jpeg}\n"
+            f"CFG={jpeg} end\n"
+            f"DIR={long_seg} end\n"
+            f"TOOLS={camel} end\n"
+            "env HOME=/private/var/lib/derm/agents/cim15 x\n"
+            "DERM_STATE_DIR=/private/var/lib/derm/agents/cim15/state y\n"
+            "/Users/runner/work/derm/derm/target/release/derm built\n"
+        )
+        out = self.notes("install", text)
+        for piece in ("K7MDENG", "bPxRfiCYEXAMPLE", "4AAQSkZJRg", "2wBDAAgGBgcG", "a" * 32, "CommandLineTools"):
+            self.assertNotIn(piece, out)
+        self.assertIn("AWS_SECRET_ACCESS_KEY=<redacted> end", out)
+        self.assertIn("DIR=<redacted> end", out)
+        self.assertIn("TOOLS=<redacted> end", out)
+        self.assertIn("env HOME=/private/var/lib/derm/agents/cim15 x", out)
+        self.assertIn("DERM_STATE_DIR=/private/var/lib/derm/agents/cim15/state y", out)
+        self.assertIn("/Users/runner/work/derm/derm/target/release/derm built", out)
+        self.assertEqual(len(out.splitlines()), 8)
+
+    def test_round5_f3_a_token_mixing_slash_dash_and_underscore_goes_whole(self):
+        # Review F3: a token of A-Za-z0-9+/-_ leaked from the first "-"/"_".
+        tok = "Ab3/dE_fG7-hIj/KlM_nO1-pQr/StU_vW9-xYz/AbC_dE5-fGh"
+        rt = "1//0gLm3kQx7Yb2NcR9sT4vW-L9IrAbCdEfGhIjKlMnOpQrStUvWxYz0123456789AbCdEfGhIjKlMn_OpQrStUvWx"
+        out = self.notes("install", f"x: {tok} end\nrefresh {rt}\n")
+        for i in range(len(tok) - 7):
+            self.assertNotIn(tok[i : i + 8], out)
+        for i in range(len(rt) - 7):
+            self.assertNotIn(rt[i : i + 8], out)
+        self.assertIn(" end", out)
+
+    def test_round5_f4_f5_escaped_quotes_auth_token_api_key_short_jwt_and_pass_option(self):
+        # Review F4 and F5: each of these kept its secret in round 4.
+        text = (
+            'password="xray\\"yank zulu wolf" kept1\n'
+            "Authorization: token abcdef0123456789abcdef\n"
+            '"api_key": "AbCdEf0123456789xyzXYZ" kept2\n'
+            "X-Api-Key: Zq81wqPLk2ns0aA9 kept3\n"
+            "jwt eyJhbGciOiJub25lIn0.eyJzdWIiOiJ4In0.c2lnbmF0dXJlc2lnbmF0 kept4\n"
+            "--pass 'a b c' --github-token=Zx9Yw8Vu7 kept5\n"
+            "monkey=banana --keychain /Library/Keychains/System.keychain\n"
+        )
+        out = self.notes("install", text)
+        for secret in (
+            "xray", "yank", "zulu", "wolf",
+            "abcdef0123456789abcdef",
+            "AbCdEf0123456789xyzXYZ",
+            "Zq81wqPLk2ns0aA9",
+            "eyJhbGciOiJub25lIn0", "eyJzdWIiOiJ4In0", "c2lnbmF0dXJlc2lnbmF0",
+            "a b c", "Zx9Yw8Vu7",
+        ):
+            self.assertNotIn(secret, out)
+        for word in ("kept1", "kept2", "kept3", "kept4", "kept5"):
+            self.assertIn(word, out)
+        # Not a secret: a word that only ends in "key", and an option that
+        # only starts with it.
+        self.assertIn("monkey=banana --keychain /Library/Keychains/System.keychain", out)
+        self.assertEqual(len(out.splitlines()), 7)
+
+    def test_round5_scrub_alone_ignores_its_own_marks_in_the_input(self):
+        # scrub marks long runs with \001 and \002 while it works. Stray ones
+        # in its input (notes_of strips them first; scrub alone does not
+        # rely on that) neither keep a secret nor reach the record.
+        sec = "Qm9vYmFyQmF6UXV4/MTIzNDU2Nzg5MEFCQ0RFRg+aGlqa2xtbm9w"
+        out = self.scrub(f"a \x01{sec}\x02 b\n\x02x: {sec}\x01\n\x01/usr/local/lib/derm/agent-user/bin\x02\n")
+        for i in range(len(sec) - 7):
+            self.assertNotIn(sec[i : i + 8], out)
+        self.assertNotIn("\x01", out)
+        self.assertNotIn("\x02", out)
+        self.assertIn("/usr/local/lib/derm/agent-user/bin", out)
+
+    def test_round5_fuzz_no_secret_round_3_redacted_leaks(self):
+        # Fix round 5, the driver's rule: no secret that round 3 (505637ff)
+        # redacted may leak. Fixed-seed random secrets in standard base64,
+        # base64url, hex and a mixed A-Za-z0-9+/-_ alphabet, at five
+        # lengths, in eight contexts, through round 3's scrub (kept below,
+        # verbatim) and this one. A secret leaks when 12 or more of its
+        # characters in a row survive (the reviewer's fuzz measure). Every
+        # case round 3 kept closed must stay closed.
+        rng = random.Random(20261219)
+        mix = string.ascii_letters + string.digits + "+/-_"
+
+        def gen(kind, n):
+            b = bytes(rng.getrandbits(8) for _ in range(n))
+            if kind == "b64":
+                return base64.b64encode(b).decode()
+            if kind == "b64url":
+                return base64.urlsafe_b64encode(b).decode().rstrip("=")
+            if kind == "hex":
+                return b.hex()
+            return "".join(rng.choice(mix) for _ in range(n * 4 // 3))
+
+        contexts = ["KEY={}", "AUTHKEY={}", "x: {}", 'x: "{}"', "'{}'", "{}", "KEY=/{}", "--opt {}"]
+        cases = []
+        for kind in ("b64", "b64url", "hex", "mixed"):
+            for ctx in contexts:
+                for n in (24, 30, 33, 48, 64):
+                    for _ in range(8):
+                        s = gen(kind, n)
+                        cases.append((kind, ctx, s, ctx.format(s)))
+        text = "".join(c[3] + "\n" for c in cases)
+        now = self.scrub(text).split("\n")
+        e = {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "LC_ALL": "C"}
+        r3 = subprocess.run(
+            ["/bin/bash", "-c", ROUND3_SCRUB + "\nscrub"],
+            input=text, capture_output=True, text=True, env=e, timeout=60,
+        )
+        self.assertEqual(r3.returncode, 0, r3.stderr)
+        then = r3.stdout.split("\n")
+        self.assertEqual(len(now), len(cases) + 1)
+        self.assertEqual(len(then), len(cases) + 1)
+
+        def leaked(s, o):
+            return any(s[i : i + 12] in o for i in range(len(s) - 11))
+
+        worse = []
+        for i, (kind, ctx, s, line) in enumerate(cases):
+            if leaked(s, now[i]) and not leaked(s, then[i]):
+                worse.append(f"{kind} {ctx!r}: {line!r} -> {now[i]!r}")
+        self.assertEqual(worse, [], f"{len(worse)} of {len(cases)} leak now but not in round 3:\n" + "\n".join(worse[:10]))
 
     def test_control_characters_go(self):
         out = self.notes("install", b"a\x1b[31mred\x07\x00b\r\nnext\n")
