@@ -11,9 +11,9 @@
 //!   `com.apple.security.get-task-allow` ([`entitlements_plist`]; PI-4t
 //!   part 2), and the re-signed bytes pinned too ([`NODE_PIN`]'s
 //!   `resigned`, from T5's runs).
-//! - derm-pi, [`DERM_PI`], from the bytes this derm carries
+//! - derm-pi, `DERM_PI`, from the bytes this derm carries
 //!   ([`DERM_PI_FILES`]), so the copy and the derm that checks it agree.
-//! - The wrapper, [`PI_WRAPPER`]: `#!` names Pi's node with
+//! - The wrapper, `PI_WRAPPER`: `#!` names Pi's node with
 //!   `--disable-sigusr1` (PI-4t part 3) and imports Pi's bundle.
 //! - [`signature`] and [`signature_ok`]: the node's embedded code
 //!   signature, read from the same open file the pin hashes: the hardened
@@ -34,16 +34,22 @@ use std::path::Path;
 
 use super::harness_pins::Trust;
 
-/// Pi's folder under derm's root folder (contract C6).
+/// Pi's folder under derm's root folder (contract C6). Test-only: no
+/// code path reads it (fix round 4; macOS clippy's dead_code).
+#[cfg(test)]
 pub(crate) const PI_DIR: &str = "/usr/local/lib/derm/pi";
 /// Pi's own node (the Pi design 3.3 (a): READER for Pi's store once P-B
 /// sets it; tool commands keep `bin/node`).
 pub(crate) const PI_NODE: &str = "/usr/local/lib/derm/pi/node";
 /// Pi 1.6.0's package, the tarball's `package/` folder.
 pub(crate) const PI_PKG: &str = "/usr/local/lib/derm/pi/pkg";
-/// The program the helper runs for Pi (`launch::HARNESSES`).
+/// The program the helper runs for Pi (`launch::HARNESSES`); test-only,
+/// where it is checked against that table.
+#[cfg(test)]
 pub(crate) const PI_WRAPPER: &str = "/usr/local/lib/derm/bin/pi";
-/// derm-pi's root copy: Linux's path (`run::user::project::PI_PACKAGE`).
+/// derm-pi's root copy: Linux's path (`run::user::project::PI_PACKAGE`);
+/// test-only.
+#[cfg(test)]
 pub(crate) const DERM_PI: &str = "/usr/local/lib/derm/derm-pi";
 
 /// Pi's node: the vendor's tarball, the binary in it, and the re-signed
@@ -520,7 +526,8 @@ pub(crate) struct Signature {
 
 /// `CS_RUNTIME`, "Apply hardened runtime policies" (`cs_blobs.h:54`).
 pub(crate) const CS_RUNTIME: u32 = 0x0001_0000;
-/// `CS_ADHOC` (`cs_blobs.h:37`).
+/// `CS_ADHOC` (`cs_blobs.h:37`); test-only, for the tests' signatures.
+#[cfg(test)]
 pub(crate) const CS_ADHOC: u32 = 0x0000_0002;
 const CSMAGIC_EMBEDDED_SIGNATURE: u32 = 0xfade_0cc0;
 const CSMAGIC_CODEDIRECTORY: u32 = 0xfade_0c02;
