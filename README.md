@@ -12,7 +12,7 @@ No telemetry, no account. What derm records stays on your machine ([privacy](doc
 ## Quick start
 
 ```sh
-brew install aetiusgular/tap/derm   # macOS; Linux and Windows: docs/install/
+brew install opone111/tap/derm   # macOS; Linux and Windows: docs/install/
 derm init                           # finds your agents, connects derm's gate, writes the default policy
 ```
 
@@ -33,7 +33,7 @@ What derm stops by default, grouped the way macOS groups app access ([permission
 
 Without the sandbox derm sees each tool call, not every program the agent starts. The sandbox is what makes these hold for everything.
 
-Status: released on GitHub ([releases](https://github.com/opone111/derm/releases)): Linux x86_64 as a static tarball and a `.deb`, macOS as a signed, notarized zip, and on macOS through Homebrew (`brew install aetiusgular/tap/derm`). The gates install from this repository: Claude Code and Codex take it as a plugin marketplace by name, the others from a folder of the release's source ([the agents](docs/install/agents.md)); none is on npm yet. Tested in a Linux cloud workspace, on a Linux box (Pi in the TUI and in Orca, OpenCode, the systemd user unit) and on a Mac (the Claude Code and Codex plugins, the released zip and the Homebrew install). Built in parallel lanes; each crate and package says which lane owns it (`scripts/lane-ownership.json`).
+Status: released on GitHub ([releases](https://github.com/opone111/derm/releases)): Linux x86_64 as a static tarball and a `.deb`, macOS as a signed, notarized zip, and on macOS through Homebrew (`brew install opone111/tap/derm`). The gates install from this repository: Claude Code and Codex take it as a plugin marketplace by name, the others from a folder of the release's source ([the agents](docs/install/agents.md)); none is on npm yet. Tested in a Linux cloud workspace, on a Linux box (Pi in the TUI and in Orca, OpenCode, the systemd user unit) and on a Mac (the Claude Code and Codex plugins, the released zip and the Homebrew install). Built in parallel lanes; each crate and package says which lane owns it (`scripts/lane-ownership.json`).
 
 ## Agent accounts (Linux)
 

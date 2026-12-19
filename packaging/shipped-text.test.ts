@@ -63,29 +63,32 @@ describe("shipped text is written for a release user", () => {
   // pages state the effect and the fixes, not a cause: `brew update --force`
   // ("Always do a slower, full update check", cmd/update.rb:22-23) and
   // `brew trust --formula` (https://docs.brew.sh/Tap-Trust).
+  // Each page names the tap it shipped with: opone111/tap from 0.3.0 on
+  // (Tony, 18 Dec 2026), the old owner's tap in v0.2.0's historical notes.
   const pages = {
-    "docs/install/macos.md": () => text("docs/install/macos.md"),
-    "v0.2.0's notes": () => {
+    "docs/install/macos.md": { tap: "opone111/tap", text: () => text("docs/install/macos.md") },
+    "v0.2.0's notes": { tap: "aetiusgular/tap", text: () => {
       const notes = text("docs/release-notes.md");
       return notes.slice(notes.indexOf("# derm v0.2.0"), notes.indexOf("# derm v0.1.4"));
-    },
+    } },
   };
 
   it.each(Object.keys(pages))("%s: Homebrew on macOS 27, an update that stays on the old derm, and an untrusted formula", (k) => {
-    const t = pages[k as keyof typeof pages]();
+    const page = pages[k as keyof typeof pages];
+    const t = page.text();
     expect(t).toMatch(/macOS 27/);
     expect(t).toMatch(/Xcode 27 or later/);
     // Review round 5, R5-L3: plain `derm --version` reads the first derm on
     // PATH, which on Tony's Mac is ~/.local/bin/derm 0.1.3, not Homebrew's.
     expect(t).toContain("brew list --versions derm");
-    expect(t, "a version check another derm on PATH can answer").not.toMatch(/check `derm --version`|If `derm --version`|brew upgrade aetiusgular\/tap\/derm\nderm --version/);
+    expect(t, "a version check another derm on PATH can answer").not.toMatch(/check `derm --version`|If `derm --version`|brew upgrade [A-Za-z0-9-]+\/tap\/derm\nderm --version/);
     expect(t).toContain("brew update --force");
-    expect(t).toContain("brew trust --formula aetiusgular/tap/derm");
+    expect(t).toContain(`brew trust --formula ${page.tap}/derm`);
     expect(t, "a cause Homebrew's source does not support").not.toMatch(/does not update a tap you have not trusted/);
   });
 
   it("v0.2.0's notes carry the Homebrew paragraph before the update lines", () => {
-    const v020 = pages["v0.2.0's notes"]();
+    const v020 = pages["v0.2.0's notes"].text();
     const para = v020.indexOf("**On a Mac with Homebrew:**");
     expect(para, "the paragraph").toBeGreaterThan(-1);
     expect(para).toBeLessThan(v020.indexOf("First derm itself:"));

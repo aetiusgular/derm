@@ -1,5 +1,5 @@
 # Homebrew formula for derm, rendered by packaging/homebrew/render.mjs from a
-# release's SHA256SUMS. It goes in aetiusgular/homebrew-tap as Formula/derm.rb.
+# release's SHA256SUMS. It goes in opone111/homebrew-tap as Formula/derm.rb.
 #
 # Prebuilt binaries from the GitHub release: the macOS zip (universal, signed,
 # notarized) and the Linux x86_64 musl tarball. Homebrew marks only casks as
