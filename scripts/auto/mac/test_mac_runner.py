@@ -3157,6 +3157,15 @@ class Check(unittest.TestCase):
         self.assertEqual(got[-1], "pass check: done, 0 not read; nothing changed")
         self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
 
+    def test_fix3_the_check_prints_both_sudo_rule_names_and_passes(self):
+        """Fix round 3 (R1): the runner's rule (mac-runner) and its earlier
+        name (derm-runner), each read; on this host neither is there."""
+        p, writes = self.run_check()
+        self.assertIn("pass sudoers_rule: /private/etc/sudoers.d/mac-runner absent", p.stdout)
+        self.assertIn("pass sudoers_old: /private/etc/sudoers.d/derm-runner absent", p.stdout)
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        self.assertEqual(writes, "")
+
     def test_with_no_host_keys_sshd_is_not_read_and_the_last_line_counts_it(self):
         """The driver, on 84b59d32: a Mac that never had Remote Login on may
         have no ssh_host_* files. Then sshd -t and -T are not run (sshd exits
@@ -3419,6 +3428,286 @@ class Compare(unittest.TestCase):
         self.assertIn("not-read sshd_t: not read on this Mac (a); the keys that depend on it, read only in b: "
                       "sshd_t.keyword_case, sshd_t.port, sshd_t.usepam", flipped)
         self.assertEqual(self.run_compare(ci, ci.replace("sshd_t.port: 22", "sshd_t.port: 2222")).returncode, 1)
+
+
+# Fix round 3 (R1, the driver; g2a_bridge_fix2_review.md): derm's root copy
+# refuses an install while /private/etc/sudoers.d holds a derm-* file that
+# is not derm-<person> (root_cmd.rs other_rules), and the runner's rule was
+# /private/etc/sudoers.d/derm-runner (run m-20261219-0142). The runner's
+# rule moves to a name outside derm's: mac-runner, with no "." and no
+# trailing "~", which sudo's includedir skips (sudoers(5); sudo toke.l
+# read_dir_files). The new rule is in place before the old one goes, and the
+# old one goes only when it is the block's own earlier rule.
+OWN_OLD_RULE = (
+    "# The Mac runner (derm G2a): root steps of /usr/local/lib/derm-auto/steps.list. Removed by its undo.\n"
+    'Defaults:derm-runner env_reset, !setenv, secure_path="/usr/bin:/bin:/usr/sbin:/sbin"\n'
+    f'derm-runner ALL=(root) NOPASSWD: sha256:{"0" * 64} /usr/local/lib/derm-auto/steps/undo ""\n'
+    f'derm-runner ALL=(root) NOPASSWD: sha256:{"1" * 64} /usr/local/lib/derm-auto/steps/g2a-bridge ""\n'
+)
+# Each logs the call and whether the new rule (NEWP) and the old one (OLDP)
+# exist at that moment, then does the real thing.
+RULE_LOGGER = (
+    '#!/bin/sh\nn=0; o=0; [ -e "$NEWP" ] && n=1; {{ [ -e "$OLDP" ] || [ -L "$OLDP" ]; }} && o=1\n'
+    'echo "{name} $* new=$n old=$o" >>"$RLOG"\n'
+)
+
+
+class RuleName(unittest.TestCase):
+    def block_var(self, text, name):
+        m = re.search(rf"(?m)^{name}=(\S+)$", text)
+        self.assertIsNotNone(m, name)
+        return m[1]
+
+    def test_fix3_the_runners_rule_is_named_outside_derms_names(self):
+        body = (HERE / "block-body.sh").read_text()
+        undo = (HERE / "steps/undo").read_text()
+        for text in (body, undo):
+            new = self.block_var(text, "SUDOERS")
+            self.assertEqual(new, "/private/etc/sudoers.d/mac-runner")
+            name = new.rsplit("/", 1)[1]
+            self.assertFalse(name.startswith("derm-"), name)
+            self.assertNotIn(".", name)
+            self.assertFalse(name.endswith("~"), name)
+            self.assertEqual(self.block_var(text, "OLD_SUDOERS"), "/private/etc/sudoers.d/derm-runner")
+        # The temporary name has a ".", so sudo never reads it half written.
+        self.assertIn('>"$SUDOERS.new"', body)
+        # No write of the block makes a derm-* file in sudoers.d: only rm
+        # names one, the old rule.
+        writes, _ = install_writes((HERE / "root-block.sh").read_text())
+        made = [(c, t) for c, ts in writes for t in ts
+                if t and t.startswith("/private/etc/sudoers.d/") and t.rsplit("/", 1)[1].startswith("derm-")
+                and not c.startswith("rm ")]
+        self.assertEqual(made, [])
+        targets = {t for _, ts in writes for t in ts}
+        self.assertIn("/private/etc/sudoers.d/mac-runner", targets)
+        # The undo never removes the old name unconditionally.
+        self.assertNotIn("rm -f /private/etc/sudoers.d/derm-runner\n", undo)
+        ci = (HERE.parent / "ci/mac-runner.sh").read_text()
+        self.assertIn("as_runner /bin/test -r /private/etc/sudoers.d/mac-runner", ci)
+        self.assertIn("rm -f /private/etc/sudoers.d/mac-runner /private/etc/sudoers.d/derm-runner", ci)
+
+    def run_lib(self, d, script, **env):
+        b = Path(d, "bin")
+        b.mkdir(exist_ok=True)
+        Path(b, "ls").write_text(FAKE_LS)
+        Path(b, "ls").chmod(0o755)
+        p = subprocess.run(["/bin/sh", "-c", f". {LIB}; {script}"], capture_output=True, text=True, timeout=30,
+                           env={"PATH": f"{b}:/usr/bin:/bin", "LC_ALL": "C", **env})
+        return p.returncode, p.stdout + p.stderr
+
+    def test_fix3_runner_old_rule_takes_the_blocks_own_form_alone(self):
+        with tempfile.TemporaryDirectory() as t:
+            d = os.path.realpath(t)
+            f = Path(d, "derm-runner")
+            f.write_text(OWN_OLD_RULE)
+            run = f'runner_old_rule "{f}" && echo own || echo not'
+            self.assertEqual(self.run_lib(d, run), (0, "own\n"))
+            lines = OWN_OLD_RULE.splitlines(True)
+            bad = {
+                "a rule for ALL": OWN_OLD_RULE + "derm-runner ALL=(ALL) NOPASSWD: ALL\n",
+                "another user": OWN_OLD_RULE.replace("derm-runner ALL", "tony ALL", 1),
+                "a program elsewhere": OWN_OLD_RULE.replace("/usr/local/lib/derm-auto/steps/undo", "/bin/sh"),
+                "an argument": OWN_OLD_RULE.replace('steps/undo ""', "steps/undo *"),
+                "a short digest": OWN_OLD_RULE.replace("0" * 64, "0" * 63),
+                "no digest": OWN_OLD_RULE.replace(f'sha256:{"0" * 64} ', ""),
+                "another Defaults": OWN_OLD_RULE.replace("!setenv", "setenv"),
+                "another comment": "# x\n" + "".join(lines[1:]),
+                "no rule lines": "".join(lines[:2]),
+                "a trailing blank": OWN_OLD_RULE.replace('undo ""\n', 'undo "" \n'),
+                "a carriage return": OWN_OLD_RULE.replace('undo ""\n', 'undo ""\r\n'),
+                "an include": OWN_OLD_RULE + "@includedir /tmp\n",
+                "empty": "",
+            }
+            for why, text in bad.items():
+                with self.subTest(why):
+                    f.write_text(text)
+                    self.assertEqual(self.run_lib(d, run), (0, "not\n"))
+            f.write_text(OWN_OLD_RULE)
+            for env in ({"FAKE_OTHER": str(f)}, {"FAKE_WRITE": str(f)}, {"FAKE_WRITE": d}):
+                with self.subTest(env=env):
+                    self.assertEqual(self.run_lib(d, run, **env), (0, "not\n"))
+            f.unlink()
+            Path(d, "real").write_text(OWN_OLD_RULE)
+            f.symlink_to(Path(d, "real"))
+            with self.subTest("a link to the own form"):
+                self.assertEqual(self.run_lib(d, run), (0, "not\n"))
+            f.unlink()
+            with self.subTest("absent"):
+                self.assertEqual(self.run_lib(d, run), (0, "not\n"))
+
+    def step6(self, d, old=None, link=False, visudo_cf=0, **env):
+        """Block step 6 as written, in a folder of the test's own, with the
+        lib's functions and stand-ins that log each call with the state of
+        both rule files. Returns (exit, output, log, new path, old path)."""
+        body = (HERE / "block-body.sh").read_text()
+        a = body.index('step "6: sudo"')
+        z = body.index("# 7. Remote Login")
+        part = body[a:z]
+        sd = Path(d, "sudoers.d")
+        sd.mkdir()
+        lib_ = Path(d, "auto")
+        (lib_ / "steps").mkdir(parents=True)
+        for n in ("undo", "g2a-bridge"):
+            (lib_ / "steps" / n).write_text(f"#!/bin/sh\n# {n}\n")
+        (lib_ / "steps.list").write_text(
+            f"undo root {lib_}/steps/undo\nmacinfo runner {lib_}/steps/macinfo\ng2a-bridge root {lib_}/steps/g2a-bridge\n")
+        new, oldp = sd / "mac-runner", sd / "derm-runner"
+        if old is not None:
+            if link:
+                Path(d, "elsewhere").write_text(old)
+                oldp.symlink_to(Path(d, "elsewhere"))
+            else:
+                oldp.write_text(old)
+        b = Path(d, "bin")
+        b.mkdir()
+        Path(b, "ls").write_text(FAKE_LS)
+        for name, tail in (("rm", 'exec /bin/rm "$@"\n'), ("mv", 'exec /bin/mv "$@"\n'),
+                           ("chown", "exit 0\n"), ("chmod", 'exec /bin/chmod "$@"\n'),
+                           ("visudo", 'case "$1" in -cf) exit "${VISUDO_CF:-0}" ;; esac\nexit 0\n')):
+            Path(b, name).write_text(RULE_LOGGER.format(name=name) + tail)
+        for x in b.iterdir():
+            x.chmod(0o755)
+        rlog = Path(d, "rules.log")
+        script = (f"set -u\n. {LIB}\nstop() {{ echo \"STOP: $*\"; exit 1; }}\nstep() {{ :; }}\n"
+                  f"R=derm-runner LIB={lib_} SUDOERS={new} OLD_SUDOERS={oldp}\n{part}echo END\n")
+        p = subprocess.run(["bash", "-c", script], capture_output=True, text=True, timeout=60,
+                           env={"PATH": f"{b}:/usr/bin:/bin", "LC_ALL": "C", "RLOG": str(rlog), "NEWP": str(new),
+                                "OLDP": str(oldp), "VISUDO_CF": str(visudo_cf), **env})
+        log = rlog.read_text() if rlog.exists() else ""
+        return p.returncode, p.stdout + p.stderr, log, new, oldp
+
+    def test_fix3_the_new_rule_is_in_place_before_the_old_one_goes(self):
+        with tempfile.TemporaryDirectory() as t:
+            rc, out, log, new, oldp = self.step6(os.path.realpath(t), old=OWN_OLD_RULE)
+            self.assertEqual(rc, 0, out)
+            self.assertIn("END", out)
+            self.assertTrue(new.is_file())
+            self.assertFalse(oldp.exists() or oldp.is_symlink(), "the block's own earlier rule is still there")
+            rules = new.read_text().splitlines()
+            self.assertEqual(len([x for x in rules if x.startswith("derm-runner ALL=(root) NOPASSWD: sha256:")]), 2)
+            calls = log.splitlines()
+            # Never a moment with no rule: at every call one of them is there.
+            for c in calls:
+                self.assertFalse(c.endswith("new=0 old=0"), log)
+            cf = next(i for i, c in enumerate(calls) if c.startswith(f"visudo -cf {new}.new "))
+            mv = next(i for i, c in enumerate(calls) if c.startswith(f"mv -f {new}.new {new} "))
+            rm = next(i for i, c in enumerate(calls) if c.startswith("rm ") and str(oldp) in c)
+            self.assertLess(cf, mv)
+            self.assertLess(mv, rm)
+            self.assertTrue(calls[rm].endswith("new=1 old=1"), calls[rm])
+            # sudo's whole configuration is checked with the new rule in, and
+            # again once the old one is out.
+            self.assertTrue(any(c.startswith("visudo -c new=1 old=1") for c in calls[mv:rm]), log)
+            self.assertTrue(any(c.startswith("visudo -c new=1 old=0") for c in calls[rm:]), log)
+            self.assertIn(f"removed the runner's earlier rule {oldp}", out)
+            self.assertNotIn("LEFT", out)
+
+    def test_fix3_an_old_rule_that_is_not_the_blocks_own_is_left_and_said(self):
+        foreign = "derm-runner ALL=(ALL) NOPASSWD: ALL\n"
+        for name, kw in (("foreign text", {"old": foreign}), ("a link to the own form", {"old": OWN_OLD_RULE, "link": True}),
+                         ("not root's", {"old": OWN_OLD_RULE, "other": True})):
+            with self.subTest(name), tempfile.TemporaryDirectory() as t:
+                d = os.path.realpath(t)
+                other = kw.pop("other", False)
+                env = {"FAKE_OTHER": f"{d}/sudoers.d/derm-runner"} if other else {}
+                rc, out, log, new, oldp = self.step6(d, **kw, **env)
+                self.assertEqual(rc, 0, out)
+                self.assertTrue(new.is_file())
+                self.assertTrue(oldp.exists() or oldp.is_symlink())
+                self.assertEqual(oldp.read_text(), kw["old"])
+                self.assertNotIn(f"rm -f -- {oldp}", log)
+                self.assertIn(f"LEFT {oldp}: it is not this block's own earlier rule", out)
+                self.assertIn("derm's install refuses while it is there", out)
+        # Said again just before the block's last line, so it is not missed.
+        body = (HERE / "block-body.sh").read_text()
+        warn = body.index('[ "$old_rule" = left ] && echo "derm-runner block: WARNING: LEFT $OLD_SUDOERS')
+        self.assertLess(body.index('step "8: read back"'), warn)
+        self.assertLess(warn, body.index('echo "derm-runner block: done"'))
+
+    def test_fix3_no_old_rule_nothing_about_it(self):
+        with tempfile.TemporaryDirectory() as t:
+            rc, out, log, new, oldp = self.step6(os.path.realpath(t))
+            self.assertEqual(rc, 0, out)
+            self.assertTrue(new.is_file())
+            self.assertNotIn("earlier rule", out)
+            self.assertNotIn(str(oldp), log)
+
+    def test_fix3_a_rule_visudo_refuses_never_replaces_the_old_one(self):
+        with tempfile.TemporaryDirectory() as t:
+            rc, out, log, new, oldp = self.step6(os.path.realpath(t), old=OWN_OLD_RULE, visudo_cf=1)
+            self.assertEqual(rc, 1, out)
+            self.assertIn("STOP: visudo -cf refuses the rule", out)
+            self.assertFalse(new.exists())
+            self.assertFalse(Path(f"{new}.new").exists())
+            self.assertEqual(oldp.read_text(), OWN_OLD_RULE)
+
+    def undo_part(self, d, old=None, **env):
+        undo = (HERE / "steps/undo").read_text()
+        a = undo.index("# The runner's sudo rule")
+        z = undo.index("rm -f /private/etc/ssh/sshd_config.d/200-derm-runner.conf")
+        sd = Path(d, "sudoers.d")
+        sd.mkdir()
+        new, oldp = sd / "mac-runner", sd / "derm-runner"
+        new.write_text("x\n")
+        if old is not None:
+            oldp.write_text(old)
+        b = Path(d, "bin")
+        b.mkdir()
+        Path(b, "ls").write_text(FAKE_LS)
+        Path(b, "visudo").write_text("#!/bin/sh\nexit 0\n")
+        for x in b.iterdir():
+            x.chmod(0o755)
+        script = (f'. {LIB}\nleft=""\nnote() {{ left="$left\nLEFT: $*"; }}\n'
+                  f"SUDOERS={new} OLD_SUDOERS={oldp}\n{undo[a:z]}printf '%s\\n' \"$left\"\n")
+        p = subprocess.run(["/bin/sh", "-c", script], capture_output=True, text=True, timeout=30,
+                           env={"PATH": f"{b}:/usr/bin:/bin", "LC_ALL": "C", **env})
+        return p.returncode, p.stdout + p.stderr, new, oldp
+
+    def test_fix3_the_undo_removes_the_new_name_and_the_old_only_when_its_own(self):
+        with tempfile.TemporaryDirectory() as t:
+            rc, out, new, oldp = self.undo_part(os.path.realpath(t), old=OWN_OLD_RULE)
+            self.assertFalse(new.exists())
+            self.assertFalse(oldp.exists())
+            self.assertNotIn("LEFT", out)
+        with tempfile.TemporaryDirectory() as t:
+            rc, out, new, oldp = self.undo_part(os.path.realpath(t))
+            self.assertFalse(new.exists())
+            self.assertNotIn("LEFT", out)
+        with tempfile.TemporaryDirectory() as t:
+            foreign = "derm-runner ALL=(ALL) NOPASSWD: ALL\n"
+            rc, out, new, oldp = self.undo_part(os.path.realpath(t), old=foreign)
+            self.assertFalse(new.exists())
+            self.assertEqual(oldp.read_text(), foreign)
+            self.assertIn(f"LEFT: {oldp} is not the runner's own earlier rule; left as it is", out)
+
+    def test_fix3_the_check_reports_both_names(self):
+        body = (HERE / "block-body.sh").read_text()
+        check = body[body.index("check_only() {"):body.index("# The inputs first")]
+        self.assertIn('ck pass sudoers_rule "$SUDOERS ', check)
+        for want in ("the block's own earlier rule: the install removes it once $SUDOERS is in place",
+                     "NOT the block's own earlier rule: the install leaves it, and derm's install refuses while it "
+                     "is there", '"$OLD_SUDOERS absent"'):
+            self.assertIn(want, check)
+        self.assertIn("sudoers_rule", (HERE / "check-compare.py").read_text())
+        self.assertIn("sudoers_old", (HERE / "check-compare.py").read_text())
+
+    def test_fix3_ci_swaps_a_planted_own_rule_and_leaves_a_foreign_one(self):
+        ci = (HERE.parent / "ci/mac-runner.sh").read_text()
+        first = ci.index('log "the block, first run"')
+        second = ci.index('log "the block, second run"')
+        third = ci.index('log "the block, third run"')
+        sshd = ci.index('log "a private sshd on 2299"')
+        self.assertLess(first, second)
+        self.assertLess(second, third)
+        self.assertLess(third, sshd)
+        # After the first run: no derm-* file in sudoers.d that was not there before.
+        self.assertIn("no derm-* file in sudoers.d after the block", ci[first:second])
+        # Before the second: the block's own earlier rule, planted; after: gone, the new one there.
+        self.assertIn("plant_old_rule", ci[first:second])
+        self.assertIn("the second run removed the block's own earlier rule", ci[second:third])
+        # Before the third: a rule that is not the block's own; after: still there and said.
+        self.assertIn("the third run left a derm-runner rule that is not its own, and said so", ci[third:sshd])
+        self.assertIn("rm -f /private/etc/sudoers.d/derm-runner", ci[third:sshd])
 
 
 if __name__ == "__main__":
