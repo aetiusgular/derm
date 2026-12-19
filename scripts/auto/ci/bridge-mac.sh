@@ -63,12 +63,12 @@ cleanup() {
 	rm -rf "$S"
 	return 0
 }
-# Fix round 2 triage: the two refusals of derm's root copy before any change
-# that a run over SSH may meet and CI does not, read only and noted: the
-# audit user id (root_cmd.rs person(): SUDO_USER's uid must equal getauid),
-# and whether root can read cron's folders here (cron.rs nothing_left: any
-# error but "not found" refuses; Full Disk Access may stand in front of
-# them). id -A prints auid=, asid= and the terminal's address; only the
+# Fix round 2 triage: the refusals of derm's root copy before any change
+# that a run on the Mac runner may meet and CI does not, read only and
+# noted: the audit user id (root_cmd.rs person(): SUDO_USER's uid must equal
+# getauid), whether root can read cron's folders here (cron.rs nothing_left:
+# any error but "not found" refuses; Full Disk Access may stand in front of
+# them), and the derm-* files in sudoers.d (root_cmd.rs other_rules). id -A prints auid=, asid= and the terminal's address; only the
 # auid goes in the record.
 before_install() {
 	local au pu
@@ -77,6 +77,10 @@ before_install() {
 	echo "  note: before the install: the audit user id here is ${au:-unread}; $P is uid ${pu:-unread} (derm's root copy refuses unless they are equal)"
 	echo "  note: before the install: lstat $CRON/tabs/$A: $(/usr/bin/perl -e 'print((lstat $ARGV[0]) ? "there" : "$!")' "$CRON/tabs/$A" 2>&1 | head -c 200)"
 	echo "  note: before the install: read $CRON/jobs: $(/usr/bin/perl -e 'print(opendir(my $d, $ARGV[0]) ? "readable" : "$!")' "$CRON/jobs" 2>&1 | head -c 200)"
+	# root_cmd.rs other_rules: a derm-* file in sudoers.d other than
+	# derm-<person> (and its .derm-new) refuses the install; the Mac
+	# runner's own rule is derm-runner (root-block.sh). Names only.
+	echo "  note: before the install: derm-* files in sudoers.d: $(ls -1 "$SUDOERS_D" 2>&1 | grep '^derm-' | sort | tr '\n' ' ' | head -c 300)(derm's root copy refuses an install while one is there that is not derm-$P)"
 }
 # Sourced (scripts/auto/ci/test_bridge_mac.py), the script stops here:
 # functions only, no check run and nothing changed.
@@ -112,7 +116,7 @@ SWITCH=/private/etc/derm/test-bridge-walls-off
 as() { local u="$1"; shift; sudo -n -H -u "$u" /usr/bin/env DERM_TEST_HOME=record "$@"; }
 # cleanup (above): derm's undo for each tried install, then what is left.
 TRIED_A=0 TRIED_B=0
-CRON=/usr/lib/cron
+CRON=/usr/lib/cron SUDOERS_D=/private/etc/sudoers.d
 trap cleanup EXIT
 install -d -m 0755 "$S"
 install -d -m 0755 "$S/built"
