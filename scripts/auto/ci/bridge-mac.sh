@@ -17,6 +17,70 @@
 # step 1b), with no cache: the step passes none. Written for /bin/bash 3.2.
 set -u
 export LC_ALL=C PATH=/usr/bin:/bin:/usr/sbin:/sbin
+ok() { echo "  pass: $*"; PASSED=$((PASSED + 1)); }
+bad() { echo "  FAIL: $*"; FAILED=$((FAILED + 1)); }
+note() { echo "  note: $*"; }
+# G2a line 6 fix round 2 (run m-20261219-0142): the Mac runner's step keeps
+# only "  pass|FAIL|note|LEFT: ", "== " and "bridge-mac: " lines, so an
+# output's tail reaches its record only as note lines. The last $3 lines
+# (12 by default) of the file $2, each "  note: $1: <line>", control
+# characters out, anything token-like replaced, each line cut. install.sh
+# and the undo print argv and paths (passwords go on stdin, never argv), so
+# this is a second wall, not the first.
+scrub() {
+	sed -E \
+		-e 's#(://)[^/@ ]*@#\1<credential>@#g' \
+		-e 's/(Bearer|bearer|BEARER)[ :]+[^ ]+/\1 <redacted>/g' \
+		-e 's/([Tt]oken|TOKEN|[Pp]assword|PASSWORD|[Ss]ecret|SECRET)([ ]*[=:][ ]*)[^ ]+/\1\2<redacted>/g' \
+		-e 's/(gh[pousr]_|github_pat_|sk-ant-)[A-Za-z0-9_-]+/<redacted>/g' \
+		-e 's/[A-Za-z0-9_+=-]{32,}/<redacted>/g' \
+		-e 's/[0-9]{12,}/<number>/g'
+}
+notes_of() { # $1 label, $2 file, $3 lines (12)
+	if [ ! -s "$2" ]; then echo "  note: $1: (no output)"; return 0; fi
+	tail -n "${3:-12}" "$2" | tr -d '\000-\011\013-\037\177' | scrub | cut -c1-300 | sed "s|^|  note: $1: |"
+}
+# derm's own undo for one account, its tail noted when it stops.
+undo_one() { # $1 slug, $2 label
+	local o="$S/cleanup-undo-$1.out"
+	"$LIB/agent-user/uninstall.sh" --account "$1" --yes </dev/null >"$o" 2>&1 && return 0
+	echo "  LEFT: $2 failed"
+	notes_of "$2" "$o" 8
+}
+# Fix round 2 (b): derm's undo runs for every account whose install was
+# tried (TRIED_A, TRIED_B) and not undone since, or that exists, whether or
+# not the account was made. Derm's undo decides what it can remove; this
+# script never removes derm's files itself.
+cleanup() {
+	set +e
+	[ -n "$DAEMON" ] && pkill -u "$P" -x derm-daemon
+	if [ -x "$LIB/agent-user/uninstall.sh" ]; then
+		{ [ "${TRIED_B:-0}" = 1 ] || id "${A}b" >/dev/null 2>&1; } && undo_one "${SLUG}b" "the second account's undo"
+		{ [ "${TRIED_A:-0}" = 1 ] || id "$A" >/dev/null 2>&1; } && undo_one "$SLUG" "the undo"
+	fi
+	for d in "$LIB" /private/etc/derm /private/var/lib/derm; do [ -e "$d" ] && echo "  LEFT: $d"; done
+	{ [ -e "$SWITCH" ] || [ -L "$SWITCH" ]; } && echo "  LEFT: $SWITCH"
+	rm -rf "$S"
+	return 0
+}
+# Fix round 2 triage: the two refusals of derm's root copy before any change
+# that a run over SSH may meet and CI does not, read only and noted: the
+# audit user id (root_cmd.rs person(): SUDO_USER's uid must equal getauid),
+# and whether root can read cron's folders here (cron.rs nothing_left: any
+# error but "not found" refuses; Full Disk Access may stand in front of
+# them). id -A prints auid=, asid= and the terminal's address; only the
+# auid goes in the record.
+before_install() {
+	local au pu
+	au="$(id -A 2>/dev/null | sed -n 's/^auid=\([0-9-]*\)$/\1/p' | head -n 1)"
+	pu="$(id -u "$P" 2>/dev/null)"
+	echo "  note: before the install: the audit user id here is ${au:-unread}; $P is uid ${pu:-unread} (derm's root copy refuses unless they are equal)"
+	echo "  note: before the install: lstat $CRON/tabs/$A: $(/usr/bin/perl -e 'print((lstat $ARGV[0]) ? "there" : "$!")' "$CRON/tabs/$A" 2>&1 | head -c 200)"
+	echo "  note: before the install: read $CRON/jobs: $(/usr/bin/perl -e 'print(opendir(my $d, $ARGV[0]) ? "readable" : "$!")' "$CRON/jobs" 2>&1 | head -c 200)"
+}
+# Sourced (scripts/auto/ci/test_bridge_mac.py), the script stops here:
+# functions only, no check run and nothing changed.
+[ "${BASH_SOURCE[0]}" = "$0" ] || return 0
 # derm's test-home guard (S-8): a debug derm in a Cargo build folder, or one
 # such a program started, stops unless DERM_TEST_HOME says which home is
 # meant. These checks mean the runner's real home: DERM_TEST_HOME=record. The
@@ -45,19 +109,10 @@ PASSED=0 FAILED=0 DAEMON=""
 # never runs with it there (N2).
 SWITCH=/private/etc/derm/test-bridge-walls-off
 { [ -e "$SWITCH" ] || [ -L "$SWITCH" ]; } && { echo "$SWITCH is there; tests 6 to 12 run only with every wall on" >&2; exit 2; }
-ok() { echo "  pass: $*"; PASSED=$((PASSED + 1)); }
-bad() { echo "  FAIL: $*"; FAILED=$((FAILED + 1)); }
-note() { echo "  note: $*"; }
 as() { local u="$1"; shift; sudo -n -H -u "$u" /usr/bin/env DERM_TEST_HOME=record "$@"; }
-cleanup() {
-	set +e
-	[ -n "$DAEMON" ] && pkill -u "$P" -x derm-daemon
-	[ -x "$LIB/agent-user/uninstall.sh" ] && id "${A}b" >/dev/null 2>&1 && { "$LIB/agent-user/uninstall.sh" --account "${SLUG}b" --yes >/dev/null 2>&1 || echo "  LEFT: the second account's undo failed"; }
-	[ -x "$LIB/agent-user/uninstall.sh" ] && id "$A" >/dev/null 2>&1 && { "$LIB/agent-user/uninstall.sh" --account "$SLUG" --yes >/dev/null 2>&1 || echo "  LEFT: the undo failed"; }
-	for d in "$LIB" /private/etc/derm /private/var/lib/derm; do [ -e "$d" ] && echo "  LEFT: $d"; done
-	{ [ -e "$SWITCH" ] || [ -L "$SWITCH" ]; } && echo "  LEFT: $SWITCH"
-	rm -rf "$S"
-}
+# cleanup (above): derm's undo for each tried install, then what is left.
+TRIED_A=0 TRIED_B=0
+CRON=/usr/lib/cron
 trap cleanup EXIT
 install -d -m 0755 "$S"
 install -d -m 0755 "$S/built"
@@ -78,8 +133,10 @@ for su in none root derm-no-such-user-n1; do
 		*) bad "SUDO_USER $su: exit $code: $(printf '%s' "$out" | tail -2 | tr '\n' ' ')" ;;
 	esac
 done
+before_install
 echo "== one real account chat (M1-4)"
-sh "$PKG/install.sh" --account "$SLUG" --subscription CI --derm "$DERM_CI_DERM" ${HCARGS[@]+"${HCARGS[@]}"} --yes >"$S/install.out" 2>&1 || { bad "install.sh"; tail -8 "$S/install.out"; exit 1; }
+TRIED_A=1
+sh "$PKG/install.sh" --account "$SLUG" --subscription CI --derm "$DERM_CI_DERM" ${HCARGS[@]+"${HCARGS[@]}"} --yes >"$S/install.out" 2>&1 || { bad "install.sh"; notes_of "install" "$S/install.out"; exit 1; }
 as "$P" /bin/bash -c 'exec nohup "$1" --foreground >"$2" 2>&1 </dev/null' _ "$DERM_CI_DAEMON" "$S/log/daemon" &
 DAEMON=1
 for _ in $(seq 1 50); do [ -S "$RUN/daemon.sock" ] && [ -f "$RUN/tap.endpoint" ] && break; sleep 0.2; done
@@ -92,7 +149,8 @@ pa="$(as "$P" "$DERM_CI_DERM" project add "$S/web" --name ci-m15 2>&1)" || case 
 	*) bad "derm project add: $pa" ;;
 esac
 # G2a line 6, test 7: a second account, for another account's chat.
-sh "$PKG/install.sh" --account "${SLUG}b" --subscription CI --derm "$DERM_CI_DERM" ${HCARGS[@]+"${HCARGS[@]}"} --yes >"$S/install-b.out" 2>&1 || { bad "the second account's install.sh"; tail -8 "$S/install-b.out"; }
+TRIED_B=1
+sh "$PKG/install.sh" --account "${SLUG}b" --subscription CI --derm "$DERM_CI_DERM" ${HCARGS[@]+"${HCARGS[@]}"} --yes >"$S/install-b.out" 2>&1 || { bad "the second account's install.sh"; notes_of "the second account's install" "$S/install-b.out"; }
 BB="/private/var/lib/derm/bridges/$(id -u "$P")"
 if [ "$(stat -f '%Su %Lp' /private/var/lib/derm/bridges 2>&1)" = "root 755" ] && [ "$(stat -f '%Su %Lp' "$BB" 2>&1)" = "$P 711" ]; then ok "the install made the bridges' base, root's, and $BB, $P's, 0711 (line 6)"; else bad "the bridges' base: $(ls -ld /private/var/lib/derm/bridges "$BB" 2>&1 | tr '\n' ' ')"; fi
 # The stand-in's own steps for line 6 wait for these; chats outside the
@@ -253,9 +311,9 @@ touch "$S/approver-gone"
 echo "== G2a line 6, test 12: nothing of the bridges is left"
 left="$(find "$BB" -mindepth 1 -maxdepth 1 2>/dev/null | head -5 | tr '\n' ' ')"
 [ -z "$left" ] && ok "every chat's bridge folder went with its chat (test 12)" || bad "bridge folders left after their chats: $left"
-"$LIB/agent-user/uninstall.sh" --account "${SLUG}b" --yes >"$S/undo-b.out" 2>&1 || { bad "the second account's undo"; tail -5 "$S/undo-b.out"; }
+"$LIB/agent-user/uninstall.sh" --account "${SLUG}b" --yes >"$S/undo-b.out" 2>&1 && TRIED_B=0 || { bad "the second account's undo"; notes_of "the second account's undo" "$S/undo-b.out" 8; }
 id "${A}b" >/dev/null 2>&1 && bad "${A}b is still there after its undo" || ok "the second account's undo removed ${A}b"
-"$LIB/agent-user/uninstall.sh" --account "$SLUG" --yes >"$S/undo.out" 2>&1 || { bad "the undo"; tail -5 "$S/undo.out"; }
+"$LIB/agent-user/uninstall.sh" --account "$SLUG" --yes >"$S/undo.out" 2>&1 && TRIED_A=0 || { bad "the undo"; notes_of "the undo" "$S/undo.out" 8; }
 [ ! -e /private/var/lib/derm/bridges ] && ok "the undo removed the bridges' base (test 12)" || bad "after the undo: $(ls -ld /private/var/lib/derm/bridges 2>&1)"
 n="$(netstat -f unix -n 2>/dev/null | grep -c '/private/var/lib/derm/bridges')"
 [ "$n" = 0 ] && ok "no bridge socket is bound after the undo (test 12)" || bad "$n bridge sockets still listed by netstat"

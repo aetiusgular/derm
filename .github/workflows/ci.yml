@@ -500,6 +500,9 @@ jobs:
       # The Hermes plugin is Python and calls the shared core through Node
       # (lane I); its tests run here (integration w2, lane I's request 4).
       - run: python3 -m unittest discover -s packages/derm-hermes-plugin/tests
+      # G2a line 6 fix round 2: bridge-mac.sh's record and clean-up, by
+      # stand-ins (Linux; the macOS job runs the script itself from the bundle).
+      - run: python3 scripts/auto/ci/test_bridge_mac.py
       - run: node tests/cli-contract/lib/procs.selftest.mjs
       # A contract check's own predicate, against a reply recorded from the
       # real Hermes (box test w5b retest, BW5B-R4).
