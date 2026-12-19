@@ -119,6 +119,11 @@ const LEAVE: Leave[] = [
     reason: "a Codex config.toml written by an earlier release names the old URL; it is still derm's marketplace (and its tests)",
   },
   {
+    path: /^library\/publish\/publish\.test\.ts$/,
+    line: /^    "[^"]*",$/,
+    reason: "test data: the old URL in each spelling, which library/publish/verify.ts must refuse in a git package (namesRetiredRepo)",
+  },
+  {
     path: /^contracts\/fixtures\//,
     reason: "contract fixtures pin exact bytes (class C)",
   },
@@ -410,10 +415,14 @@ describe("the old login on its own", () => {
   it("is found as an owner in each spelling", () => {
     const owners = ['export const LIBRARY_OWNER = "aetiusgular";', "owner: 'aetiusgular',", '"owner": "aetiusgular"', "const Owner=`aetiusgular`", 'if (login.toLowerCase() === "aetiusgular") {', 'login !== "AetiusGular"',
       // Review F4: list, call and switch shapes, and an optional field.
-      'const OWNERS = ["aetiusgular"];', 'if (["aetiusgular", "opone111"].includes(a)) {', 'if (owners.includes("aetiusgular")) {', 'case "aetiusgular":', "  case 'AetiusGular': return true;", 'type T = { owner?: "aetiusgular" };', 'const OWNERS = [ `aetiusgular` ];'];
+      'const OWNERS = ["aetiusgular"];', 'if (["aetiusgular", "opone111"].includes(a)) {', 'if (owners.includes("aetiusgular")) {', 'case "aetiusgular":', "  case 'AetiusGular': return true;", 'type T = { owner?: "aetiusgular" };', 'const OWNERS = [ `aetiusgular` ];',
+      // Review of round 4, R2: a list's later item, `case` with no space, a default.
+      'const OWNERS = ["opone111", "aetiusgular"];', 'if (new Set([`opone111`,`aetiusgular`]).has(a)) {', "  case\"aetiusgular\": return true;", "switch (a) { case'AetiusGular': }", 'const owner = login ?? "aetiusgular";', "const o = cfg.owner || 'aetiusgular';"];
     expect(grepText(OWNER_ERE, owners.join("\n") + "\n", true)).toEqual(owners.map((_, i) => i + 1));
     expect(grepText(OWNER_ASSIGN_ERE, owners.slice(0, 6).concat('type T = { owner?: "aetiusgular" };').join("\n") + "\n", true)).toEqual([1, 2, 3, 4, 5, 6, 7]);
-    const others = ['export const LIBRARY_OWNER = "opone111";', '"namespace": "io.github.aetiusgular",', '"--author", "aetiusgular"', '{ "name": "aetiusgular", "namespaces": [] }'];
+    const others = ['export const LIBRARY_OWNER = "opone111";', '"namespace": "io.github.aetiusgular",', '"--author", "aetiusgular"', '{ "name": "aetiusgular", "namespaces": [] }',
+      // R2's negatives: a list that has closed, one `?` or `|`, a ternary.
+      '] , "aetiusgular"', 'a ? "aetiusgular" : b', 'x | "aetiusgular"', '["x"], "aetiusgular"'];
     expect(grepText(OWNER_ERE, others.join("\n") + "\n", true)).toEqual([]);
   });
 

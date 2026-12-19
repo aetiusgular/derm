@@ -5,14 +5,14 @@ import { join, resolve } from "node:path";
 import { describe, expect, it } from "vitest";
 import { goJsonLength } from "../mirror/canonical.ts";
 import type { FetchLike } from "../mirror/registry.ts";
-import { loadEntry } from "../validate/index.ts";
+import { loadCatalog, loadEntry } from "../validate/index.ts";
 import { entryDigest, PROOF_FILE } from "./digest.ts";
 import { domainKeys, githubMayPublish, namespaceOf, parseRecord, recordFor, signStatement, statementBytes, verifyStatement, type Gh } from "./namespace.ts";
 import { checkNpm, checkPypi } from "./packages.ts";
 import { branchFor, prSteps, runSteps, describeStep } from "./pr.ts";
 import { publish } from "./publish.ts";
 import { trimForUpstream, UPSTREAM_META_CAP } from "./upstream.ts";
-import { LIBRARY_OWNER, RETIRED_LOGINS, verifyEntry } from "./verify.ts";
+import { LIBRARY_OWNER, namesRetiredRepo, RETIRED_LOGINS, verifyEntry } from "./verify.ts";
 
 const REPO_CATALOG = join(import.meta.dirname, "..", "catalog");
 const PP = "io.modelcontextprotocol.registry/publisher-provided";
@@ -504,6 +504,165 @@ describe("the library's check, on the owner's entries", () => {
       expect(await rules("opone111")).toEqual(["warning verify/own"]);
       expect(errs(await rules("mallory")).length).toBeGreaterThan(0);
     }
+  });
+});
+
+// The owner's own namespace, io.github.opone111, is a user's, not an org's:
+// a stranger's entry there is refused like one in the retired login's
+// namespace, not left to a reviewer (review of fix round 4, R1).
+describe("the library's check, in the owner's namespace", () => {
+  async function inOwnersNs(author: string, gh: Gh) {
+    const fx = fixture(server("io.github.opone111/o-tool"), "o-tool");
+    const base = mkdtempSync(join(tmpdir(), "derm-base-"));
+    cpSync(fx.lib, base, { recursive: true });
+    const r = await publish({ dir: fx.dir, library: fx.lib, proof: "github" }, { gh, fetchImpl: noPackages });
+    expect(r.findings.filter((x) => x.severity === "error")).toEqual([]);
+    await runSteps(prSteps({ clone: fx.lib, entryDir: fx.dir, manifestFile: "server.json", manifest: r.manifest!, proof: r.proof!, body: "b" }), async () => {});
+    return (await verifyEntry({ prLibrary: fx.lib, baseLibrary: base, id: "o-tool", prAuthor: author }, { fetchImpl: noPackages })).map((f) => `${f.severity} ${f.rule}`);
+  }
+
+  it("refuses a stranger's new entry in io.github.opone111, as an admin of an org of that name too", async () => {
+    for (const a of ["mallory", "Mallory"]) {
+      const out = await inOwnersNs(a, ghAs(a, { opone111: { role: "admin", state: "active" } }));
+      expect(out).toContain("error verify/namespace");
+      expect(out).not.toContain("warning verify/namespace");
+    }
+  });
+
+  it("passes the owner's own new entry there", async () => {
+    for (const owner of ["opone111", "Opone111"]) expect(await inOwnersNs(owner, ghAs("opone111"))).toEqual([]);
+  });
+});
+
+// A git package's URL is what an installer (ToolHive's `thv skill install`)
+// fetches. The validator reads the old URL, the retired login's derm, as this
+// repository, for manifests written before the move, but the old login is
+// free to register, and with it the repository: a new or changed entry that
+// names it is refused, for every author, the owner's no-proof edit included
+// (review of fix round 4, F2 (b) and R4).
+describe("the library's check, on the old repository URL", () => {
+  const OLD_SPELLINGS = [
+    "https://github.com/aetiusgular/derm",
+    "https://github.com/aetiusgular/derm.git",
+    "https://github.com/aetiusgular/derm/",
+    "https://github.com/aetiusgular/derm.git/",
+    "HTTPS://GitHub.com/AetiusGular/Derm",
+    "https://github.com/AETIUSGULAR/DERM.GIT",
+    "https://github.com/aetiusgular%2Fderm",
+    "https://github.com/aetiusgular%2fderm.git",
+    "https%3A%2F%2Fgithub.com%2Faetiusgular%2Fderm",
+    "https://www.github.com/aetiusgular/derm",
+    "http://github.com/aetiusgular/derm",
+    "git+https://github.com/aetiusgular/derm.git",
+    "git@github.com:aetiusgular/derm.git",
+    "ssh://git@github.com/aetiusgular/derm.git",
+    "https://github.com//aetiusgular/derm",
+    "https://github.com/aetiusgular/derm#main",
+    "https://github.com:443/aetiusgular/derm",
+    "https://x@github.com/aetiusgular/derm",
+    // Any repository of the retired login is a stranger's to take.
+    "https://github.com/aetiusgular/tk",
+  ];
+  const NEW_SPELLINGS = [
+    "https://github.com/opone111/derm",
+    "https://github.com/opone111/derm.git",
+    "https://github.com/aetiusgular2/derm",
+    "https://github.com/xaetiusgular/derm",
+    "https://example.com/aetiusgular/derm",
+    "https://evilgithub.com/aetiusgular/derm",
+    "https://github.com.evil.example/aetiusgular/derm",
+    "io.github.aetiusgular/library-docs",
+    "@aetiusgular/derm-gate",
+    "",
+  ];
+
+  it("is found in each spelling the repository-URL guard knows, and only there", () => {
+    for (const u of OLD_SPELLINGS) expect(namesRetiredRepo(u), u).toBe(true);
+    for (const u of NEW_SPELLINGS) expect(namesRetiredRepo(u), u).toBe(false);
+  });
+
+  /** A pull request adding a new skill `id` in io.github.<owner>, copied from
+   *  library-docs, its own SKILL.md, and a git package at `url`; rehashed and
+   *  proved. Returns the findings for `author`. */
+  async function newSkill(url: string, author: string, owner = author) {
+    const root = mkdtempSync(join(tmpdir(), "derm-oldurl-"));
+    const base = join(root, "base");
+    const pr = join(root, "pr");
+    for (const lib of [base, pr]) {
+      mkdirSync(join(lib, "library"), { recursive: true });
+      cpSync(REPO_CATALOG, join(lib, "library", "catalog"), { recursive: true });
+    }
+    const id = "my-docs";
+    const dir = join(pr, "library", "catalog", id);
+    mkdirSync(join(dir, id), { recursive: true });
+    const md = readFileSync(join(REPO_CATALOG, "derm-connectors", "skills", "library-docs", "SKILL.md"), "utf8").replace("name: library-docs", `name: ${id}`);
+    writeFileSync(join(dir, id, "SKILL.md"), md);
+    const m = JSON.parse(readFileSync(join(REPO_CATALOG, "library-docs", "skill.json"), "utf8"));
+    m.namespace = `io.github.${owner}`;
+    m.name = id;
+    m.repository.url = "https://github.com/opone111/derm";
+    m.packages = [{ registryType: "git", url, ref: "main", subfolder: `library/catalog/${id}/${id}` }];
+    const meta = m._meta[PP][DERM];
+    meta.tier = "curated";
+    meta.trust.namespaceProof = "github-oauth";
+    const path = join(dir, "skill.json");
+    writeFileSync(path, JSON.stringify(m, null, 2));
+    const sha = entryDigest(loadEntry(dir, pr)!).contentSha256;
+    meta.trust.contentSha256 = sha;
+    writeFileSync(path, JSON.stringify(m, null, 2));
+    writeFileSync(join(dir, PROOF_FILE), JSON.stringify({ version: 1, tool: "derm publish", contentSha256: sha, name: `${m.namespace}/${id}`, entryVersion: m.version, entry: id, namespace: { method: "github-oauth" } }));
+    return (await verifyEntry({ prLibrary: pr, baseLibrary: base, id, prAuthor: author }, { fetchImpl: noPackages })).map((f) => `${f.severity} ${f.rule}`);
+  }
+
+  it("refuses a stranger's new skill whose git package names the old URL, in any spelling", async () => {
+    // The control: the same skill at the new URL passes clean.
+    expect(await newSkill("https://github.com/opone111/derm", "mallory")).toEqual([]);
+    for (const u of OLD_SPELLINGS.slice(0, 8))
+      expect(await newSkill(u, "mallory"), u).toContain("error verify/old-repo");
+  });
+
+  it("refuses the old URL from the owner too, with a proof and without one", async () => {
+    // With a proof: the owner's new skill in io.github.opone111.
+    expect(await newSkill("https://github.com/opone111/derm", "opone111")).toEqual([]);
+    expect(await newSkill(OLD_SPELLINGS[1]!, "opone111")).toContain("error verify/old-repo");
+    // Without a proof: the owner's own edit returns early with a warning (R4);
+    // the old URL is checked before it.
+    const { rmSync } = await import("node:fs");
+    const root = mkdtempSync(join(tmpdir(), "derm-oldurl-own-"));
+    const base = join(root, "base");
+    const pr = join(root, "pr");
+    for (const lib of [base, pr]) {
+      mkdirSync(join(lib, "library"), { recursive: true });
+      cpSync(REPO_CATALOG, join(lib, "library", "catalog"), { recursive: true });
+    }
+    const path = join(pr, "library", "catalog", "library-docs", "skill.json");
+    const rules = async (a: string) => (await verifyEntry({ prLibrary: pr, baseLibrary: base, id: "library-docs", prAuthor: a }, { fetchImpl: noPackages })).map((f) => `${f.severity} ${f.rule}`);
+    rmSync(join(pr, "library", "catalog", "library-docs", PROOF_FILE), { force: true });
+    expect(await rules("opone111")).toEqual(["warning verify/own"]);
+    for (const u of OLD_SPELLINGS.slice(0, 2)) {
+      const m = JSON.parse(readFileSync(path, "utf8"));
+      m.packages[0].url = u;
+      writeFileSync(path, JSON.stringify(m, null, 2));
+      const out = await rules("opone111");
+      expect(out, u).toContain("error verify/old-repo");
+      expect(out, u).not.toContain("warning verify/own");
+      expect(await rules("mallory"), u).toContain("error verify/old-repo");
+    }
+  });
+
+  it("still reads the contract fixture, a pre-move manifest, from its old-URL subfolder", () => {
+    const fixtureDir = join(import.meta.dirname, "..", "..", "contracts", "fixtures", "entry", "skill");
+    const e = loadEntry(fixtureDir, join(import.meta.dirname, "..", ".."))!;
+    expect(namesRetiredRepo((e.data["packages"] as { url: string }[])[0]!.url)).toBe(true);
+    expect(e.skillMd?.path).toBe(join("contracts", "fixtures", "entry", "skill", "web-search", "SKILL.md"));
+  });
+
+  it("is named by no entry in library/catalog, in any field", () => {
+    const strings = (v: unknown): string[] => (typeof v === "string" ? [v] : Array.isArray(v) ? v.flatMap(strings) : v && typeof v === "object" ? Object.values(v).flatMap(strings) : []);
+    const cat = loadCatalog(REPO_CATALOG, join(import.meta.dirname, "..", ".."));
+    expect(cat.entries.length).toBeGreaterThan(10);
+    const found = cat.entries.flatMap((e) => strings(e.data).filter(namesRetiredRepo).map((s) => `${e.id}: ${s}`));
+    expect(found, found.join("\n")).toEqual([]);
   });
 });
 
