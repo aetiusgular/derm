@@ -28,7 +28,15 @@ R=derm-runner HOME_R=/Users/derm-runner
 LIB=/usr/local/lib/derm-auto ETC=/usr/local/etc/derm-auto
 KEYS=/usr/local/etc/derm-auto/runner_keys
 DROPIN=/private/etc/ssh/sshd_config.d/200-derm-runner.conf
-SUDOERS=/private/etc/sudoers.d/derm-runner
+# The runner's sudo rule (fix round 3, R1): a name outside derm's derm-*
+# names in sudoers.d, which derm's root copy refuses an install beside unless
+# it is derm-<person> (root_cmd.rs other_rules); run m-20261219-0142 stopped
+# there on the old name. No "." and no trailing "~": sudo's includedir skips
+# those names (sudoers(5); sudo's toke.l, read_dir_files). Blocks up to fix
+# round 2 wrote the rule at OLD_SUDOERS; step 6 takes that file out only
+# when it is their own (runner_old_rule), after the new one is in place.
+SUDOERS=/private/etc/sudoers.d/mac-runner
+OLD_SUDOERS=/private/etc/sudoers.d/derm-runner
 MARK="derm runner (rig)"
 # CI only (scripts/auto/ci/mac-runner.sh, on a throwaway runner): the key and
 # sshd's AllowUsers also take loopback, and the access group is made if absent.
@@ -229,6 +237,18 @@ check_only() {
 	if _vc=$(visudo -c 2>&1); then printf '%s\n' "$_vc" | ck_lines visudo_c; else
 		printf '%s\n' "$_vc" | ck_lines visudo_c.said
 		ck stop visudo_c fails "visudo -c fails"
+	fi
+	# The runner's rule and its earlier name (fix round 3, R1): what step 6
+	# will do with each. Names and the verdict only, never the rule's text.
+	if [ -e "$SUDOERS" ]; then ck pass sudoers_rule "$SUDOERS present"; else ck pass sudoers_rule "$SUDOERS absent"; fi
+	if [ -e "$OLD_SUDOERS" ] || [ -L "$OLD_SUDOERS" ]; then
+		if runner_old_rule "$OLD_SUDOERS"; then
+			ck pass sudoers_old "$OLD_SUDOERS present, the block's own earlier rule: the install removes it once $SUDOERS is in place"
+		else
+			ck pass sudoers_old "$OLD_SUDOERS present, NOT the block's own earlier rule: the install leaves it, and derm's install refuses while it is there"
+		fi
+	else
+		ck pass sudoers_old "$OLD_SUDOERS absent"
 	fi
 	ck pass admin "$_adm"
 	sudo -l -U "$_adm" 2>/dev/null | sed -n '/may run/,$p' | sed 1d | sed 's/^[[:space:]]*//' | ck_lines sudo_l_admin
@@ -468,7 +488,11 @@ fi
 sshd -t || stop "sshd -t refuses the configuration"
 
 # 6. sudo: each root step's program by its digest, with no arguments (""),
-# never a shell.
+# never a shell. Fix round 3 (R1): the rule is written to a temporary name
+# with a "." (sudo never reads it), checked with visudo -cf, moved into place
+# in one rename, and only then is the earlier name taken out, and only when
+# it is the block's own earlier rule. So there is never a moment with no
+# rule, and a rule visudo refuses never replaces a working one.
 step "6: sudo"
 {
 	echo "# The Mac runner (derm G2a): root steps of $LIB/steps.list. Removed by its undo."
@@ -479,6 +503,18 @@ step "6: sudo"
 visudo -cf "$SUDOERS.new" >/dev/null || { rm -f -- "$SUDOERS.new"; stop "visudo -cf refuses the rule"; }
 chown root:wheel "$SUDOERS.new" && chmod 0440 "$SUDOERS.new" && mv -f "$SUDOERS.new" "$SUDOERS"
 visudo -c >/dev/null || stop "visudo -c fails"
+old_rule=absent
+if [ -e "$OLD_SUDOERS" ] || [ -L "$OLD_SUDOERS" ]; then
+	if runner_old_rule "$OLD_SUDOERS"; then
+		rm -f -- "$OLD_SUDOERS"
+		visudo -c >/dev/null || stop "visudo -c fails after the earlier rule's removal"
+		old_rule=removed
+		echo "derm-runner block: removed the runner's earlier rule $OLD_SUDOERS ($SUDOERS is in its place)"
+	else
+		old_rule=left
+		echo "derm-runner block: LEFT $OLD_SUDOERS: it is not this block's own earlier rule, so the block does not touch it. derm's install refuses while it is there. Read it with: sudo cat $OLD_SUDOERS, and tell the driver."
+	fi
+fi
 
 # 7. Remote Login: derm-runner the only member, then on.
 step "7: Remote Login"
@@ -543,6 +579,7 @@ now=$(systemsetup -getremotelogin 2>/dev/null </dev/null | remote_login_state) |
 	stop "Remote Login reads $now: turn it on in System Settings, General, Sharing (Only these users: derm-runner; Allow full disk access for remote users: off), then run this again. Step 7's systemsetup -setremotelogin on: $setter"
 echo "Remote Login: On; members: $m"
 echo "== floor $(cat "$LIB/floor-gb") GB; free on /Users: $(df -Pk /Users | awk 'NR == 2 {printf "%d GB", $4 / 1048576}')"
+[ "$old_rule" = left ] && echo "derm-runner block: WARNING: LEFT $OLD_SUDOERS, not this block's own earlier rule; derm's install refuses while it is there. Tell the driver."
 echo "While the runner exists, no account but derm-runner, from the rig's address $RIG_ADDR, can log in to this Mac over SSH."
 echo "After the runner's undo step, read its result with: cat /private/var/db/derm-runner-undo.txt"
 echo "derm-runner block: done"

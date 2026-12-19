@@ -111,6 +111,27 @@ sudo_rules() {
 	done
 }
 
+# Whether a file is the runner block's own earlier sudo rule, as blocks up to
+# fix round 2 wrote it at /private/etc/sudoers.d/derm-runner (fix round 3,
+# R1): a regular file, not a link, root's alone up to / (root_only), and line
+# by line exactly the block's form: its comment, its Defaults line, then one
+# or more lines, each granting derm-runner one program in the runner's
+# root-owned steps folder by its sha256, with no arguments. Nothing else, not
+# a blank. The digests are not compared: they change with each program.
+# Prints nothing; exit 0 only for that form.
+runner_old_rule() {
+	[ -f "$1" ] && [ ! -L "$1" ] || return 1
+	root_only "$1" >/dev/null || return 1
+	awk '
+		NR == 1 { if ($0 != "# The Mac runner (derm G2a): root steps of /usr/local/lib/derm-auto/steps.list. Removed by its undo.") bad = 1; next }
+		NR == 2 { if ($0 != "Defaults:derm-runner env_reset, !setenv, secure_path=\"/usr/bin:/bin:/usr/sbin:/sbin\"") bad = 1; next }
+		NF == 6 && $1 == "derm-runner" && $2 == "ALL=(root)" && $3 == "NOPASSWD:" && length($4) == 71 && $6 == "\"\"" &&
+			$4 ~ /^sha256:[0-9a-f]+$/ && $5 ~ /^\/usr\/local\/lib\/derm-auto\/steps\/[a-z0-9-]+$/ &&
+			$0 == $1 " " $2 " " $3 " " $4 " " $5 " " $6 { next }
+		{ bad = 1 }
+		END { exit (bad || NR < 3) }' "$1"
+}
+
 # The Include and Match lines of sshd's own files, each with its file and
 # line (review round 8): where the drop-in is read, and any Match that could
 # come before its own. sshd takes keywords in any case and "Keyword=value"

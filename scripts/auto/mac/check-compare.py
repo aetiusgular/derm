@@ -67,6 +67,8 @@ EXPECTED = {
     "visudo_c": "the runners have sudoers.d/anka and runner",
     "host_key": "the runners have host keys; a Mac where Remote Login was never on may have none",
     "check": "it counts the reads not made; see not-read",
+    "sudoers_rule": "a Mac with the runner from an earlier block may have it; CI starts with none",
+    "sudoers_old": "a Mac with the runner from a block before fix round 3 has the rule at derm-runner; CI has none",
 }
 # Compared as any key, and expected equal: a difference counts and says why
 # it was not expected (the driver, 14 Dec).

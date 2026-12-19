@@ -14,6 +14,10 @@ export PATH LC_ALL=C
 umask 022
 LIB=/usr/local/lib/derm-auto
 RESULT=/private/var/db/derm-runner-undo.txt
+# The sudo rule's name, and the name blocks up to fix round 2 gave it
+# (fix round 3, R1; block-body.sh says why).
+SUDOERS=/private/etc/sudoers.d/mac-runner
+OLD_SUDOERS=/private/etc/sudoers.d/derm-runner
 
 [ "$(id -u)" = 0 ] || { echo "undo: run as root" >&2; exit 2; }
 for f in "$LIB/inventory.before" "$LIB/access_ssh.before" "$LIB/remotelogin.before" "$LIB/lib/inventory.sh"; do
@@ -45,7 +49,17 @@ note() { left="$left
 LEFT: $*"; }
 sleep 2
 
-rm -f /private/etc/sudoers.d/derm-runner
+# The runner's sudo rule: its own name, and the earlier name only when that
+# file is the block's own earlier rule (runner_old_rule); anything else there
+# is not the runner's and stays, named.
+rm -f -- "$SUDOERS"
+if [ -e "$OLD_SUDOERS" ] || [ -L "$OLD_SUDOERS" ]; then
+	if runner_old_rule "$OLD_SUDOERS"; then
+		rm -f -- "$OLD_SUDOERS"
+	else
+		note "$OLD_SUDOERS is not the runner's own earlier rule; left as it is"
+	fi
+fi
 visudo -c >/dev/null 2>&1 || note "visudo -c fails after the rule's removal"
 rm -f /private/etc/ssh/sshd_config.d/200-derm-runner.conf
 rm -rf /usr/local/etc/derm-auto

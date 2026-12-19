@@ -56,7 +56,8 @@ cleanup() {
 	[ "${ALIAS:-0}" = 1 ] && limit 60 ifconfig lo0 -alias 127.0.0.2 </dev/null
 	id derm-runner >/dev/null 2>&1 && { echo "  LEFT: derm-runner, removed here"; limit 300 sysadminctl -deleteUser derm-runner >/dev/null 2>&1 </dev/null; }
 	dscl . -read /Groups/derm-runner >/dev/null 2>&1 && limit 60 dseditgroup -o delete derm-runner >/dev/null 2>&1 </dev/null
-	rm -f /private/etc/sudoers.d/derm-runner /private/etc/ssh/sshd_config.d/200-derm-runner.conf
+	rm -f /private/etc/sudoers.d/mac-runner /private/etc/sudoers.d/derm-runner /private/etc/ssh/sshd_config.d/200-derm-runner.conf
+	rm -f /private/etc/sudoers.d/derm-runner.ci
 	rm -rf /usr/local/lib/derm-auto /usr/local/etc/derm-auto /private/tmp/derm-runner-ci
 	rm -f "$RESULT"
 	[ "${STANDIN_ADDED:-0}" = 1 ] && limit 60 dseditgroup -o edit -d "$STANDIN" -t user com.apple.access_ssh >/dev/null 2>&1 </dev/null
@@ -272,6 +273,27 @@ grep -qx "pass inventory_unchanged: yes" "$S/check.out" && ok "the check: invent
 [ -e "$LIB" ] && bad "the check made $LIB" || ok "the check made no $LIB"
 REPO_TOP=$(cd "$HERE/../../.." && pwd)
 cp "$S/check.out" "$REPO_TOP/block-check.txt" && chmod 0644 "$REPO_TOP/block-check.txt"
+# Fix round 3 (R1): the runner's rule is sudoers.d/mac-runner, never a
+# derm-* name, which derm's root copy refuses an install beside. The derm-*
+# names here before the block, to compare after it.
+derm_names() { for _f in /private/etc/sudoers.d/derm-*; do [ -e "$_f" ] && printf '%s\n' "${_f##*/}"; done | paste -sd' ' -; }
+DERM_NAMES_BEFORE=$(derm_names)
+# The rule as blocks up to fix round 2 wrote it, at their name, by a
+# temporary name sudo never reads (it has a "."), then one rename.
+plant_old_rule() { # <own|foreign>
+	if [ "$1" = own ]; then
+		{
+			echo "# The Mac runner (derm G2a): root steps of $LIB/steps.list. Removed by its undo."
+			echo 'Defaults:derm-runner env_reset, !setenv, secure_path="/usr/bin:/bin:/usr/sbin:/sbin"'
+			sudo_rules "$LIB/steps.list"
+		} >/private/etc/sudoers.d/derm-runner.ci
+	else
+		echo "# Not the runner block's rule: CI's stand-in for someone else's file." >/private/etc/sudoers.d/derm-runner.ci
+	fi
+	chown root:wheel /private/etc/sudoers.d/derm-runner.ci && chmod 0440 /private/etc/sudoers.d/derm-runner.ci &&
+		visudo -cf /private/etc/sudoers.d/derm-runner.ci >/dev/null &&
+		mv -f /private/etc/sudoers.d/derm-runner.ci /private/etc/sudoers.d/derm-runner
+}
 # Live into the log, so a run that stops shows the block's last step line.
 log "the block, first run"
 DERM_RUNNER_CI=1 limit 300 /bin/bash "$S/block.sh" </dev/null 2>&1 | tee "$S/block.out" | sed 's/^/    /'
@@ -279,9 +301,40 @@ rc=${PIPESTATUS[0]}
 [ "$rc" = 0 ] && grep -q '^derm-runner block: done$' "$S/block.out" && ok "the block ran" || { bad "the block (exit $rc)"; exit 1; }
 grep -q 'STOPPED' "$S/block.out" && bad "the block stopped" || ok "the block's read-backs all matched"
 rl "after the block" On
+[ -f /private/etc/sudoers.d/mac-runner ] && ok "the rule is sudoers.d/mac-runner" || bad "no sudoers.d/mac-runner"
+[ "$(derm_names)" = "$DERM_NAMES_BEFORE" ] && ok "no derm-* file in sudoers.d after the block (before and after: ${DERM_NAMES_BEFORE:-none})" ||
+	bad "derm-* files in sudoers.d: before ${DERM_NAMES_BEFORE:-none}, after $(derm_names)"
+# The second run finds the block's own earlier rule at the old name (as on
+# Tony's Mac): the new rule stays, the old one goes, and sudo still reads.
+plant_old_rule own && ok "planted the block's own earlier rule at sudoers.d/derm-runner" || bad "could not plant the earlier rule"
 log "the block, second run"
 DERM_RUNNER_CI=1 limit 300 /bin/bash "$S/block.sh" </dev/null >"$S/block2.out" 2>&1 && ok "the block runs again" || bad "the block's second run"
 grep -q '^derm-runner block: done$' "$S/block2.out" && ok "the second run ends done" || bad "the second run did not end done"
+if [ ! -e /private/etc/sudoers.d/derm-runner ] && [ -f /private/etc/sudoers.d/mac-runner ] &&
+	grep -qx "derm-runner block: removed the runner's earlier rule /private/etc/sudoers.d/derm-runner (/private/etc/sudoers.d/mac-runner is in its place)" "$S/block2.out"; then
+	ok "the second run removed the block's own earlier rule, with mac-runner in place"
+else
+	bad "the second run did not swap the rules:"
+	ls -l /private/etc/sudoers.d | sed 's/^/    /'
+	grep 'earlier rule' "$S/block2.out" | sed 's/^/    /'
+fi
+# The third run finds a derm-runner file that is not the block's own: it is
+# left, untouched, and said twice; then this test takes it out.
+plant_old_rule foreign && ok "planted a derm-runner file that is not the block's" || bad "could not plant the foreign file"
+want=$(shasum -a 256 /private/etc/sudoers.d/derm-runner | awk '{print $1}')
+log "the block, third run"
+DERM_RUNNER_CI=1 limit 300 /bin/bash "$S/block.sh" </dev/null >"$S/block3.out" 2>&1 && ok "the block runs a third time" || bad "the block's third run"
+if grep -q '^derm-runner block: done$' "$S/block3.out" &&
+	[ "$(shasum -a 256 /private/etc/sudoers.d/derm-runner | awk '{print $1}')" = "$want" ] &&
+	grep -q "^derm-runner block: LEFT /private/etc/sudoers.d/derm-runner: it is not this block's own earlier rule" "$S/block3.out" &&
+	grep -q '^derm-runner block: WARNING: LEFT /private/etc/sudoers.d/derm-runner' "$S/block3.out"; then
+	ok "the third run left a derm-runner rule that is not its own, and said so"
+else
+	bad "the third run and a foreign derm-runner file:"
+	grep -E 'LEFT|WARNING|STOPPED|done' "$S/block3.out" | sed 's/^/    /'
+fi
+rm -f /private/etc/sudoers.d/derm-runner
+visudo -c >/dev/null 2>&1 && ok "visudo -c after the foreign file is out" || bad "visudo -c fails"
 
 log "a private sshd on 2299"
 /usr/sbin/sshd -D -e -p 2299 -o PidFile="$S/sshd.pid" 2>"$S/sshd.log" </dev/null &
@@ -382,7 +435,7 @@ for f in "$LIB/mac-run" "$LIB/steps.list" "$LIB/steps/undo" "$LIB/steps/g2a-brid
 	as_runner /bin/sh -c 'echo x >>"$1"' sh "$f" 2>/dev/null && bad "derm-runner appended to $f" || ok "no append: $f"
 	as_runner /bin/mv -f "$f" "$f.moved" 2>/dev/null && bad "derm-runner moved $f" || ok "no move: $f"
 done
-as_runner /bin/test -r /private/etc/sudoers.d/derm-runner && bad "derm-runner reads the sudoers rule" || ok "the sudoers rule is not even readable"
+as_runner /bin/test -r /private/etc/sudoers.d/mac-runner && bad "derm-runner reads the sudoers rule" || ok "the sudoers rule is not even readable"
 as_runner /usr/bin/sudo -n "$LIB/steps/undo" --finish >/dev/null 2>&1 && bad "sudo ran undo with an argument" || ok "sudo: undo with an argument refused"
 as_runner /usr/bin/sudo -n "$LIB/steps/g2a-bridge" --finish >/dev/null 2>&1 && bad "sudo ran g2a-bridge with an argument" || ok "sudo: g2a-bridge with an argument refused"
 as_runner /usr/bin/sudo -n /bin/sh -c id >/dev/null 2>&1 && bad "sudo ran a shell" || ok "sudo: a shell refused"
@@ -404,6 +457,8 @@ else
 	bad "no undo result after 360 s"
 fi
 id derm-runner >/dev/null 2>&1 && bad "derm-runner is still there" || ok "derm-runner is gone"
+[ -e /private/etc/sudoers.d/mac-runner ] && bad "the undo left sudoers.d/mac-runner" || ok "the undo removed sudoers.d/mac-runner"
+[ -e /private/etc/sudoers.d/derm-runner ] && bad "sudoers.d/derm-runner is there after the undo" || ok "no sudoers.d/derm-runner after the undo"
 now=$(limit 60 systemsetup -getremotelogin 2>&1 </dev/null)
 [ "$now" = "$LOGIN_BEFORE" ] && ok "Remote Login is back as before: $now" || bad "Remote Login reads '$now', before '$LOGIN_BEFORE'"
 dscl_read /Groups/com.apple.access_ssh GroupMembership | tr ' ' '\n' | grep -qx "$STANDIN" && ok "$STANDIN is back in com.apple.access_ssh" ||
