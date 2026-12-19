@@ -159,6 +159,13 @@ says not to type one, and r07 wants only No.
   questions for other names do not leave the host. What was blocked is in the
   step's log (`NET blocked <name>`), in `journalctl -u derm-auto-egress`, and
   in `/usr/local/lib/derm-auto/bin/auto-egress seen`.
+- A DNS question for a CNAME target of a listed name (index.crates.io ->
+  fastly-index.crates.io -> dualstack.k.sni.global.fastly.net) is answered
+  while the chain the service fetched for the listed name holds it: that
+  link's TTL, at most 5 minutes (the VM's copy of each CNAME is cut to the
+  same). The journal says `admitted <name> (DNS) as a CNAME of <listed name>`.
+  TCP to the target still needs the target's own name in `egress-hosts`
+  (finding of 19 Dec: cargo under `on`).
 - `sudo /usr/local/lib/derm-auto/net/net-up.sh log|on|off` sets the mode.
   `log`, the first install's, blocks nothing and writes "would block".
 - A request whose every step says `# signin: no` gets no sign-in volume. Only

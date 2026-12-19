@@ -17,6 +17,14 @@ Classes (/run/derm-auto-egress.class, written by the root helper at each start
 of the VM): `no-signin` when the sign-in volume is not attached, which opens
 the hosts a person can upload to (GitHub, npm). Anything else is the strict one.
 
+A CNAME target of an allowed name (index.crates.io -> fastly-index.crates.io
+-> dualstack.k.sni.global.fastly.net) is answered too, but only by DNS, only
+for a chain this service fetched itself for an allowed name, and only while
+that chain's TTL lasts (capped at CNAME_TTL_MAX, and cut to it in the answer
+the VM caches): systemd-resolved follows a CNAME it has cached and asks its
+target anew (resolved-dns-query.c, dns_query_process_cname_many). TCP still
+needs its own name in egress-hosts.
+
 What it does not stop: a program that sends data to an allowed provider under
 its own account, or to another site of the same CDN behind an allowed name.
 
@@ -43,7 +51,11 @@ LOCAL = ("derm-vm", "derm-vm.incus")  # the VM's own name, answered by dnsmasq
 NAME = re.compile(r"(?=.{1,253}\Z)[a-z0-9_]([a-z0-9_-]{0,62})(\.[a-z0-9_][a-z0-9_-]{0,62})*")
 FIRST_MAX, FIRST_WAIT, DIAL_WAIT, IDLE = 64 * 1024, 15, 20, 3600
 MAX_CONNS, MAX_SEEN = 512, 2000
-A, AAAA = 1, 28
+A, AAAA, CNAME = 1, 28, 5
+# CNAME targets (the docstring): how long one is answered at most, a little
+# more for the VM's clock, how deep a chain is followed (systemd-resolved's own
+# CNAME_REDIRECTS_MAX), how many are kept, and how many records are read.
+CNAME_TTL_MAX, CNAME_GRACE, CNAME_DEPTH, MAX_CNAMES, MAX_RECORDS = 300, 5, 16, 256, 64
 
 
 def load_hosts(text):
@@ -128,6 +140,82 @@ def question(q):
     return q[:2], ".".join(labels), int.from_bytes(q[p + 1:p + 3], "big"), q[12:p + 5]
 
 
+def read_name(m, p):
+    """(the name at p, where the record goes on). Every pointer must point
+    before the part it is in (so no loop), at most CNAME_DEPTH of them."""
+    labels, nxt, limit, jumps, size = [], None, p, 0, 0
+    while True:
+        if p >= len(m):
+            raise ValueError("cut name")
+        n = m[p]
+        if n & 0xC0 == 0xC0:
+            if p + 1 >= len(m):
+                raise ValueError("cut pointer")
+            to = (n & 0x3F) << 8 | m[p + 1]
+            jumps += 1
+            if not 12 <= to < limit or jumps > CNAME_DEPTH:  # as resolved-dns-packet.c: before, not the header
+                raise ValueError("bad pointer")
+            if nxt is None:
+                nxt = p + 2
+            p = limit = to
+            continue
+        if n & 0xC0:
+            raise ValueError("bad label")
+        if n == 0:
+            return ".".join(labels), p + 1 if nxt is None else nxt
+        if p + 1 + n > len(m):
+            raise ValueError("cut label")
+        try:
+            labels.append(m[p + 1:p + 1 + n].decode("ascii").lower())
+        except UnicodeDecodeError as e:
+            raise ValueError("not ascii") from e
+        size += n + 1
+        if size > 255:
+            raise ValueError("long name")
+        p += 1 + n
+
+
+def cnames(m, qid, qname):
+    """({each name the answer's CNAME chain from qname reaches: the least TTL on
+    the way}, the answer with each CNAME's TTL cut to CNAME_TTL_MAX).
+    ValueError: not the answer to qname's question, or not well formed."""
+    if len(m) < 12 or m[:2] != qid or not m[2] & 0x80 or m[4:6] != b"\0\1":
+        raise ValueError("not the answer")
+    name, p = read_name(m, 12)
+    if name != qname or p + 4 > len(m):
+        raise ValueError("another question")
+    p += 4
+    out, links = bytearray(m), {}
+    for _ in range(min(int.from_bytes(m[6:8], "big"), MAX_RECORDS)):
+        owner, p = read_name(m, p)
+        if p + 10 > len(m):
+            raise ValueError("cut record")
+        t, c, ttl, n = struct.unpack(">HHIH", m[p:p + 10])
+        p += 10
+        if p + n > len(m):
+            raise ValueError("cut data")
+        if t == CNAME and c == 1:
+            to, end = read_name(m, p)
+            if end != p + n:
+                raise ValueError("bad CNAME")
+            ttl = 0 if ttl >> 31 else min(ttl, CNAME_TTL_MAX)  # RFC 2181 8: the top bit set means 0
+            out[p - 6:p - 2] = ttl.to_bytes(4, "big")
+            links.setdefault(owner, []).append((to, ttl))
+        p += n
+    if int.from_bytes(m[6:8], "big") > MAX_RECORDS:
+        raise ValueError("too many records")
+    got, todo = {}, [(qname, CNAME_TTL_MAX, 0)]
+    while todo:
+        at, least, depth = todo.pop()
+        if depth >= CNAME_DEPTH:
+            continue
+        for to, ttl in links.get(at, ()):
+            if to != qname and to not in got and NAME.fullmatch(to):
+                got[to] = min(least, ttl)
+                todo.append((to, got[to], depth + 1))
+    return got, bytes(out)
+
+
 class Egress:
     def __init__(self, hosts=HOSTS, mode=MODE, cls=CLASS, resolver=RESOLVER, public=None, dial=None):
         self.hosts = load_hosts(Path(hosts).read_text())
@@ -135,6 +223,7 @@ class Egress:
         self.public = public or (lambda ip: ipaddress.ip_address(ip).is_global and not ipaddress.ip_address(ip).is_multicast)
         self.dial = dial or (lambda host, port: self.lookup(host, port))
         self.seen, self.seq, self.conns, self.tasks = [], 0, 0, set()
+        self.cnames, self.said, self.now = {}, None, time.monotonic  # {target: (until, allowed name)}
 
     def log_only(self):
         """Only the word `log` passes what is not listed."""
@@ -162,12 +251,43 @@ class Egress:
 
     # ---- DNS
 
+    def admitted(self, name):
+        """(the allowed name, until) when name is a live CNAME target of it."""
+        got = self.cnames.get(name)
+        if got and got[0] > self.now():
+            return got[1], got[0]
+        self.cnames.pop(name, None)
+        return None
+
+    def admit(self, links, root, until):
+        """Answer each of links' names until its TTL, never past `until` (the
+        name whose answer they came in was itself a target)."""
+        now = self.now()
+        for to, ttl in links.items():
+            end = now + ttl + CNAME_GRACE
+            end = min(end, until) if until else end
+            if end > self.cnames.get(to, (0,))[0]:
+                self.cnames[to] = end, root
+        if len(self.cnames) > MAX_CNAMES:
+            live = sorted(((v, k) for k, v in self.cnames.items() if v[0] > now), reverse=True)
+            self.cnames = {k: v for v, k in live[:MAX_CNAMES]}
+
+    def note(self, what):
+        what = re.sub(r"[^A-Za-z0-9._:()/ -]", "?", what)[:200]
+        if what != self.said:
+            print(what, flush=True)
+            self.said = what
+
     async def answer(self, q):
         try:
             qid, name, qtype, raw = question(q)
         except (ValueError, IndexError):
             return None
         ok = name in LOCAL or self.allowed(name)
+        via = None if ok else self.admitted(name)
+        if via:
+            ok = True
+            self.note("admitted %s (DNS) as a CNAME of %s" % (name, via[0]))
         if not ok:
             self.block("%s (DNS)" % name)
         if ok or self.log_only():
@@ -175,6 +295,12 @@ class Egress:
                 return qid + b"\x81\x80\0\1\0\0\0\0\0\0" + raw  # nothing of that type: no ECH key, no HTTP/3 hint
             # Asked anew: nothing of the VM's query goes on but the question.
             got = await self.ask(qid + b"\1\0\0\1\0\0\0\0\0\0" + raw)
+            if got and ok and name not in LOCAL:
+                try:
+                    links, got = cnames(got, qid, name)
+                    self.admit(links, via[0] if via else name, via and via[1])
+                except ValueError:
+                    pass  # passed on as it came; nothing admitted
             return got or qid + b"\x81\x82\0\1\0\0\0\0\0\0" + raw
         return qid + b"\x81\x83\0\1\0\0\0\0\0\0" + raw
 

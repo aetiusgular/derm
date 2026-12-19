@@ -303,7 +303,7 @@ class Chains(unittest.TestCase):
             if name == "index.crates.io":
                 return response(q, [("evil.example", 5, "c2vjcmv0.evil.example", 60),
                                     ("index.crates.io", 1, "151.101.1.1", 60)])
-            return response(query("static.crates.io", qid=q[:2]), [("static.crates.io", 5, "other.example", 60)])
+            return response(query("chatgpt.com", qid=q[:2]), [("chatgpt.com", 5, "other.example", 60)])
 
         self.e.ask = ask
         self.ans("index.crates.io")
@@ -342,6 +342,7 @@ class Parse(unittest.TestCase):
             b"\x40abc",  # an extended label type
             b"\x05ab",  # cut
             b"\x01\xff\0",  # not ascii
+            b"\xc0\x04",  # into the header
         ):
             with self.assertRaises(ValueError, msg=owner):
                 egress.cnames(head + owner + rest, q[:2], "index.crates.io")
@@ -362,6 +363,13 @@ class Parse(unittest.TestCase):
             egress.cnames(a, q[:2], "static.crates.io")  # another question
         with self.assertRaises(ValueError):
             egress.cnames(q, q[:2], "index.crates.io")  # a query, not an answer
+
+    def test_a_ttl_with_the_top_bit_set_is_zero(self):
+        # RFC 2181 section 8, as systemd-resolved reads it (resolved-dns-packet.c).
+        q = self.q()
+        links, out = egress.cnames(response(q, [("index.crates.io", 5, "a.example", 0x80000010)]), q[:2], "index.crates.io")
+        self.assertEqual(links, {"a.example": 0})
+        self.assertEqual(out[39:43], bytes(4))
 
     def test_a_chain_longer_than_a_resolver_follows_stops(self):
         recs = [("c%d.example" % i, 5, "c%d.example" % (i + 1), 60) for i in range(40)]
