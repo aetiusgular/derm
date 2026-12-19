@@ -168,6 +168,68 @@ class Notes(unittest.TestCase):
         self.assertIn(" end", out)
         self.assertEqual(len(out.splitlines()), 6)
 
+    def test_round4_l1_key_equals_path_and_long_relative_paths_stay_readable(self):
+        # Fix round 4, review L1: the slashed-base64 rule ran through "=" and
+        # "-", so `HOME=/abs/path`, `=/abs/path` and relative paths of 32 or
+        # more characters were redacted. They are not secrets.
+        text = (
+            "env HOME=/private/var/lib/derm/agents/cim15 x\n"
+            "=/usr/local/lib/derm/agent-user/uninstall.sh --account cim15\n"
+            "packaging/macos/agent-user/install.sh: line 12: stop\n"
+            "see crates/derm-agents/src/macos/root_cmd.rs:497 here\n"
+            "DERM_LIB=/usr/local/lib/derm/agent-user/bin y\n"
+        )
+        out = self.notes("install", text)
+        self.assertNotIn("<redacted>", out)
+        self.assertIn("env HOME=/private/var/lib/derm/agents/cim15 x", out)
+        self.assertIn("=/usr/local/lib/derm/agent-user/uninstall.sh --account cim15", out)
+        self.assertIn("packaging/macos/agent-user/install.sh: line 12: stop", out)
+        self.assertIn("see crates/derm-agents/src/macos/root_cmd.rs:497 here", out)
+        self.assertIn("DERM_LIB=/usr/local/lib/derm/agent-user/bin y", out)
+        self.assertEqual(len(out.splitlines()), 5)
+
+    def test_round4_l1_slashed_base64_after_a_key_or_with_padding_is_still_redacted(self):
+        # The narrower rule must still catch slashed base64 wherever it
+        # stands: after `KEY=`, after a colon, in quotes, padded, at a line's
+        # start, and with "+".
+        b64 = "dGhpcyBpcyBhIHNlY3JldA/aGVsbG8gd29ybGQgdGhpcw/c29tZXRoaW5nZWxzZQ=="
+        b64p = "Zm9vK2Jhcg+cXV4/YmF6cXV4eA/cXV1eHh4eXl5enp6MTIz/NDU2Nzg5MA="
+        text = (
+            f"AUTHKEY={b64} end\n"
+            f"x: {b64p} end\n"
+            f"'{b64}'\n"
+            f"{b64}\n"
+            f"cfg=\"{b64p}\" end\n"
+        )
+        out = self.notes("install", text)
+        for piece in (
+            "dGhpcyBpcyBhIHNlY3JldA",
+            "aGVsbG8gd29ybGQgdGhpcw",
+            "c29tZXRoaW5nZWxzZQ",
+            "Zm9vK2Jhcg",
+            "YmF6cXV4eA",
+            "cXV1eHh4eXl5enp6MTIz",
+            "NDU2Nzg5MA",
+        ):
+            self.assertNotIn(piece, out)
+        self.assertIn("AUTHKEY=", out)
+        self.assertEqual(out.count("<redacted>"), 5, out)
+        self.assertEqual(len(out.splitlines()), 5)
+
+    def test_round4_i5_a_quoted_value_with_a_space_is_redacted_whole(self):
+        # Fix round 4, review I5: `password='abc def'` kept "def".
+        text = (
+            "password='alpha bravo charlie'\n"
+            '{"token": "delta echo foxtrot"} done\n'
+            "SECRET = 'golf hotel' kept\n"
+        )
+        out = self.notes("install", text)
+        for word in ("alpha", "bravo", "charlie", "delta", "echo", "foxtrot", "golf", "hotel"):
+            self.assertNotIn(word, out)
+        self.assertIn("done", out)
+        self.assertIn("kept", out)
+        self.assertEqual(len(out.splitlines()), 3)
+
     def test_control_characters_go(self):
         out = self.notes("install", b"a\x1b[31mred\x07\x00b\r\nnext\n")
         self.assertNotIn("\x1b", out)
@@ -484,6 +546,24 @@ class Wiring(unittest.TestCase):
         self.assertLess(t.index("trap cleanup EXIT"), t.index('S="$(/usr/bin/mktemp -d'))
         self.assertLess(t.index('S="$(/usr/bin/mktemp -d'), t.index("symlink($ARGV[0], $ARGV[1])"))
         self.assertEqual(len(re.findall(r"(?m)^SL=/private/tmp/derm-m15$", t)), 1)
+
+    def test_round4_i4_the_macos_helpers_step_shows_which_tools_it_used(self):
+        # Fix round 4, review I4: the log must show where sed, tr, head and
+        # cut resolve from, and that sed is not GNU's (BSD sed has no
+        # --version, so that line errors there; `|| true` keeps the step on).
+        ci = (HERE.parents[2] / ".github" / "workflows" / "ci.yml").read_text()
+        m = re.search(
+            r"(?ms)^      - name: bridge-mac\.sh's helpers on macOS \(bash 3\.2, BSD tools\)\n(.*?)(?=^      - |^  [A-Za-z#])",
+            ci,
+        )
+        self.assertIsNotNone(m)
+        step = m.group(1)
+        run = step[step.index("run: |"):]
+        self.assertIn("command -v sed tr head cut", run)
+        self.assertIn("sed --version 2>&1 | head -1 || true", run)
+        self.assertLess(run.index("command -v sed tr head cut"), run.index("python3 scripts/auto/ci/test_bridge_mac.py"))
+        self.assertLess(run.index("sed --version"), run.index("python3 scripts/auto/ci/test_bridge_mac.py"))
+        self.assertIn("if: ${{ !cancelled() }}", step)
 
     def test_the_audit_and_cron_notes_come_before_the_first_real_install(self):
         t = self.text
