@@ -154,6 +154,229 @@ class Answers(unittest.TestCase):
             self.assertIsNone(self.ans(q))
 
 
+def rr_name(name, known=None):
+    """A name in wire form; `known` {suffix: offset} turns a known suffix into a
+    compression pointer (RFC 1035 4.1.4), as real resolvers send."""
+    labels = name.split(".")
+    out = b""
+    for i in range(len(labels)):
+        rest = ".".join(labels[i:])
+        if known and rest in known:
+            return out + (0xC000 | known[rest]).to_bytes(2, "big")
+        out += bytes([len(labels[i])]) + labels[i].encode()
+    return out + b"\0"
+
+
+# Tony's rig, 19 Dec 2026, run t-20261219-0529 (dig on the rig host):
+#   index.crates.io.        CNAME fastly-index.crates.io.
+#   fastly-index.crates.io. CNAME dualstack.k.sni.global.fastly.net.
+#   dualstack.k.sni.global.fastly.net. A 167.82.18.137
+# The TTLs here are the test's own (the dig output was not kept).
+CRATES = [
+    ("index.crates.io", 5, "fastly-index.crates.io", 300),
+    ("fastly-index.crates.io", 5, "dualstack.k.sni.global.fastly.net", 120),
+    ("dualstack.k.sni.global.fastly.net", 1, "167.82.18.137", 30),
+]
+
+
+def response(q, records, rcode=0):
+    """A resolver's answer to the query `q`, the records' names compressed
+    against the question and each other as dnsmasq's answers are."""
+    out = bytearray(q[:2] + bytes([0x81, 0x80 | rcode]) + b"\0\1" + len(records).to_bytes(2, "big") + b"\0\0\0\0")
+    out += q[12:]
+    known = {}
+    qname = egress.question(q)[1]
+    parts = qname.split(".")
+    off = 12
+    for i in range(len(parts)):
+        known.setdefault(".".join(parts[i:]), off)
+        off += 1 + len(parts[i])
+    for owner, t, data, ttl in records:
+        here = len(out)
+        o = rr_name(owner, known)
+        if owner not in known:
+            known[owner] = here
+        out += o + t.to_bytes(2, "big") + b"\0\1" + ttl.to_bytes(4, "big")
+        if t == 5:
+            rd = rr_name(data, known)
+            known.setdefault(data, len(out) + 2)
+        else:
+            rd = bytes(int(x) for x in data.split("."))
+        out += len(rd).to_bytes(2, "big") + rd
+    return bytes(out)
+
+
+class Chains(unittest.TestCase):
+    """A CNAME target of an allowed name is answered for as long as the chain
+    the service itself fetched holds it, and never opens TCP (finding of 19 Dec:
+    `NET blocked dualstack.k.sni.global.fastly.net (DNS)`, cargo could not
+    reach index.crates.io under `on`)."""
+
+    def setUp(self):
+        t = tempfile.TemporaryDirectory()
+        self.addCleanup(t.cleanup)
+        self.d = Path(t.name)
+        (self.d / "mode").write_text("on\n")
+        self.e = egress.Egress(LIST, self.d / "mode", self.d / "class")
+        self.clock = [1000.0]
+        self.e.now = lambda: self.clock[0]
+        self.asked = []
+
+        async def ask(q):
+            name = egress.question(q)[1]
+            self.asked.append(name)
+            chain = [r for r in CRATES if r[0] == name]
+            while chain and chain[-1][1] == 5:
+                chain += [r for r in CRATES if r[0] == chain[-1][2]]
+            return response(q, chain)
+
+        self.e.ask = ask
+
+    def ans(self, name, qtype=1):
+        return asyncio.run(self.e.answer(query(name, qtype)))
+
+    def test_a_target_is_answered_after_its_allowed_name(self):
+        a = self.ans("index.crates.io")
+        self.assertEqual(a[3] & 15, 0)
+        a = self.ans("dualstack.k.sni.global.fastly.net")
+        self.assertEqual(a[3] & 15, 0, "refused")
+        self.assertEqual(a[-4:], bytes([167, 82, 18, 137]))
+        a = self.ans("fastly-index.crates.io", 28)  # the middle of the chain, another type
+        self.assertEqual(a[3] & 15, 0, "refused")
+        self.assertEqual(self.asked[-1], "fastly-index.crates.io")
+        self.assertNotIn("blocked", " ".join(w for _, w, _ in self.e.seen))
+
+    def test_a_target_with_no_allowed_lookup_before_it_is_refused(self):
+        a = self.ans("dualstack.k.sni.global.fastly.net")
+        self.assertEqual(a[3] & 15, 3)
+        self.assertEqual(self.asked, [])
+        self.assertEqual(self.e.seen[-1][1:], ("blocked", "dualstack.k.sni.global.fastly.net (DNS)"))
+
+    def test_a_target_ends_with_its_records_ttl(self):
+        self.ans("index.crates.io")
+        self.clock[0] += 100  # within both links' TTLs (300, 120)
+        self.assertEqual(self.ans("dualstack.k.sni.global.fastly.net")[3] & 15, 0)
+        self.clock[0] += 60  # past the second link's 120 s (and any grace)
+        self.assertEqual(self.ans("dualstack.k.sni.global.fastly.net")[3] & 15, 3)
+        self.assertEqual(self.ans("fastly-index.crates.io")[3] & 15, 0)  # the first link still holds it
+        self.clock[0] += 300
+        self.assertEqual(self.ans("fastly-index.crates.io")[3] & 15, 3)
+
+    def test_a_target_never_opens_tcp(self):
+        self.ans("index.crates.io")
+        self.assertEqual(self.ans("dualstack.k.sni.global.fastly.net")[3] & 15, 0)
+        for port in (443, 80, None):
+            self.assertFalse(self.e.allowed("dualstack.k.sni.global.fastly.net", port))
+            self.assertFalse(self.e.allowed("fastly-index.crates.io", port))
+        self.assertTrue(self.e.allowed("index.crates.io", 443))
+
+    def test_the_log_line_names_the_allowed_name(self):
+        import contextlib
+        import io
+
+        self.ans("index.crates.io")
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            self.ans("dualstack.k.sni.global.fastly.net")
+        self.assertIn("admitted dualstack.k.sni.global.fastly.net (DNS) as a CNAME of index.crates.io", out.getvalue())
+
+    def test_a_long_ttl_is_cut_to_the_cap_for_the_vm_too(self):
+        # Otherwise the VM's cache would hold the chain past the admission and
+        # ask the target again once it has ended (systemd-resolved follows a
+        # cached CNAME and asks its target anew).
+        real = list(CRATES)
+        CRATES[0] = ("index.crates.io", 5, "fastly-index.crates.io", 86400)
+        self.addCleanup(lambda: CRATES.__setitem__(0, real[0]))
+        a = self.ans("index.crates.io")
+        links, _ = egress.cnames(a, a[:2], "index.crates.io")
+        self.assertLessEqual(links["fastly-index.crates.io"], egress.CNAME_TTL_MAX)
+        ttl = int.from_bytes(a[12 + 21 + 2 + 2 + 2 : 12 + 21 + 2 + 2 + 2 + 4], "big")  # the first record's TTL
+        self.assertEqual(ttl, egress.CNAME_TTL_MAX)
+        self.clock[0] += egress.CNAME_TTL_MAX + 60
+        self.assertEqual(self.ans("fastly-index.crates.io")[3] & 15, 3)
+
+    def test_only_the_chain_of_the_question_is_admitted(self):
+        async def ask(q):
+            # An answer with a CNAME that does not start at the question, and
+            # one for another question altogether.
+            name = egress.question(q)[1]
+            if name == "index.crates.io":
+                return response(q, [("evil.example", 5, "c2vjcmv0.evil.example", 60),
+                                    ("index.crates.io", 1, "151.101.1.1", 60)])
+            return response(query("static.crates.io", qid=q[:2]), [("static.crates.io", 5, "other.example", 60)])
+
+        self.e.ask = ask
+        self.ans("index.crates.io")
+        self.ans("static.crates.io")
+        for n in ("evil.example", "c2vjcmv0.evil.example", "other.example"):
+            self.assertEqual(self.ans(n)[3] & 15, 3, n)
+
+    def test_the_table_is_bounded(self):
+        for i in range(egress.MAX_CNAMES + 50):
+            self.e.admit({"t%d.example" % i: 60}, "index.crates.io", None)
+        self.assertLessEqual(len(self.e.cnames), egress.MAX_CNAMES)
+
+
+class Parse(unittest.TestCase):
+    """The answer section comes from the internet: every read is bounded."""
+
+    def q(self):
+        return query("index.crates.io")
+
+    def test_a_real_chain_with_pointers(self):
+        q = self.q()
+        a = response(q, CRATES)
+        links, out = egress.cnames(a, q[:2], "index.crates.io")
+        self.assertEqual(links, {"fastly-index.crates.io": 300, "dualstack.k.sni.global.fastly.net": 120})
+        self.assertEqual(out, a)
+
+    def test_loops_and_bad_pointers_are_refused(self):
+        q = self.q()
+        head = q[:2] + b"\x81\x80\0\1\0\1\0\0\0\0" + q[12:]
+        rest = b"\0\5\0\1\0\0\0\x3c\0\2\xc0\x0c"
+        here = len(head)
+        for owner in (
+            (0xC000 | here).to_bytes(2, "big"),  # points at itself
+            (0xC000 | (here + 5)).to_bytes(2, "big"),  # forward
+            (0xC000 | 0x3FFF).to_bytes(2, "big"),  # past the end
+            b"\x40abc",  # an extended label type
+            b"\x05ab",  # cut
+            b"\x01\xff\0",  # not ascii
+        ):
+            with self.assertRaises(ValueError, msg=owner):
+                egress.cnames(head + owner + rest, q[:2], "index.crates.io")
+        # A label, then a pointer back to that same label: backward, yet a loop.
+        with self.assertRaises(ValueError):
+            egress.cnames(head + b"\x01a" + (0xC000 | here).to_bytes(2, "big") + rest, q[:2], "index.crates.io")
+
+    def test_counts_past_the_end_and_the_wrong_answer(self):
+        q = self.q()
+        a = response(q, CRATES)
+        with self.assertRaises(ValueError):
+            egress.cnames(a[:6] + b"\0\x09" + a[8:], q[:2], "index.crates.io")
+        with self.assertRaises(ValueError):
+            egress.cnames(a[:-3], q[:2], "index.crates.io")
+        with self.assertRaises(ValueError):
+            egress.cnames(a, b"\0\0", "index.crates.io")  # another id
+        with self.assertRaises(ValueError):
+            egress.cnames(a, q[:2], "static.crates.io")  # another question
+        with self.assertRaises(ValueError):
+            egress.cnames(q, q[:2], "index.crates.io")  # a query, not an answer
+
+    def test_a_chain_longer_than_a_resolver_follows_stops(self):
+        recs = [("c%d.example" % i, 5, "c%d.example" % (i + 1), 60) for i in range(40)]
+        recs[0] = ("index.crates.io", 5, "c1.example", 60)
+        q = self.q()
+        links, _ = egress.cnames(response(q, recs), q[:2], "index.crates.io")
+        self.assertEqual(len(links), egress.CNAME_DEPTH)
+
+    def test_a_cname_loop_in_the_records_ends(self):
+        recs = [("index.crates.io", 5, "a.example", 60), ("a.example", 5, "b.example", 60), ("b.example", 5, "a.example", 60)]
+        q = self.q()
+        links, _ = egress.cnames(response(q, recs), q[:2], "index.crates.io")
+        self.assertEqual(set(links), {"a.example", "b.example"})
+
+
 def can_net():
     return (
         os.geteuid() == 0
