@@ -12,7 +12,7 @@ import { checkNpm, checkPypi } from "./packages.ts";
 import { branchFor, prSteps, runSteps, describeStep } from "./pr.ts";
 import { publish } from "./publish.ts";
 import { trimForUpstream, UPSTREAM_META_CAP } from "./upstream.ts";
-import { verifyEntry } from "./verify.ts";
+import { LIBRARY_OWNER, verifyEntry } from "./verify.ts";
 
 const REPO_CATALOG = join(import.meta.dirname, "..", "catalog");
 const PP = "io.modelcontextprotocol.registry/publisher-provided";
@@ -360,6 +360,40 @@ describe("the library's check", () => {
     writeFileSync(join(p.pr, "library", "catalog", p.id, PROOF_FILE), "{}");
     expect((await verifyEntry({ prLibrary: p.pr, baseLibrary: p.base, id: p.id, prAuthor: "alice" }, { fetchImpl: noPackages })).map((f) => f.rule)).toEqual(["verify/no-proof"]);
     expect((await verifyEntry({ prLibrary: p.pr, baseLibrary: p.base, id: "../../etc", prAuthor: "alice" }))[0]!.rule).toBe("verify/id");
+  });
+
+  // The repository moved to opone111 (launch contract L1), and the old login,
+  // aetiusgular, is free for anyone to register: it is no owner of anything.
+  it("takes opone111 as the library's owner and gives the old login aetiusgular nothing", async () => {
+    expect(LIBRARY_OWNER).toBe("opone111");
+    const p = await published();
+    const path = join(p.pr, "library", "catalog", p.id, "server.json");
+    const m = JSON.parse(readFileSync(path, "utf8"));
+    m._meta[PP][DERM].tier = "own";
+    writeFileSync(path, JSON.stringify(m));
+    const rules = async (prAuthor: string) => (await verifyEntry({ prLibrary: p.pr, baseLibrary: p.base, id: p.id, prAuthor }, { fetchImpl: noPackages })).map((f) => `${f.severity} ${f.rule}`);
+    // With a proof: `own` is the owner's tier only.
+    expect(await rules("opone111")).not.toContain("error verify/tier");
+    expect(await rules("aetiusgular")).toContain("error verify/retired-login");
+    // Without a proof: the owner may edit an own entry; the old login may not.
+    const { rmSync } = await import("node:fs");
+    rmSync(join(p.pr, "library", "catalog", p.id, PROOF_FILE));
+    expect(await rules("opone111")).toEqual(["warning verify/own"]);
+    expect(await rules("Opone111")).toEqual(["warning verify/own"]);
+    for (const old of ["aetiusgular", "AetiusGular"]) {
+      const r = await rules(old);
+      expect(r).not.toContain("warning verify/own");
+      expect(r.every((x) => x.startsWith("error "))).toBe(true);
+      expect(r.length).toBeGreaterThan(0);
+    }
+  });
+
+  it("refuses a pull request by the old login even in its old namespace", async () => {
+    // A proof made as aetiusgular for io.github.aetiusgular/* would pass the
+    // namespace check (author = namespace owner) with no warning at all.
+    const p = await published("io.github.aetiusgular/weather-tool", "weather-tool", { gh: ghAs("aetiusgular"), fetchImpl: noPackages });
+    const out = await verifyEntry({ prLibrary: p.pr, baseLibrary: p.base, id: p.id, prAuthor: "aetiusgular" }, { fetchImpl: noPackages });
+    expect(out.map((f) => `${f.severity} ${f.rule}`)).toContain("error verify/retired-login");
   });
 });
 

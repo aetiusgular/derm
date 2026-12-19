@@ -5,7 +5,8 @@
 // identifier that is not followed as a link (an npm scope, a reverse-DNS
 // name) or one of the files listed in LEAVE below, each with its reason.
 import { execFileSync } from "node:child_process";
-import { readFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
@@ -21,10 +22,50 @@ const OLD = "aetiusgular/derm";
 //                                kit `provides`), pinned by Rust tests
 const IDENTIFIERS = [/@aetiusgular\/derm-[a-z0-9-]*/g, /io\.github\.aetiusgular\/derm-[A-Za-z0-9@_-]*/g];
 
-type Leave = { path: RegExp; line?: RegExp; reason: string };
+// What `git grep -E` looks for, also used as a JavaScript RegExp: plain,
+// the regex-escaped slash (aetiusgular\/derm, as code writes it), and an
+// alternation over the repository name, aetiusgular\/(derm|tk) or
+// aetiusgular\/(?:tk|derm).
+const DERM_ERE = "aetiusgular(\\\\)?/(\\((\\?:)?([A-Za-z0-9_.-]*\\|)*)?derm";
+
+// git grep -E with `pattern` over `text` as one file: the matching line numbers.
+function grepText(pattern: string, text: string, ignoreCase: boolean): number[] {
+  const dir = mkdtempSync(join(tmpdir(), "derm-repo-url-"));
+  writeFileSync(join(dir, "f.txt"), text);
+  try {
+    const out = execFileSync("git", ["grep", "--no-index", "-n", "-I", ...(ignoreCase ? ["-i"] : []), "-E", pattern, "--", "f.txt"], { cwd: dir, encoding: "utf8" });
+    return out.split("\n").filter(Boolean).map((l) => Number(/^f\.txt:(\d+):/.exec(l)![1]));
+  } catch (e) {
+    if ((e as { status?: number }).status === 1) return [];
+    throw e;
+  }
+}
+
+// The `# ` heading line `n` (1-based) of `text` falls under, or "".
+function headingIn(text: string, n: number): string {
+  const lines = text.split("\n");
+  for (let i = Math.min(n, lines.length) - 1; i >= 0; i--) if (/^# /.test(lines[i]!)) return lines[i]!;
+  return "";
+}
+const headingOf = (file: string, n: number) => headingIn(readFileSync(join(ROOT, file), "utf8"), n);
+
+// A release-notes heading for a release up to 0.2.x.
+const upTo02 = (heading: string) => {
+  const m = /^# derm v(\d+)\.(\d+)\.\d+/.exec(heading);
+  return !!m && Number(m[1]) === 0 && Number(m[2]) <= 2;
+};
+
+type Leave = { path: RegExp; line?: RegExp; section?: (heading: string) => boolean; reason: string };
+type Hit = { file: string; n: number; line: string };
+
+// Whether `l` leaves line `n` of `file` (its text `text`, read when not given).
+function leaves(l: Leave, h: Hit, text?: string): boolean {
+  return l.path.test(h.file) && (!l.line || l.line.test(h.line)) && (!l.section || l.section(text === undefined ? headingOf(h.file, h.n) : headingIn(text, h.n)));
+}
 
 // The (leave) class. `line`, when given, is what each remaining line must
-// match; without it the whole file is left.
+// match; `section`, when given, what the `# ` heading above it must be;
+// without either the whole file is left.
 const LEAVE: Leave[] = [
   {
     path: /^contracts\/(shapes\/)?[a-z0-9.-]+\.schema\.json$/,
@@ -80,13 +121,10 @@ const LEAVE: Leave[] = [
   },
 ];
 
-function hits(): { file: string; line: string }[] {
+function hits(): Hit[] {
   let out = "";
   try {
-    // Also the regex-escaped spelling, aetiusgular\/derm, as code writes it,
-    // and an alternation over the repository name, aetiusgular\/(derm|tk) or
-    // aetiusgular\/(?:tk|derm).
-    out = execFileSync("git", ["grep", "-n", "-I", "-E", "aetiusgular(\\\\)?/(\\((\\?:)?([A-Za-z0-9_.-]*\\|)*)?derm"], { cwd: ROOT, encoding: "utf8", maxBuffer: 64 * 1024 * 1024 });
+    out = execFileSync("git", ["grep", "-n", "-I", "-E", DERM_ERE], { cwd: ROOT, encoding: "utf8", maxBuffer: 64 * 1024 * 1024 });
   } catch (e) {
     // git grep exits 1 when nothing matches.
     if ((e as { status?: number }).status === 1) return [];
@@ -96,11 +134,21 @@ function hits(): { file: string; line: string }[] {
     .split("\n")
     .filter(Boolean)
     .map((l) => {
-      const m = /^([^:]+):\d+:(.*)$/.exec(l)!;
-      return { file: m[1]!, line: m[2]! };
+      const m = /^([^:]+):(\d+):(.*)$/.exec(l)!;
+      return { file: m[1]!, n: Number(m[2]), line: m[3]! };
     })
     // This file names the old repository on purpose.
     .filter((h) => h.file !== "packaging/repo-url.test.ts");
+}
+
+// Whether a line still names the old repository once its spellings are
+// made plain and the identifiers are taken out.
+function namesOldRepo(line: string): boolean {
+  let rest = line.replace(/aetiusgular\\\//g, "aetiusgular/");
+  // An alternation names each of its repositories.
+  rest = rest.replace(/aetiusgular\/\((?:\?:)?([A-Za-z0-9_.|-]+)\)/g, (_, alts: string) => alts.split("|").map((a) => `aetiusgular/${a}`).join(" "));
+  for (const re of IDENTIFIERS) rest = rest.replace(re, "");
+  return rest.includes(OLD);
 }
 
 describe("the repository's URL", () => {
@@ -109,20 +157,72 @@ describe("the repository's URL", () => {
   it("is opone111/derm wherever it is followed", () => {
     const wrong: string[] = [];
     for (const h of all) {
-      let rest = h.line.replace(/aetiusgular\\\//g, "aetiusgular/");
-      // An alternation names each of its repositories.
-      rest = rest.replace(/aetiusgular\/\((?:\?:)?([A-Za-z0-9_.|-]+)\)/g, (_, alts: string) => alts.split("|").map((a) => `aetiusgular/${a}`).join(" "));
-      for (const re of IDENTIFIERS) rest = rest.replace(re, "");
-      if (!rest.includes(OLD)) continue;
-      const leave = LEAVE.find((l) => l.path.test(h.file));
-      if (leave && (!leave.line || leave.line.test(h.line))) continue;
-      wrong.push(`${h.file}: ${h.line.trim().slice(0, 160)}`);
+      if (!namesOldRepo(h.line)) continue;
+      if (LEAVE.some((l) => leaves(l, h))) continue;
+      wrong.push(`${h.file}:${h.n}: ${h.line.trim().slice(0, 160)}`);
     }
     expect(wrong, wrong.join("\n")).toEqual([]);
   });
 
   it.each(LEAVE.map((l) => [l.path.source, l] as const))("leave entry %s still matches a file", (_, l) => {
-    expect(all.some((h) => l.path.test(h.file) && (!l.line || l.line.test(h.line)))).toBe(true);
+    expect(all.some((h) => leaves(l, h))).toBe(true);
+  });
+
+  it("is found in each spelling", () => {
+    const spellings = [
+      "https://github.com/aetiusgular/derm",
+      "/^https:\\/\\/github\\.com\\/aetiusgular\\/derm\\//",
+      "https%3A%2F%2Fgithub.com%2Faetiusgular%2Fderm",
+      "https%3a%2f%2fgithub.com%2faetiusgular%2fderm",
+      "/aetiusgular\\/(tk|derm)\\/issues/",
+      "/aetiusgular\\/(?:tk|derm)\\/issues/",
+    ];
+    expect(grepText(DERM_ERE, spellings.join("\n") + "\n", false)).toEqual(spellings.map((_, i) => i + 1));
+    for (const s of spellings) expect(namesOldRepo(s), s).toBe(true);
+    expect(grepText(DERM_ERE, "https://github.com/opone111/derm\n@aetiusgular/derm-gate\n", false)).toEqual([2]);
+    expect(namesOldRepo("https://github.com/opone111/derm @aetiusgular/derm-gate")).toBe(false);
+  });
+
+  it("leaves the release notes of 0.2.x and older only", () => {
+    const notes = LEAVE.find((l) => l.path.test("docs/release-notes.md"))!;
+    const text = ["# derm v0.3.0", "", "  claude plugin marketplace add aetiusgular/derm", "", "# derm v0.2.1", "", "  claude plugin marketplace add aetiusgular/derm", ""].join("\n");
+    const line = "  claude plugin marketplace add aetiusgular/derm";
+    expect(leaves(notes, { file: "docs/release-notes.md", n: 3, line }, text)).toBe(false);
+    expect(leaves(notes, { file: "docs/release-notes.md", n: 7, line }, text)).toBe(true);
+    // Before any heading: not left either.
+    expect(leaves(notes, { file: "docs/release-notes.md", n: 1, line }, `${line}\n# derm v0.2.1\n`)).toBe(false);
+  });
+});
+
+describe("a release-notes section", () => {
+  it("is found by the nearest heading outside fenced code", () => {
+    const text = [
+      "# derm v0.2.1", // 1
+      "# derm v0.3.0", // 2
+      "", // 3
+      "  ```sh", // 4
+      "# derm v0.2.1 was the last on the old tap", // 5
+      "  brew install aetiusgular/tap/derm", // 6
+      "  ```", // 7
+      "after", // 8
+      "~~~", // 9
+      "# derm v0.1.0", // 10
+      "~~~", // 11
+      "last", // 12
+      "````md", // 13
+      "```", // 14
+      "# derm v0.2.0", // 15
+      "````", // 16
+      "end", // 17
+      "# derm v0.2.2", // 18
+    ].join("\n");
+    expect(headingIn(text, 1)).toBe("# derm v0.2.1");
+    expect(headingIn(text, 6)).toBe("# derm v0.3.0");
+    expect(headingIn(text, 8)).toBe("# derm v0.3.0");
+    expect(headingIn(text, 12)).toBe("# derm v0.3.0");
+    expect(headingIn(text, 17)).toBe("# derm v0.3.0");
+    expect(headingIn(text, 18)).toBe("# derm v0.2.2");
+    expect(headingIn("text\n", 1)).toBe("");
   });
 });
 
@@ -135,7 +235,10 @@ describe("the repository's URL", () => {
 // line that still names the old tap would install a stranger's formula, and
 // `brew trust` would run its Ruby with the user's privileges
 // (docs/Tap-Trust.md). Only the historical notes keep the old name.
-const OLD_TAP = /aetiusgular(\\)?\/(homebrew-)?tap/i;
+// Also the regex-escaped slash and hyphen, a URL-encoded slash, and an
+// alternation over the repository, as DERM_ERE above.
+const TAP_ERE = "aetiusgular(\\\\)?/(homebrew-)?tap";
+const OLD_TAP = new RegExp(TAP_ERE, "i");
 
 // Kept as they are (Tony, 18 Dec 2026): names that carry the old login but
 // are not the tap. They are removed from a line before the tap check, and
@@ -163,15 +266,7 @@ const KEPT: { grep: string; strip: RegExp; reason: string }[] = [
   },
 ];
 
-type TapLeave = { path: RegExp; line?: RegExp; section?: (heading: string) => boolean; reason: string };
-
-// A release-notes heading for a release up to 0.2.x.
-const upTo02 = (heading: string) => {
-  const m = /^# derm v(\d+)\.(\d+)\.\d+/.exec(heading);
-  return !!m && Number(m[1]) === 0 && Number(m[2]) <= 2;
-};
-
-const TAP_LEAVE: TapLeave[] = [
+const TAP_LEAVE: Leave[] = [
   {
     path: /^docs\/release-notes\.md$/,
     section: upTo02,
@@ -184,10 +279,10 @@ const TAP_LEAVE: TapLeave[] = [
   },
 ];
 
-function tapHits(): { file: string; n: number; line: string }[] {
+function tapHits(): Hit[] {
   let out = "";
   try {
-    out = execFileSync("git", ["grep", "-n", "-I", "-i", "-E", "aetiusgular(\\\\)?/(homebrew-)?tap"], { cwd: ROOT, encoding: "utf8", maxBuffer: 64 * 1024 * 1024 });
+    out = execFileSync("git", ["grep", "-n", "-I", "-i", "-E", TAP_ERE], { cwd: ROOT, encoding: "utf8", maxBuffer: 64 * 1024 * 1024 });
   } catch (e) {
     if ((e as { status?: number }).status === 1) return [];
     throw e;
@@ -202,17 +297,9 @@ function tapHits(): { file: string; n: number; line: string }[] {
     .filter((h) => h.file !== "packaging/repo-url.test.ts");
 }
 
-// The `# derm vX.Y.Z` heading a line of a file falls under, or "".
-function headingOf(file: string, n: number): string {
-  const lines = readFileSync(join(ROOT, file), "utf8").split("\n");
-  for (let i = n - 1; i >= 0; i--) if (/^# /.test(lines[i]!)) return lines[i]!;
-  return "";
-}
-
 describe("the Homebrew tap", () => {
   const all = tapHits();
-  const leaveMatches = (l: TapLeave, h: { file: string; n: number; line: string }) =>
-    l.path.test(h.file) && (!l.line || l.line.test(h.line)) && (!l.section || l.section(headingOf(h.file, h.n)));
+  const leaveMatches = (l: Leave, h: Hit) => leaves(l, h);
 
   it("is opone111/tap wherever it is followed", () => {
     const wrong: string[] = [];
@@ -237,8 +324,66 @@ describe("the Homebrew tap", () => {
     expect(all.some((h) => leaveMatches(l, h))).toBe(true);
   });
 
+  it("is found in each spelling", () => {
+    const spellings = [
+      "brew install aetiusgular/tap/derm",
+      "https://github.com/AetiusGular/Homebrew-Tap",
+      "/aetiusgular\\/tap\\/derm/",
+      "/github\\.com\\/aetiusgular\\/homebrew\\-tap/",
+      "https://github.com/aetiusgular%2Fhomebrew-tap",
+      "aetiusgular%2ftap%2fderm",
+      "/aetiusgular\\/(tap|derm)/",
+      "/aetiusgular\\/(?:derm|homebrew-tap)/",
+    ];
+    expect(grepText(TAP_ERE, spellings.join("\n") + "\n", true)).toEqual(spellings.map((_, i) => i + 1));
+    for (const s of spellings) expect(OLD_TAP.test(s), s).toBe(true);
+    expect(grepText(TAP_ERE, "brew install opone111/tap/derm\ndocker/tap/sbx\n", true)).toEqual([]);
+  });
+
   it.each(KEPT.map((k) => [k.grep, k] as const))("kept name %s is still in the tree", (_, k) => {
     const out = execFileSync("git", ["grep", "-l", "-I", "-E", k.grep, "--", ".", ":!packaging/repo-url.test.ts"], { cwd: ROOT, encoding: "utf8" });
     expect(out.trim()).not.toBe("");
+  });
+});
+
+// The old login on its own. The account moved to opone111 and `aetiusgular`
+// is free for anyone to register: a check that takes it for the library's
+// owner (library/publish/verify.ts) would give a stranger the owner's tier,
+// and a profile link to it would send a reader to the stranger.
+const OWNER_ERE = "(owner[A-Za-z_]*[\"']?[ \t]*[:=]+|[!=]==?)[ \t]*[\"'`]aetiusgular[\"'`]";
+const PROFILE_ERE = "github\\.com/aetiusgular([^A-Za-z0-9/_.%\\\\-]|$)";
+
+describe("the old login on its own", () => {
+  const grepTree = (pattern: string) => {
+    try {
+      return execFileSync("git", ["grep", "-n", "-I", "-i", "-E", pattern, "--", ".", ":!packaging/repo-url.test.ts"], { cwd: ROOT, encoding: "utf8" }).split("\n").filter(Boolean);
+    } catch (e) {
+      if ((e as { status?: number }).status === 1) return [];
+      throw e;
+    }
+  };
+
+  it("is no owner in the code", () => {
+    const found = grepTree(OWNER_ERE);
+    expect(found, found.join("\n")).toEqual([]);
+  });
+
+  it("is no profile link", () => {
+    const found = grepTree(PROFILE_ERE);
+    expect(found, found.join("\n")).toEqual([]);
+  });
+
+  it("is found as an owner in each spelling", () => {
+    const owners = ['export const LIBRARY_OWNER = "aetiusgular";', "owner: 'aetiusgular',", '"owner": "aetiusgular"', "const Owner=`aetiusgular`", 'if (login.toLowerCase() === "aetiusgular") {', 'login !== "AetiusGular"'];
+    expect(grepText(OWNER_ERE, owners.join("\n") + "\n", true)).toEqual(owners.map((_, i) => i + 1));
+    const others = ['export const LIBRARY_OWNER = "opone111";', '"namespace": "io.github.aetiusgular",', '"--author", "aetiusgular"', '{ "name": "aetiusgular", "namespaces": [] }'];
+    expect(grepText(OWNER_ERE, others.join("\n") + "\n", true)).toEqual([]);
+  });
+
+  it("is found as a profile link in each spelling", () => {
+    const links = ['"url": "https://github.com/aetiusgular"', "https://github.com/AetiusGular", "see github.com/aetiusgular)", "github.com/aetiusgular/ "];
+    expect(grepText(PROFILE_ERE, links.join("\n") + "\n", true)).toEqual([1, 2, 3]);
+    const others = ["https://github.com/aetiusgular/derm", "https://github.com/opone111", "https://github.com/aetiusgular2"];
+    expect(grepText(PROFILE_ERE, others.join("\n") + "\n", true)).toEqual([]);
   });
 });
