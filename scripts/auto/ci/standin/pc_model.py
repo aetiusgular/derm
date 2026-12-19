@@ -19,9 +19,13 @@ A request gets the next command of <commands file> (one per line) as a
 bash tool call, counted by the "tool" messages the request already holds;
 after the last command it gets the text "done". Each tool message it is
 sent is appended to <log file> as one JSON line. No key is written down.
+A tool result holding "T1 who pid=N" also logs {"who": N, "who_args": ...},
+N's arguments by /bin/ps (root-macos-pi.sh's T1; pc_model_test.sh).
 """
 
 import json
+import re
+import subprocess
 import sys
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -59,6 +63,22 @@ class Handler(BaseHTTPRequestHandler):
                 if isinstance(c, list):
                     c = "".join(p.get("text", "") for p in c if isinstance(p, dict))
                 log.write(json.dumps({"n": len(tools), "result": c}) + "\n")
+                # Fix round 6 (review M1): "T1 who pid=N" from Pi's bash
+                # tool names its parent, Pi's node, which is alive now (it
+                # sent this request). Its arguments are read here, outside
+                # the chat's sandbox, where /bin/ps works (inside it printed
+                # nothing: set-uid ps, no kern.procargs2). ps writes to a
+                # pipe, so the width is unlimited (adv_cmds ps.c:486).
+                m = re.search(r"T1 who pid=([0-9]+)", c if isinstance(c, str) else "")
+                if m:
+                    try:
+                        args = subprocess.run(
+                            ["/bin/ps", "-ww", "-o", "args=", "-p", m.group(1)],
+                            capture_output=True, text=True, timeout=20,
+                        ).stdout.strip()
+                    except (OSError, subprocess.SubprocessError):
+                        args = ""
+                    log.write(json.dumps({"who": m.group(1), "who_args": args}) + "\n")
         k = len(tools)
         if k < len(COMMANDS):
             events = [
