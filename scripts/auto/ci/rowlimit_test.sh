@@ -117,8 +117,8 @@ Y="$D/../../../.github/workflows/ci.yml"
 # sudo, the derm binaries, curl, codesign, cc, sandbox-exec and the Pi turn
 # are reached only through lim (rowlimit.pl); turn and alone only through
 # rowfn (a limit on the whole row).
-n="$(grep -n 'sudo -n' "$P" | grep -v '^[0-9]*:asl() {.*lim "\$n" /usr/bin/sudo -n -u "\$WHO"' | grep -v '^[0-9]*: *#')"
-[ -z "$n" ] && ok "sudo -n is run only by asl, under lim" || bad "sudo outside asl: $(echo "$n" | head -3 | tr '\n' ' ')"
+n="$(grep -n 'sudo -n' "$P" | grep -v '^[0-9]*:asl() {.*lim "\$n" /usr/bin/sudo -n -u "\$WHO"' | grep -v '^[0-9]*:bgasl() {.*( exec /usr/bin/perl "\$RL" "\$n" "\$ROW" /usr/bin/sudo -n -u "\$WHO"' | grep -v '^[0-9]*: *#')"
+[ -z "$n" ] && ok "sudo -n is run only by asl and bgasl, under rowlimit.pl" || bad "sudo outside asl: $(echo "$n" | head -3 | tr '\n' ' ')"
 n="$(grep -n -E '(^|[^_a-z-])(turn|alone) [a-z0-9]+ "\$' "$P" | grep -v -E 'rowfn [0-9]+ (turn|alone) ' | grep -v -E '^[0-9]+: *#')"
 [ -z "$n" ] && ok "turn and alone are called only through rowfn" || bad "turn or alone outside rowfn: $(echo "$n" | head -3 | tr '\n' ' ')"
 # (refuse's change commands run under refuse's own lim.)

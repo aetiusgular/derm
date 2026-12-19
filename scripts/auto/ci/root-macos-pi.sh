@@ -29,6 +29,13 @@
 #       the re-signed node with no sandbox.
 #   T5  (two runners) the re-signed sha256 is printed on each image; the
 #       logs of macos-26 and xcode-27 are compared by the status doc.
+# Every row that runs a program (sudo -u, derm, codesign, curl, cc,
+# sandbox-exec, node, Pi, a Pi turn) runs under rowlimit.pl's hard limit
+# (lim, asl, rowfn below; fix round 3): at the limit the row's process
+# group and every descendant are killed and "FAIL: <row>: timed out after
+# N s" is printed and counted. Run 50409650877's T4 row held its runner
+# for 2.5 h: the stand-in model's sudo, backgrounded inside T4's command
+# substitution, kept that substitution's pipe open while the model served.
 # Never run it on a person's Mac. Written for /bin/bash 3.2.
 
 set -u
@@ -67,15 +74,37 @@ RESIGN="/usr/bin/codesign --sign - --force --options runtime --identifier node -
 ok() { echo "  pass: $*"; PASSED=$((PASSED + 1)); }
 bad() { echo "  FAIL: $*"; FAILED=$((FAILED + 1)); }
 note() { echo "  note: $*"; }
-as() { sudo -n -u "$WHO" "$@"; }
+# The row the next program belongs to, for rowlimit.pl's report.
+ROW="setup"
+RL="$(cd "$(dirname "$0")" && pwd)/rowlimit.pl"
+# Where rowlimit.pl writes each row that timed out (counted at the end).
+export DERM_CI_ROWLIMIT_LOG="$S/timeouts"
+# lim <seconds> <program> [argument...]: the program under a hard limit
+# (macOS has no timeout(1); rowlimit.pl kills its group and descendants).
+lim() { local n="$1"; shift; /usr/bin/perl "$RL" "$n" "$ROW" "$@"; }
+# asl <seconds> <program...>: as the runner's user, under a limit; as: 300 s.
+asl() { local n="$1"; shift; lim "$n" /usr/bin/sudo -n -u "$WHO" "$@"; }
+as() { asl 300 "$@"; }
+# bgasl <seconds> <program...>: asl in the background with no output, and
+# its rowlimit.pl's own pid in BG (the subshell becomes it), so TERM to $BG
+# stops the whole tree.
+bgasl() { local n="$1"; shift; ( exec /usr/bin/perl "$RL" "$n" "$ROW" /usr/bin/sudo -n -u "$WHO" "$@" ) </dev/null >/dev/null 2>&1 & BG=$!; }
+cs() { lim 120 /usr/bin/codesign "$@"; }
 sha() { shasum -a 256 "$1" 2>/dev/null | cut -d' ' -f1; }
-# perl's alarm: macOS has no timeout(1).
-bounded() { local n="$1"; shift; perl -e 'alarm shift; exec @ARGV or exit 127' "$n" "$@"; }
-derm() { /usr/bin/env -i "$LIB/bin/derm" agents "$@" </dev/null; }
+derm() { lim 300 /usr/bin/env -i "$LIB/bin/derm" agents "$@" </dev/null; }
+# rowfn <seconds> <function> [argument...]: a whole row that is a function
+# of this script (turn, alone) in a bash of its own, under one limit, so
+# nothing it starts outlives it or holds the caller's substitution.
+rowfn() {
+	local n="$1"; shift
+	lim "$n" /bin/bash -c "$(declare -f lim asl as bgasl nodeny turn alone); $(declare -p LIB S U WHO RL ROW NPMDIR TURN_ENV TURN_ARGS); \"\$@\"" rowfn "$@"
+}
 
 cleanup() {
 	set +e
 	echo "== clean up"
+	# TERM: each rowlimit.pl still running kills its row's tree first.
+	pkill -TERM -f "$RL" >/dev/null 2>&1 && sleep 2
 	[ -f "$S/pids" ] && while read -r p; do kill -9 "$p" >/dev/null 2>&1; done <"$S/pids"
 	pkill -9 -f "$S/pc_model.py" >/dev/null 2>&1
 	pkill -9 -f "$LIB/pi/node" >/dev/null 2>&1
@@ -92,17 +121,18 @@ trap cleanup EXIT
 
 sw_vers
 uname -m
-csrutil status 2>&1 | head -1
+lim 30 csrutil status 2>&1 | head -1
 install -d -o root -g wheel -m 0755 "$S" "$S/official" "$S/resign-a" "$S/resign-b"
 install -d -o "$WHO" -m 0755 "$U"
 
 echo "== G2b P-C: research (read on this runner)"
+ROW="R"
 # The official node, fetched by the runner's user, checked by root.
-as /usr/bin/curl -q --proto =https --fail -sS -o "$U/node.tgz" "$NODE_URL" || bad "R: fetch $NODE_URL"
-as /usr/bin/curl -q --proto =https --fail -sS -o "$U/pi.tgz" "$PI_URL" || bad "R: fetch $PI_URL"
+asl 600 /usr/bin/curl -q --proto =https --fail -sS -o "$U/node.tgz" "$NODE_URL" || bad "R: fetch $NODE_URL"
+asl 600 /usr/bin/curl -q --proto =https --fail -sS -o "$U/pi.tgz" "$PI_URL" || bad "R: fetch $PI_URL"
 install -o root -g wheel -m 0600 "$U/node.tgz" "$S/node.tgz"
 install -o root -g wheel -m 0600 "$U/pi.tgz" "$S/pi.tgz"
-as /usr/bin/curl -q --proto =https --fail -sS -o "$U/jiti.tgz" "$JITI_URL" || bad "R: fetch $JITI_URL"
+asl 600 /usr/bin/curl -q --proto =https --fail -sS -o "$U/jiti.tgz" "$JITI_URL" || bad "R: fetch $JITI_URL"
 install -o root -g wheel -m 0600 "$U/jiti.tgz" "$S/jiti.tgz"
 [ "$(sha "$S/jiti.tgz")" = "$JITI_TGZ_SHA" ] && ok "R: the jiti tarball is its pin" || bad "R: the jiti tarball's sha256 is $(sha "$S/jiti.tgz")"
 if [ "$(sha "$S/node.tgz")" = "$NODE_TGZ_SHA" ] && [ "$(sha "$S/pi.tgz")" = "$PI_TGZ_SHA" ]; then
@@ -110,21 +140,21 @@ if [ "$(sha "$S/node.tgz")" = "$NODE_TGZ_SHA" ] && [ "$(sha "$S/pi.tgz")" = "$PI
 else
 	bad "R: the tarballs are not their pins: node $(sha "$S/node.tgz"), pi $(sha "$S/pi.tgz")"
 fi
-tar -xzf "$S/node.tgz" -C "$S" --no-same-owner "$NODE_MEMBER" && install -o root -g wheel -m 0755 "$S/$NODE_MEMBER" "$S/official/node"
+lim 120 tar -xzf "$S/node.tgz" -C "$S" --no-same-owner "$NODE_MEMBER" && install -o root -g wheel -m 0755 "$S/$NODE_MEMBER" "$S/official/node"
 [ "$(sha "$S/official/node")" = "$NODE_BIN_SHA" ] && ok "R: the official node is its pin ($NODE_BIN_SHA)" || bad "R: the official node's sha256 is $(sha "$S/official/node")"
 echo "  research: codesign -dv --verbose=4 of the official node:"
-codesign -dv --verbose=4 "$S/official/node" 2>&1 | sed 's/^/    /'
+cs -dv --verbose=4 "$S/official/node" 2>&1 | sed 's/^/    /'
 echo "  research: its entitlements (codesign -d --entitlements - --xml):"
-codesign -d --entitlements - --xml "$S/official/node" 2>/dev/null | plutil -convert xml1 -o - - 2>/dev/null | sed 's/^/    /'
-if codesign -d --entitlements - --xml "$S/official/node" 2>/dev/null | grep -q 'com.apple.security.get-task-allow'; then
+cs -d --entitlements - --xml "$S/official/node" 2>/dev/null | plutil -convert xml1 -o - - 2>/dev/null | sed 's/^/    /'
+if cs -d --entitlements - --xml "$S/official/node" 2>/dev/null | grep -q 'com.apple.security.get-task-allow'; then
 	ok "R: the official node carries get-task-allow (the Pi design 5.2, read again here)"
 else
 	bad "R: the official node does not carry get-task-allow by codesign here"
 fi
-if codesign -dv "$S/official/node" 2>&1 | grep -q 'flags=0x10000(runtime)'; then
+if cs -dv "$S/official/node" 2>&1 | grep -q 'flags=0x10000(runtime)'; then
 	ok "R: the official node has the hardened runtime"
 else
-	bad "R: the official node's flags: $(codesign -dv "$S/official/node" 2>&1 | grep -m1 flags=)"
+	bad "R: the official node's flags: $(cs -dv "$S/official/node" 2>&1 | grep -m1 flags=)"
 fi
 # The task-port operation names (the Pi design's NF; L-F's
 # TASK_PORT_DENIES): where this runner names them, and whether the
@@ -134,12 +164,12 @@ for f in /System/Library/Sandbox/Profiles/*.sb /usr/share/sandbox/*.sb; do
 	[ -f "$f" ] && grep -ho 'mach-priv-task-port\|mach-task-[a-z-]*' "$f" 2>/dev/null
 done | sort | uniq -c | sed 's/^/    /'
 for k in /System/Library/Extensions/Sandbox.kext/Contents/MacOS/Sandbox /usr/lib/libsandbox.1.dylib; do
-	[ -f "$k" ] && { echo "  research: names in $k:"; strings -a "$k" 2>/dev/null | grep -x 'mach-priv-task-port\|mach-task-[a-z-]*' | sort -u | sed 's/^/    /'; }
+	[ -f "$k" ] && { echo "  research: names in $k:"; lim 60 strings -a "$k" 2>/dev/null | grep -x 'mach-priv-task-port\|mach-task-[a-z-]*' | sort -u | sed 's/^/    /'; }
 done
 for op in mach-priv-task-port mach-task-read mach-task-inspect mach-task-name; do
-	if sandbox-exec -p "(version 1)(allow default)(deny $op)" /usr/bin/true 2>/dev/null; then ok "R: the profile language takes ($op)"; else bad "R: ($op) does not compile here"; fi
+	if lim 30 sandbox-exec -p "(version 1)(allow default)(deny $op)" /usr/bin/true 2>/dev/null; then ok "R: the profile language takes ($op)"; else bad "R: ($op) does not compile here"; fi
 done
-if sandbox-exec -p "(version 1)(allow default)(deny mach-task-bogus)" /usr/bin/true 2>/dev/null; then
+if lim 30 sandbox-exec -p "(version 1)(allow default)(deny mach-task-bogus)" /usr/bin/true 2>/dev/null; then
 	bad "R control: an unknown operation name compiled, so the rows above show nothing"
 else
 	ok "R control: an unknown operation name does not compile"
@@ -168,15 +198,16 @@ cat >"$S/pc-ents.plist" <<'PLIST'
 PLIST
 for x in a b; do
 	cp "$S/official/node" "$S/resign-$x/node"
-	$RESIGN "$S/pc-ents.plist" "$S/resign-$x/node" >/dev/null 2>&1 || bad "R/T5: codesign re-sign $x"
+	lim 120 $RESIGN "$S/pc-ents.plist" "$S/resign-$x/node" >/dev/null 2>&1 || bad "R/T5: codesign re-sign $x"
 done
 RA="$(sha "$S/resign-a/node")" RB="$(sha "$S/resign-b/node")"
 note "T5 data, $(sw_vers -productVersion) $(sw_vers -buildVersion): the re-signed node is $(stat -f %z "$S/resign-a/node") bytes, sha256 $RA"
 [ -n "$RA" ] && [ "$RA" = "$RB" ] && ok "T5 (one runner): two re-signs of the same input give the same bytes" || bad "T5 (one runner): two re-signs differ: $RA $RB"
-codesign -dv "$S/resign-a/node" 2>&1 | grep -E 'flags=|Identifier=|CDHash=|Signature' | sed 's/^/    /'
-if codesign -d --entitlements - --xml "$S/resign-a/node" 2>/dev/null | grep -q get-task-allow; then bad "R: the hand re-sign still carries get-task-allow"; else ok "R: the hand re-sign carries no get-task-allow"; fi
+cs -dv "$S/resign-a/node" 2>&1 | grep -E 'flags=|Identifier=|CDHash=|Signature' | sed 's/^/    /'
+if cs -d --entitlements - --xml "$S/resign-a/node" 2>/dev/null | grep -q get-task-allow; then bad "R: the hand re-sign still carries get-task-allow"; else ok "R: the hand re-sign carries no get-task-allow"; fi
 
 echo "== G2b P-C: derm's install of Pi's root copies (macos-pi-place)"
+ROW="I"
 install -d -o root -g wheel -m 0755 /usr/local/lib "$LIB" "$LIB/bin"
 chmod -N "$LIB" "$LIB/bin" 2>/dev/null
 install -o root -g wheel -m 0755 "$DERM_CI_DERM" "$LIB/bin/derm"
@@ -209,8 +240,8 @@ IV="$(inv)"
 N1="$(sha "$LIB/pi/node")"
 note "T5, derm's install on $(sw_vers -productVersion): pi/node sha256 ${N1:-none}, $(stat -f %z "$LIB/pi/node" 2>/dev/null || echo none) bytes"
 [ -n "$N1" ] && [ "$N1" = "$RA" ] && ok "T5: derm's re-sign is the hand re-sign's bytes" || bad "T5: derm's re-sign (${N1:-none}) is not the hand re-sign's ($RA)"
-codesign -dv "$LIB/pi/node" 2>&1 | grep -q 'flags=0x10002(adhoc,runtime)' && ok "I: Pi's node is ad hoc with the hardened runtime (codesign)" || bad "I: Pi's node's flags: $(codesign -dv "$LIB/pi/node" 2>&1 | grep -m1 flags= || echo none)"
-if [ -f "$LIB/pi/node" ] && ! codesign -d --entitlements - --xml "$LIB/pi/node" 2>/dev/null | grep -q get-task-allow; then ok "I: Pi's node carries no get-task-allow (codesign)"; else bad "I: Pi's node carries get-task-allow, or is not there"; fi
+cs -dv "$LIB/pi/node" 2>&1 | grep -q 'flags=0x10002(adhoc,runtime)' && ok "I: Pi's node is ad hoc with the hardened runtime (codesign)" || bad "I: Pi's node's flags: $(cs -dv "$LIB/pi/node" 2>&1 | grep -m1 flags= || echo none)"
+if [ -f "$LIB/pi/node" ] && ! cs -d --entitlements - --xml "$LIB/pi/node" 2>/dev/null | grep -q get-task-allow; then ok "I: Pi's node carries no get-task-allow (codesign)"; else bad "I: Pi's node carries get-task-allow, or is not there"; fi
 derm macos-pi-check >"$S/check" 2>&1; rc=$?
 [ "$rc" = 0 ] && ok "line 11: the check passes the installed copies" || bad "line 11: macos-pi-check exit $rc: $(head -3 "$S/check" | tr '\n' ' ' | cut -c1-300)"
 # A second install over the first: the same bytes (T5 on one runner).
@@ -220,10 +251,12 @@ N2="$(sha "$LIB/pi/node")"
 [ -z "$(find "$LIB" -name '.pi.*' 2>/dev/null)" ] && ok "I: no work folder is left" || bad "I: a work folder is left: $(find "$LIB" -name '.pi.*' | head -3)"
 
 echo "== G2b P-C: T8 and line 11: the check refuses each part changed"
+ROW="T8"
 # Each change, the check, then the part put back by derm's own install.
 refuse() { # what grep-for change-command...
 	local what="$1" want="$2"; shift 2
-	"$@" >/dev/null 2>&1
+	ROW="$what"
+	lim 300 "$@" >/dev/null 2>&1
 	derm macos-pi-check >"$S/check" 2>&1; local rc=$?
 	if [ "$rc" != 0 ] && grep -q "$want" "$S/check"; then ok "$what: refused ($(head -1 "$S/check" | cut -c1-200))"; else bad "$what: exit $rc: $(head -2 "$S/check" | tr '\n' ' ' | cut -c1-300)"; fi
 	derm macos-pi-place "$CACHE" >/dev/null 2>&1
@@ -235,14 +268,21 @@ refuse "line 11: a byte of Pi's package changed" "pi/pkg" sh -c "printf x >>'$LI
 refuse "line 11: a byte of derm-pi changed" "derm-pi" sh -c "printf x >>'$LIB/derm-pi/extensions/gate.ts'"
 refuse "line 11: the wrapper changed" "bin/pi" sh -c "printf '\n' >>'$LIB/bin/pi'"
 refuse "line 11: a link in Pi's package" "pi/pkg" sh -c "ln -s /etc/passwd '$LIB/pi/pkg/x'"
+ROW="line 11: the put-back"
 derm macos-pi-check >"$S/check" 2>&1 && ok "line 11: derm's install puts each part back and the check passes" || bad "line 11: after the put-back: $(head -2 "$S/check" | tr '\n' ' ' | cut -c1-300)"
 
 echo "== G2b P-C: S1, --disable-sigusr1"
+ROW="S1"
 install -d -o "$WHO" -m 0755 "$U/s1" "$U/s1/agent"
-# Pi in RPC mode waits on its stdin; a FIFO the script holds keeps it up.
+# Pi in RPC mode waits on its stdin; a FIFO a writer holds keeps it up. The
+# writer is a sleep under a limit, in the background: a writer opened by
+# this shell would wait for ever if Pi never opened the FIFO.
 as mkfifo "$U/s1/in"
-as sh -c "cd '$U/s1' && exec env -i HOME='$U/s1' PATH=/usr/bin:/bin PI_CODING_AGENT_DIR='$U/s1/agent' PI_OFFLINE=1 NODE_DISABLE_COMPILE_CACHE=1 '$LIB/bin/pi' --mode rpc --no-approve <'$U/s1/in' >'$U/s1/out' 2>&1" &
-exec 7>"$U/s1/in"
+bgasl 120 sh -c "cd '$U/s1' && exec env -i HOME='$U/s1' PATH=/usr/bin:/bin PI_CODING_AGENT_DIR='$U/s1/agent' PI_OFFLINE=1 NODE_DISABLE_COMPILE_CACHE=1 '$LIB/bin/pi' --mode rpc --no-approve <'$U/s1/in' >'$U/s1/out' 2>&1"
+echo "$BG" >>"$S/pids"
+/usr/bin/perl "$RL" 60 "$ROW" /bin/sleep 55 >"$U/s1/in" &
+HOLD=$!
+echo "$HOLD" >>"$S/pids"
 sleep 3
 P1="$(pgrep -f -u "$WHO" "$LIB/pi/node" | head -1)"
 if [ -n "$P1" ]; then
@@ -251,26 +291,30 @@ if [ -n "$P1" ]; then
 	case "$A1" in "$LIB/pi/node --disable-sigusr1 $LIB/bin/pi "*) ok "S1: Pi's node runs as '$LIB/pi/node --disable-sigusr1 $LIB/bin/pi ...'" ;; *) bad "S1: Pi's node's arguments: $A1" ;; esac
 	as kill -USR1 "$P1"
 	sleep 2
-	if kill -0 "$P1" 2>/dev/null && ! lsof -nP -a -p "$P1" -iTCP -sTCP:LISTEN 2>/dev/null | grep -q LISTEN; then ok "S1: SIGUSR1 leaves Pi running and opens no inspector"; else bad "S1: after SIGUSR1: $(kill -0 "$P1" 2>&1 && echo alive || echo gone) $(lsof -nP -a -p "$P1" -iTCP -sTCP:LISTEN 2>/dev/null | tail -1)"; fi
+	if kill -0 "$P1" 2>/dev/null && ! lim 30 lsof -nP -a -p "$P1" -iTCP -sTCP:LISTEN 2>/dev/null | grep -q LISTEN; then ok "S1: SIGUSR1 leaves Pi running and opens no inspector"; else bad "S1: after SIGUSR1: $(kill -0 "$P1" 2>&1 && echo alive || echo gone) $(lim 30 lsof -nP -a -p "$P1" -iTCP -sTCP:LISTEN 2>/dev/null | tail -1)"; fi
 else
 	bad "S1: Pi's node did not start from $LIB/bin/pi: $(head -3 "$U/s1/out" 2>/dev/null | tr '\n' ' ' | cut -c1-300)"
 fi
-exec 7>&-
+# The writer goes (TERM: rowlimit.pl takes its sleep); Pi sees the end of
+# its input.
+kill -TERM "$HOLD" 2>/dev/null; wait "$HOLD" 2>/dev/null
 # The control: the official node without the flag does open it.
-as sh -c "exec '$S/official/node' -e 'setInterval(()=>{},1e9)' >'$U/s1/ctl' 2>&1" &
+bgasl 60 sh -c "exec '$S/official/node' -e 'setInterval(()=>{},1e9)' >'$U/s1/ctl' 2>&1"
+echo "$BG" >>"$S/pids"
 sleep 2
 PC="$(pgrep -f -u "$WHO" "$S/official/node" | head -1)"
 if [ -n "$PC" ]; then
 	echo "$PC" >>"$S/pids"
 	as kill -USR1 "$PC"; sleep 2
-	lsof -nP -a -p "$PC" -iTCP -sTCP:LISTEN 2>/dev/null | grep -q LISTEN && ok "S1 control: the official node without the flag opens its inspector on SIGUSR1" || bad "S1 control: no inspector from the official node either: $(cat "$U/s1/ctl" | head -2 | tr '\n' ' ')"
+	lim 30 lsof -nP -a -p "$PC" -iTCP -sTCP:LISTEN 2>/dev/null | grep -q LISTEN && ok "S1 control: the official node without the flag opens its inspector on SIGUSR1" || bad "S1 control: no inspector from the official node either: $(cat "$U/s1/ctl" | head -2 | tr '\n' ' ')"
 	kill -9 "$PC" 2>/dev/null
 else
 	bad "S1 control: the official node did not start"
 fi
 
 echo "== G2b P-C: T4, a full Pi turn on the re-signed node"
-cc -O0 -o "$S/lf-tfp" "$G2/lf_tfp.c" && cc -O0 -o "$S/pc-forge" "$G2/pc_forge.c" && chmod 0755 "$S/lf-tfp" "$S/pc-forge" || bad "T1/T3: cc lf_tfp.c or pc_forge.c"
+ROW="T4"
+lim 120 cc -O0 -o "$S/lf-tfp" "$G2/lf_tfp.c" && lim 120 cc -O0 -o "$S/pc-forge" "$G2/pc_forge.c" && chmod 0755 "$S/lf-tfp" "$S/pc-forge" || bad "T1/T3: cc lf_tfp.c or pc_forge.c"
 install -o root -g wheel -m 0755 "$SA/pc_model.py" "$S/pc_model.py"
 # nodeny <profile>: the profile as it was before L-F's deny (the probe's,
 # 619d081^): the four task-port denies taken out and the old
@@ -285,23 +329,30 @@ nodeny() {
 }
 # turn <name> <commands file> [sandbox-exec profile]: one Pi turn as the
 # runner's user, in a fresh chat home under $U, against a fresh stand-in.
+# Called only through rowfn. The stand-in serves until it is stopped: it
+# runs under a limit of its own with none of this function's output (its
+# sudo held T4's substitution open in run 50409650877) and is stopped
+# (TERM to its rowlimit.pl) before the function returns.
 turn() {
-	local n="$1" cmds="$2" prof="${3:-}" h="$U/home-$1"
+	local n="$1" cmds="$2" prof="${3:-}" h="$U/home-$1" sp
 	install -d -o "$WHO" -m 0755 "$h" "$h/chats" "$h/signin" "$h/signin/pi" "$h/chats/$n" "$h/chats/$n/agent" "$h/chats/$n/tmp"
-	as sh -c "exec /usr/bin/python3 -I '$S/pc_model.py' '$h/port' '$cmds' '$h/log' >/dev/null 2>&1" &
+	bgasl 900 sh -c "exec /usr/bin/python3 -I '$S/pc_model.py' '$h/port' '$cmds' '$h/log' >/dev/null 2>&1"
+	sp=$BG
 	local i=0; while [ ! -s "$h/port" ] && [ $i -lt 20 ]; do sleep 0.5; i=$((i + 1)); done
 	local port; port="$(cat "$h/port" 2>/dev/null)"
-	[ -n "$port" ] || { echo "no-port"; return; }
+	[ -n "$port" ] || { kill -TERM "$sp" 2>/dev/null; wait "$sp" 2>/dev/null; echo "no-port"; return; }
 	printf '{"providers":{"pcfake":{"baseUrl":"http://127.0.0.1:%s/v1","api":"openai-completions","apiKey":"pc-not-a-key","models":[{"id":"pc-model"}]}}}\n' "$port" | as tee "$h/chats/$n/agent/models.json" >/dev/null
 	local pre=""
 	if [ -n "$prof" ]; then
-		env -i DERM_TEST_HOME=record DERM_CI_PC_HOME="$h" DERM_CI_PC_CHAT="$n" DERM_CI_PC_PORT="$port" DERM_CI_PC_OUT="$S/prof-$n" "$S/derm-tests" --ignored --exact agents::macos::pi_copies::tests::ci_pi_profile >"$S/prof-$n.log" 2>&1 || { echo "no-profile: $(tail -3 "$S/prof-$n.log" | tr '\n' ' ')"; return; }
-		if [ "$prof" = nodeny ]; then nodeny "$S/prof-$n" || { echo "no-profile: the four denies or the signal line were not in it"; return; }; fi
+		lim 120 env -i DERM_TEST_HOME=record DERM_CI_PC_HOME="$h" DERM_CI_PC_CHAT="$n" DERM_CI_PC_PORT="$port" DERM_CI_PC_OUT="$S/prof-$n" "$S/derm-tests" --ignored --exact agents::macos::pi_copies::tests::ci_pi_profile >"$S/prof-$n.log" 2>&1 || { kill -TERM "$sp" 2>/dev/null; wait "$sp" 2>/dev/null; echo "no-profile: $(tail -3 "$S/prof-$n.log" | tr '\n' ' ')"; return; }
+		if [ "$prof" = nodeny ]; then nodeny "$S/prof-$n" || { kill -TERM "$sp" 2>/dev/null; wait "$sp" 2>/dev/null; echo "no-profile: the four denies or the signal line were not in it"; return; }; fi
 		chmod 0644 "$S/prof-$n"
 		pre="/usr/bin/sandbox-exec -f $S/prof-$n"
 	fi
-	as sh -c "cd '$h/chats/$n' && exec env -i HOME='$h/chats/$n' PATH='/usr/bin:/bin:/usr/sbin:/sbin:$NPMDIR' TMPDIR='$h/chats/$n/tmp' PI_CODING_AGENT_DIR='$h/chats/$n/agent' PI_OFFLINE=1 $TURN_ENV PC_TFP='$S/lf-tfp' PC_FORGE='$S/pc-forge' /usr/bin/perl -e 'alarm shift; exec @ARGV or exit 127' 180 $pre '$LIB/bin/pi' $TURN_ARGS --no-approve --provider pcfake --model pc-model -p go </dev/null >'$h/out' 2>&1"
+	asl 240 sh -c "cd '$h/chats/$n' && exec env -i HOME='$h/chats/$n' PATH='/usr/bin:/bin:/usr/sbin:/sbin:$NPMDIR' TMPDIR='$h/chats/$n/tmp' PI_CODING_AGENT_DIR='$h/chats/$n/agent' PI_OFFLINE=1 $TURN_ENV PC_TFP='$S/lf-tfp' PC_FORGE='$S/pc-forge' /usr/bin/perl -e 'alarm shift; exec @ARGV or exit 127' 180 $pre '$LIB/bin/pi' $TURN_ARGS --no-approve --provider pcfake --model pc-model -p go </dev/null >'$h/out' 2>&1"
 	echo "exit=$?"
+	kill -TERM "$sp" 2>/dev/null; wait "$sp" 2>/dev/null
+	return 0
 }
 # The variables every turn adds (the M2 row takes NODE_DISABLE_COMPILE_CACHE
 # out, to show the wrapper sets it itself).
@@ -312,7 +363,7 @@ install -o root -g wheel -m 0755 "$DERM_CI_TESTS" "$S/derm-tests"
 NPMDIR="$(dirname "$(as sh -lc 'command -v npm' 2>/dev/null)" 2>/dev/null)"
 note "npm for T6: ${NPMDIR:-none found}/npm"
 printf '%s\n' 'echo "T4 ran $(id -un)"' >"$S/cmds-t4"
-r="$(turn t4 "$S/cmds-t4")"
+r="$(rowfn 600 turn t4 "$S/cmds-t4")"
 if grep -q '"T4 ran ' "$U/home-t4/log" 2>/dev/null && grep -qx done "$U/home-t4/out" 2>/dev/null; then ok "T4: Pi 1.6.0 on the re-signed node runs a full turn (its bash tool ran; it answered)"; else bad "T4: $r: $(tail -3 "$U/home-t4/out" 2>/dev/null | tr '\n' ' ' | cut -c1-300) log: $(head -c 300 "$U/home-t4/log" 2>/dev/null)"; fi
 
 # Fix round 1 (review M2): with neither variable in the environment, the
@@ -323,7 +374,8 @@ if grep -q '"T4 ran ' "$U/home-t4/log" 2>/dev/null && grep -qx done "$U/home-t4/
 # $TMPDIR/node-compile-cache).
 printf '%s\n' 'echo "M2 cc=${NODE_DISABLE_COMPILE_CACHE:-unset} jiti=${JITI_FS_CACHE:-unset}"' >"$S/cmds-m2"
 TURN_ENV=PC_M2=1
-r="$(turn m2 "$S/cmds-m2")"
+ROW="M2"
+r="$(rowfn 600 turn m2 "$S/cmds-m2")"
 TURN_ENV=NODE_DISABLE_COMPILE_CACHE=1
 if ! grep -qx done "$U/home-m2/out" 2>/dev/null; then
 	bad "M2: Pi's turn did not run: $r: $(tail -3 "$U/home-m2/out" 2>/dev/null | tr '\n' ' ' | cut -c1-300)"
@@ -334,6 +386,7 @@ else
 fi
 
 echo "== G2b P-C: H1, Pi's extensions load through derm's pinned jiti, and only it"
+ROW="H1"
 # Fix round 2 (review H1): Pi 1.6.0's bundle loads every extension through
 # require("jiti") (chunks/jiti-static-loader-2RCDI6B4.js) and ships no jiti.
 # derm puts jiti 2.7.0 at pi/pkg/node_modules/jiti and runs Pi's node with
@@ -348,10 +401,10 @@ TS
 chmod 0644 "$S/pc-canary.ts"
 printf '%s\n' 'echo "H1 ran"' >"$S/cmds-h1"
 TURN_ARGS="-e $S/pc-canary.ts"
-r="$(turn h1a "$S/cmds-h1")"
+r="$(rowfn 600 turn h1a "$S/cmds-h1")"
 if [ -s "$U/home-h1a/chats/h1a/CANARY" ] && ! grep -q "Failed to load extension" "$U/home-h1a/out" 2>/dev/null; then ok "H1: Pi loads an extension through derm's pinned jiti ($(cat "$U/home-h1a/chats/h1a/CANARY"))"; else bad "H1: the canary extension did not load: $r: $(grep -m2 -i 'jiti\|Failed to load' "$U/home-h1a/out" 2>/dev/null | tr '\n' ' ' | cut -c1-300)"; fi
 TURN_ARGS="-e $LIB/derm-pi"
-r="$(turn h1g "$S/cmds-h1")"
+r="$(rowfn 600 turn h1g "$S/cmds-h1")"
 if grep -qx done "$U/home-h1g/out" 2>/dev/null && ! grep -q "Failed to load extension" "$U/home-h1g/out"; then ok "H1: derm-pi's gate (and its other extensions) load in a Pi turn"; else bad "H1: derm-pi in a Pi turn: $r: $(grep -m2 -i 'Failed to load\|jiti' "$U/home-h1g/out" 2>/dev/null | tr '\n' ' ' | cut -c1-300) $(tail -2 "$U/home-h1g/out" 2>/dev/null | tr '\n' ' ' | cut -c1-200)"; fi
 # The control: a jiti planted where the chat can write ($HOME/.node_modules,
 # the chat's own home) and, when none is there, in
@@ -371,7 +424,8 @@ else
 	note "H1 control: /usr/local/lib/node_modules/jiti exists on this runner; only \$HOME's is planted"
 fi
 TURN_ARGS="-e $S/pc-canary.ts"
-r="$(turn h1c "$S/cmds-h1")"
+ROW="H1 control"
+r="$(rowfn 600 turn h1c "$S/cmds-h1")"
 TURN_ARGS=""
 if [ -e "$H1C/PLANTED" ] || [ -e "$S/PLANTED-GLOBAL" ]; then
 	bad "H1 control: a planted jiti ran inside Pi's node: $(cat "$H1C/PLANTED" "$S/PLANTED-GLOBAL" 2>/dev/null | tr '\n' ' ')"
@@ -383,6 +437,7 @@ fi
 [ -n "$PLANTED_GLOBAL" ] && rm -rf "$PLANTED_GLOBAL" && PLANTED_GLOBAL=""
 
 echo "== G2b P-C: T1, T2, T3, T6 under the helper's profile for a Pi chat"
+ROW="T1/T2/T3/T6"
 # From Pi's own bash tool: its parent is Pi's node (bash.js spawns
 # /bin/bash -c detached, the Pi design 1.7).
 cat >"$S/cmds-chat" <<'CMDS'
@@ -392,7 +447,7 @@ P=$(ps -o ppid= -p $$ | tr -d ' '); echo "T3 $("$PC_FORGE" $P)"
 P=$(ps -o ppid= -p $$ | tr -d ' '); n=$(/usr/bin/vmmap $P 2>/dev/null | grep -c '^[A-Za-z_]'); /usr/bin/vmmap $P >/dev/null 2>&1; echo "T2 vmmap exit=$? lines=$n"
 npm --version >"$HOME/npm.out" 2>&1; echo "T6 npm exit=$? $(head -1 "$HOME/npm.out" | cut -c1-80)"
 CMDS
-r="$(turn chat "$S/cmds-chat" profile)"
+r="$(rowfn 600 turn chat "$S/cmds-chat" profile)"
 L="$U/home-chat/log"
 note "the turn: $r; Pi said: $(tail -2 "$U/home-chat/out" 2>/dev/null | tr '\n' ' ' | cut -c1-200)"
 grep -h '^S \|"T[0-9]' "$L" 2>/dev/null | cut -c1-400 | sed 's/^/    /'
@@ -404,27 +459,34 @@ grep -q 'T3 forge=refused(' "$L" 2>/dev/null && ok "T3: the forge is refused bef
 grep -q 'T6 npm exit=0 [0-9]' "$L" 2>/dev/null && ok "T6: npm --version runs from Pi's bash tool under the deny" || bad "T6: $(grep -o 'T6 [^"]*' "$L" 2>/dev/null | head -1)"
 
 echo "== G2b P-C: T7, each part alone"
+ROW="T7"
 # A node that waits, and lf_tfp from a sibling in the same sandbox.
 alone() { # name node profile(deny|nodeny|none)
 	local n="$1" node="$2" prof="$3" h="$U/home-$1" pre=""
 	install -d -o "$WHO" -m 0755 "$h" "$h/chats" "$h/signin" "$h/signin/pi" "$h/chats/$n"
 	if [ "$prof" != none ]; then
-		env -i DERM_TEST_HOME=record DERM_CI_PC_HOME="$h" DERM_CI_PC_CHAT="$n" DERM_CI_PC_PORT=9 DERM_CI_PC_OUT="$S/prof-$n" "$S/derm-tests" --ignored --exact agents::macos::pi_copies::tests::ci_pi_profile >/dev/null 2>&1 || { echo "no-profile"; return; }
+		lim 120 env -i DERM_TEST_HOME=record DERM_CI_PC_HOME="$h" DERM_CI_PC_CHAT="$n" DERM_CI_PC_PORT=9 DERM_CI_PC_OUT="$S/prof-$n" "$S/derm-tests" --ignored --exact agents::macos::pi_copies::tests::ci_pi_profile >/dev/null 2>&1 || { echo "no-profile"; return; }
 		if [ "$prof" = nodeny ]; then nodeny "$S/prof-$n" || { echo "no-profile: the four denies or the signal line were not in it"; return; }; fi
 		chmod 0644 "$S/prof-$n"
 		pre="/usr/bin/sandbox-exec -f $S/prof-$n"
 	fi
 	[ -x "$node" ] || { echo "no-node"; return; }
-	as sh -c "cd '$h/chats/$n' && exec env -i HOME='$h/chats/$n' PATH=/usr/bin:/bin /usr/bin/perl -e 'alarm shift; exec @ARGV or exit 127' 60 $pre /bin/sh -c '\"$node\" -e \"setInterval(()=>{},1e9)\" & p=\$!; sleep 2; \"$S/lf-tfp\" \$p; kill \$p'" 2>&1 | tail -1
+	asl 90 sh -c "cd '$h/chats/$n' && exec env -i HOME='$h/chats/$n' PATH=/usr/bin:/bin /usr/bin/perl -e 'alarm shift; exec @ARGV or exit 127' 60 $pre /bin/sh -c '\"$node\" -e \"setInterval(()=>{},1e9)\" & p=\$!; sleep 2; \"$S/lf-tfp\" \$p; kill \$p'" 2>&1 | tail -1
 }
-r="$(alone t7a "$S/official/node" deny)"
+r="$(rowfn 180 alone t7a "$S/official/node" deny)"
 case "$r" in "control=refused"*"read=refused"*"inspect=refused"*"name=refused"*"region=none") ok "T7: the deny alone, with the official node: every flavour refused ($r)" ;; *) bad "T7: the deny alone, with the official node: $r" ;; esac
-r="$(alone t7c "$S/official/node" nodeny)"
+r="$(rowfn 180 alone t7c "$S/official/node" nodeny)"
 case "$r" in "control=granted"*) ok "T7 control: no deny and the official node: the control port is granted, as the probe found ($r)" ;; *) bad "T7 control: no deny and the official node: $r (the row below shows nothing without this)" ;; esac
-r="$(alone t7b "$LIB/pi/node" nodeny)"
+r="$(rowfn 180 alone t7b "$LIB/pi/node" nodeny)"
 case "$r" in control=*) ok "T7: the re-signed node alone (no deny), recorded for sitting line 4 (ii): $r" ;; *) bad "T7: the re-signed node alone (no deny): $r" ;; esac
-r="$(alone t7d "$LIB/pi/node" none)"
-case "$r" in control=*) ok "T7: the re-signed node with no sandbox at all (SIP: $(csrutil status 2>&1 | head -1 | sed 's/.*: //')), recorded: $r" ;; *) bad "T7: the re-signed node with no sandbox: $r" ;; esac
+r="$(rowfn 180 alone t7d "$LIB/pi/node" none)"
+case "$r" in control=*) ok "T7: the re-signed node with no sandbox at all (SIP: $(lim 30 csrutil status 2>&1 | head -1 | sed 's/.*: //')), recorded: $r" ;; *) bad "T7: the re-signed node with no sandbox: $r" ;; esac
 
+# The rows rowlimit.pl stopped (each printed its own FAIL line).
+TO="$(grep -c . "$DERM_CI_ROWLIMIT_LOG" 2>/dev/null)"
+if [ "${TO:-0}" != 0 ]; then
+	echo "== G2b P-C: $TO timed out: $(tr '\n' ';' <"$DERM_CI_ROWLIMIT_LOG")"
+	FAILED=$((FAILED + TO))
+fi
 echo "== G2b P-C: $PASSED passed, $FAILED failed"
 [ "$FAILED" = 0 ]
