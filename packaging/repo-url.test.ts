@@ -362,8 +362,16 @@ describe("the Homebrew tap", () => {
 // is free for anyone to register: a check that takes it for the library's
 // owner (library/publish/verify.ts) would give a stranger the owner's tier,
 // and a profile link to it would send a reader to the stranger.
-const OWNER_ERE = "(owner[A-Za-z_]*[\"']?[ \t]*[:=]+|[!=]==?)[ \t]*[\"'`]aetiusgular[\"'`]";
-const PROFILE_ERE = "github\\.com/aetiusgular([^A-Za-z0-9/_.%\\\\-]|\\.([^A-Za-z0-9]|$)|$)";
+// The owner shapes: an assignment or field (`owner?:` included), a
+// comparison, a list's first item or a call's argument, a switch case.
+// OWNER_ASSIGN_ERE is round 3's pattern (plus `?:`) and holds for the whole
+// tree, tests included; the list, call and case shapes are a test's argument
+// too, so OWNER_ERE holds outside tests only (the test below).
+const OWNER_ASSIGN_ERE = "(owner[A-Za-z_]*\\??[\"']?[ \t]*[:=]+|[!=]==?)[ \t]*[\"'`]aetiusgular[\"'`]";
+const OWNER_ERE = "(owner[A-Za-z_]*\\??[\"']?[ \t]*[:=]+|[!=]==?|[\\[(]|case[ \t]+)[ \t]*[\"'`]aetiusgular[\"'`]";
+// The profile: the login and then the end, a character no path goes on with,
+// a sentence's full stop, or a slash and then a quote, space, bracket or end.
+const PROFILE_ERE = "github\\.com/aetiusgular([^A-Za-z0-9/_.%\\\\-]|\\.([^A-Za-z0-9]|$)|/([\"'`[:space:])>]|$)|$)";
 
 describe("the old login on its own", () => {
   const grepTree = (pattern: string) => {
@@ -376,7 +384,7 @@ describe("the old login on its own", () => {
   };
 
   it("is no owner in the code", () => {
-    const found = grepTree(OWNER_ERE);
+    const found = grepTree(OWNER_ASSIGN_ERE);
     expect(found, found.join("\n")).toEqual([]);
   });
 
@@ -404,6 +412,7 @@ describe("the old login on its own", () => {
       // Review F4: list, call and switch shapes, and an optional field.
       'const OWNERS = ["aetiusgular"];', 'if (["aetiusgular", "opone111"].includes(a)) {', 'if (owners.includes("aetiusgular")) {', 'case "aetiusgular":', "  case 'AetiusGular': return true;", 'type T = { owner?: "aetiusgular" };', 'const OWNERS = [ `aetiusgular` ];'];
     expect(grepText(OWNER_ERE, owners.join("\n") + "\n", true)).toEqual(owners.map((_, i) => i + 1));
+    expect(grepText(OWNER_ASSIGN_ERE, owners.slice(0, 6).concat('type T = { owner?: "aetiusgular" };').join("\n") + "\n", true)).toEqual([1, 2, 3, 4, 5, 6, 7]);
     const others = ['export const LIBRARY_OWNER = "opone111";', '"namespace": "io.github.aetiusgular",', '"--author", "aetiusgular"', '{ "name": "aetiusgular", "namespaces": [] }'];
     expect(grepText(OWNER_ERE, others.join("\n") + "\n", true)).toEqual([]);
   });

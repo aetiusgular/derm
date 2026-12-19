@@ -30,6 +30,14 @@ export const LIBRARY_OWNER = "opone111";
  *  for the owner of its old namespace io.github.<login>. */
 export const RETIRED_LOGINS: readonly string[] = ["aetiusgular"];
 
+/** A retired login, in any case, the list's own entries in any case too. */
+export function isRetiredLogin(login: string): boolean {
+  const l = login.toLowerCase();
+  return RETIRED_LOGINS.some((x) => x.toLowerCase() === l);
+}
+
+const isOwner = (login: string): boolean => login.toLowerCase() === LIBRARY_OWNER;
+
 const f = (rule: string, severity: "error" | "warning", message: string): Finding => ({ rule, severity, path: "", message });
 
 /** `prLibrary` is the pull request's checkout, `baseLibrary` the base
@@ -37,7 +45,7 @@ const f = (rule: string, severity: "error" | "warning", message: string): Findin
 export async function verifyEntry(o: { prLibrary: string; baseLibrary: string; id: string; prAuthor: string }, deps: VerifyDeps = {}): Promise<Finding[]> {
   const out: Finding[] = [];
   if (!/^[a-z0-9][a-z0-9-]{0,63}$/.test(o.id)) return [f("verify/id", "error", "the catalog folder name is not a library id")];
-  if (RETIRED_LOGINS.includes(o.prAuthor.toLowerCase()))
+  if (isRetiredLogin(o.prAuthor))
     return [f("verify/retired-login", "error", `${o.prAuthor} is a login the library's owner gave up, free for anyone to register; the owner is ${LIBRARY_OWNER}`)];
   const prRoot = resolve(o.prLibrary);
   const dir = join(prRoot, "library", "catalog", o.id);
@@ -59,18 +67,31 @@ export async function verifyEntry(o: { prLibrary: string; baseLibrary: string; i
   const tier = meta?.tier;
   if (!isProof(proofRaw)) {
     // The library's owner edits own entries without the publish flow.
-    if (tier === "own" && o.prAuthor.toLowerCase() === LIBRARY_OWNER) return [f("verify/own", "warning", "an own entry changed by the library's owner; no proof expected")];
+    if (tier === "own" && isOwner(o.prAuthor)) return [f("verify/own", "warning", "an own entry changed by the library's owner; no proof expected")];
     return [f("verify/no-proof", "error", `library/catalog/${o.id}/${PROOF_FILE} is missing or not a derm publish proof`)];
   }
   const proof = proofRaw;
   if (tier === "mirrored") out.push(f("verify/tier", "error", "`mirrored` is the mirror's tier, never a pull request's"));
-  if (tier === "own" && o.prAuthor.toLowerCase() !== LIBRARY_OWNER) out.push(f("verify/tier", "error", "`own` is the library owner's tier; a contributed entry is `curated`"));
+  if (tier === "own" && !isOwner(o.prAuthor)) out.push(f("verify/tier", "error", "`own` is the library owner's tier; a contributed entry is `curated`"));
 
   // Rules, alone and in the base catalog.
   const baseRoot = resolve(o.baseLibrary);
   const baseCatalogDir = join(baseRoot, "library", "catalog");
   const brands = loadBrands(baseCatalogDir);
   const base = loadCatalog(baseCatalogDir, baseRoot);
+  // Only the owner replaces an owner's entry: the base entry with this id, or
+  // with this publish name in any case. The seed's own entries carry a zero
+  // hash, which the immutability rule skips, so neither the hash nor the tier
+  // the pull request claims counts here.
+  const name = publishName(entry);
+  if (!isOwner(o.prAuthor)) {
+    const lower = name?.toLowerCase();
+    for (const b of base.entries) {
+      const bName = publishName(b);
+      if ((b.id === entry.id || (lower !== undefined && bName?.toLowerCase() === lower)) && getMeta(b.kind, b.data)?.tier === "own")
+        out.push(f("verify/own-entry", "error", `${b.id} is an own entry of the library; only ${LIBRARY_OWNER} changes it`));
+    }
+  }
   const joined: Catalog = { ...base, entries: [...base.entries.filter((e) => e.id !== entry.id), entry] };
   out.push(...validateEntry(entry, { brands, catalog: joined }).filter((x) => x.severity === "error"));
   out.push(...validateCatalog(joined, brands).catalog.filter((x) => x.severity === "error"));
@@ -81,7 +102,6 @@ export async function verifyEntry(o: { prLibrary: string; baseLibrary: string; i
   if (digest.contentSha256 !== proof.contentSha256) out.push(f("verify/hash", "error", "the entry's files do not hash to the proof's contentSha256"));
   if (meta?.trust.contentSha256 !== digest.contentSha256) out.push(f("verify/hash", "error", "the manifest's trust.contentSha256 is not the entry's hash"));
   out.push(...catalogRules(entry, base, digest.contentSha256));
-  const name = publishName(entry);
   const version = entryVersion(entry);
   if (name !== proof.name || version !== proof.entryVersion || proof.entry !== o.id) out.push(f("verify/proof-subject", "error", "the proof names another entry or version"));
   if (meta?.trust["namespaceProof"] !== proof.namespace.method) out.push(f("verify/proof-subject", "error", "the manifest's namespaceProof is not the proof's method"));
@@ -91,7 +111,11 @@ export async function verifyEntry(o: { prLibrary: string; baseLibrary: string; i
     const ns = namespaceOf(name);
     if ("error" in ns) out.push(f("verify/namespace", "error", ns.error));
     else if (ns.kind === "github") {
-      if (proof.namespace.method !== "github-oauth") out.push(f("verify/namespace", "error", "a GitHub namespace is proved by its owner's account"));
+      // The old login's namespace is the library owner's; anyone may register the login.
+      if (isRetiredLogin(ns.owner)) {
+        if (!isOwner(o.prAuthor)) out.push(f("verify/namespace", "error", `io.github.${ns.owner} is the library owner's; only ${LIBRARY_OWNER} publishes there`));
+        else if (proof.namespace.method !== "github-oauth") out.push(f("verify/namespace", "error", "a GitHub namespace is proved by its owner's account"));
+      } else if (proof.namespace.method !== "github-oauth") out.push(f("verify/namespace", "error", "a GitHub namespace is proved by its owner's account"));
       else if (o.prAuthor.toLowerCase() !== ns.owner.toLowerCase())
         out.push(f("verify/namespace", "warning", `the pull request is by ${o.prAuthor}, not ${ns.owner}; an org namespace needs a reviewer to confirm ${o.prAuthor} owns io.github.${ns.owner}`));
     } else {
