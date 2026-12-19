@@ -2096,6 +2096,37 @@ class Bridge(unittest.TestCase):
         self.assertNotIn("someone-else in", res)
         self.assertIn(f"LEFT (M1-5, by derm's own undo; the step does not touch it): {self.dropin}\n", res)
 
+    def test_fix2_install_and_undo_reasons_reach_the_result_as_note_lines(self):
+        """Fix round 2 (run m-20261219-0142): the record kept `FAIL:
+        install.sh` and no reason, since bridge-mac.sh printed the install's
+        tail as bare lines, which this step drops. bridge-mac.sh (CI branch,
+        c1ee471) now prints them as note lines; this step keeps those, cut,
+        and still drops every bare line."""
+        long = "x" * 600
+        run = (
+            'echo "== one real account chat (M1-4)"\n'
+            'echo "  FAIL: install.sh"\n'
+            'echo "  note: install: derm agents: /usr/lib/cron/tabs/derm-cim15 could not be read: Operation not permitted (os error 1)"\n'
+            f'echo "  note: install: {long}"\n'
+            'echo "  LEFT: the undo failed"\n'
+            'echo "  note: the undo: derm agents: no registry at /private/etc/derm/agents.json: derm knows no account to remove"\n'
+            'echo "install.sh: a bare tail line the step must not keep"\n'
+        )
+        z, size, sha = bridge_bundle(self.d, run=run)
+        self.write_pin(size, sha)
+        rc, out = self.run_step(FAKE_ZIP=z)
+        res = self.result.read_text()
+        self.assertIn(
+            "  note: install: derm agents: /usr/lib/cron/tabs/derm-cim15 could not be read: Operation not permitted (os error 1)\n",
+            res,
+        )
+        self.assertIn("  note: the undo: derm agents: no registry at /private/etc/derm/agents.json", res)
+        self.assertIn("  LEFT: the undo failed\n", res)
+        self.assertNotIn("a bare tail line", res)
+        # Each kept line is cut at 400 characters (line 303).
+        self.assertIn("  note: install: " + "x" * (400 - len("  note: install: ")) + "\n", res)
+        self.assertNotIn("x" * 400, res)
+
     def limits(self, limit, grace):
         text = self.step.read_text()
         for name, value in (("TEST_LIMIT", limit), ("GRACE", grace)):
