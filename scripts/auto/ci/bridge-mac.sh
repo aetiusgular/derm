@@ -33,15 +33,22 @@ note() { echo "  note: $*"; }
 # a token character after a space, quote or other non-path character, so an
 # absolute path (it starts with "/") stays readable; each line is given a
 # leading space for that rule and loses it after.
+# Fix round 4 (review L1, I5): "/" is in standard base64 only, whose
+# alphabet has no "=" but padding and no "-", "_" or ".", so the slashed run
+# takes [A-Za-z0-9+/] and up to two "=" at its end. It may follow "=", so
+# KEY=<base64> is still caught, while KEY=/path, =/path and relative paths
+# with "-", "_" or "." in every 32 characters stay readable. A quoted value
+# after a key goes whole, spaces and all.
 scrub() {
 	sed -E \
 		-e 's/^/ /' \
 		-e 's#(://)[^/@ ]*@#\1<credential>@#g' \
 		-e 's/(Bearer|bearer|BEARER)[ :]+[^ ]+/\1 <redacted>/g' \
 		-e 's/(Basic|basic|BASIC)[ ]+[^ ]+/\1 <redacted>/g' \
+		-e "s/([Tt]oken|TOKEN|[Pp]assword|PASSWORD|[Ss]ecret|SECRET)([\"']?[ ]*[=:][ ]*)(\"[^\"]*\"|'[^']*')/\\1\\2<redacted>/g" \
 		-e "s/([Tt]oken|TOKEN|[Pp]assword|PASSWORD|[Ss]ecret|SECRET)[\"']?([ ]*[=:][ ]*)[\"']?[^ \"']+/\\1\\2<redacted>/g" \
 		-e 's/(gh[pousr]_|github_pat_|sk-ant-)[A-Za-z0-9_-]+/<redacted>/g' \
-		-e 's#([^A-Za-z0-9_+/=.-])[A-Za-z0-9_+=-][A-Za-z0-9_+/=-]{31,}#\1<redacted>#g' \
+		-e 's#([^A-Za-z0-9_+/.-])[A-Za-z0-9+][A-Za-z0-9+/]{31,}={0,2}#\1<redacted>#g' \
 		-e 's/[A-Za-z0-9_+=-]{32,}/<redacted>/g' \
 		-e 's/[0-9]{12,}/<number>/g' \
 		-e 's/^ //'

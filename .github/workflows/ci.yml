@@ -430,8 +430,13 @@ jobs:
       - name: bridge-mac.sh's helpers on macOS (bash 3.2, BSD tools)
         if: ${{ !cancelled() }}
         shell: bash
+        # Fix round 4 (review I4): the log shows where sed, tr, head and cut
+        # resolve from, and BSD sed has no --version (that line errors there;
+        # GNU sed would print its name).
         run: |
           /bin/bash --version | head -1
+          command -v sed tr head cut
+          sed --version 2>&1 | head -1 || true
           python3 scripts/auto/ci/test_bridge_mac.py
   # G2a line 6 on the Mac runner: the step fetches the bundle with no
   # credential. This job fetches it the same way, with no token, and prints
