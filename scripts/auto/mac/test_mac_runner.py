@@ -3564,7 +3564,9 @@ class RuleName(unittest.TestCase):
         for name, tail in (("rm", 'exec /bin/rm "$@"\n'), ("mv", 'exec /bin/mv "$@"\n'),
                            ("chown", "exit 0\n"), ("chmod", 'exec /bin/chmod "$@"\n'),
                            ("visudo", 'case "$1" in -cf) exit "${VISUDO_CF:-0}" ;; esac\nexit 0\n')):
-            Path(b, name).write_text(RULE_LOGGER.format(name=name) + tail)
+            # FAIL_<name>=1 makes that stand-in fail (after logging the call).
+            fail = f'[ "${{FAIL_{name}:-0}}" = 1 ] && exit 1\n'
+            Path(b, name).write_text(RULE_LOGGER.format(name=name) + fail + tail)
         for x in b.iterdir():
             x.chmod(0o755)
         rlog = Path(d, "rules.log")
@@ -3640,6 +3642,21 @@ class RuleName(unittest.TestCase):
             self.assertFalse(new.exists())
             self.assertFalse(Path(f"{new}.new").exists())
             self.assertEqual(oldp.read_text(), OWN_OLD_RULE)
+
+    def test_fix4_a_failed_chown_chmod_or_mv_stops_with_the_old_rule_in_place(self):
+        # Review L1 (fix round 3): a failed chown, chmod or mv in step 6 went
+        # on, removed the old rule and said "removed": no rule at all.
+        for name in ("mv", "chown", "chmod"):
+            with self.subTest(name), tempfile.TemporaryDirectory() as t:
+                rc, out, log, new, oldp = self.step6(os.path.realpath(t), old=OWN_OLD_RULE, **{f"FAIL_{name}": "1"})
+                self.assertEqual(rc, 1, out)
+                self.assertIn("STOP: the rule could not be put in place", out)
+                self.assertNotIn("END", out)
+                self.assertNotIn("removed the runner's earlier rule", out)
+                self.assertEqual(oldp.read_text(), OWN_OLD_RULE)
+                self.assertFalse(new.exists())
+                self.assertFalse(Path(f"{new}.new").exists(), "the temporary rule is left behind")
+                self.assertFalse([c for c in log.splitlines() if c.startswith("rm ") and str(oldp) in c], log)
 
     def undo_part(self, d, old=None, **env):
         undo = (HERE / "steps/undo").read_text()
