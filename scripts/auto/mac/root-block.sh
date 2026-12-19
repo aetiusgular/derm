@@ -1805,7 +1805,10 @@ step "6: sudo"
 	sudo_rules "$LIB/steps.list" || stop "no digest for a root step"
 } >"$SUDOERS.new"
 visudo -cf "$SUDOERS.new" >/dev/null || { rm -f -- "$SUDOERS.new"; stop "visudo -cf refuses the rule"; }
-chown root:wheel "$SUDOERS.new" && chmod 0440 "$SUDOERS.new" && mv -f "$SUDOERS.new" "$SUDOERS"
+# A failed chown, chmod or mv stops here, before the earlier rule is
+# touched (fix round 4, review L1).
+chown root:wheel "$SUDOERS.new" && chmod 0440 "$SUDOERS.new" && mv -f "$SUDOERS.new" "$SUDOERS" ||
+	{ rm -f -- "$SUDOERS.new"; stop "the rule could not be put in place"; }
 visudo -c >/dev/null || stop "visudo -c fails"
 old_rule=absent
 if [ -e "$OLD_SUDOERS" ] || [ -L "$OLD_SUDOERS" ]; then
