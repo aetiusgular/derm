@@ -37,6 +37,9 @@ def real_results():
     return {r: json.loads((STANDINS / "results" / r / "result.json").read_text()) for r in REAL}
 
 
+# r07's cue for tmux copy mode (Tony's sitting, 19 Dec; fix round 1, R1).
+CUE = "if what you type does not show on the line (tmux copy mode: a [n/m] marker at the top right), press q first, then answer"
+
 class Waiting(unittest.TestCase):
     """Which `tony` steps wait: the newest result that has the step recorded
     `tony` (exit 77), unless auto-tony already ran it on that commit."""
@@ -543,10 +546,14 @@ class Root(TonyBase):
 
     def test_r07_says_to_leave_tmux_copy_mode(self):
         # Tony's sitting, 19 Dec: in tmux copy mode the answer went to tmux,
-        # not to the card, and the countdown stood still on his screen.
+        # not to the card. derm's card never ticks (approve.rs prompt(): "N s
+        # left" once a card), so the cue is the copy-mode marker tmux draws
+        # (window-copy.c: "[%u/%u]" on the pane's top line), and a stray q
+        # outside copy mode would make "qy" a no (approve.rs is_yes).
         self.run_root(["run", "r07"])
-        self.assertIn("if the countdown is not ticking, press q first (tmux copy mode swallows your answer)",
-                      self.said.getvalue())
+        self.assertIn(CUE, self.said.getvalue())
+        self.assertNotIn("ticking", self.said.getvalue())
+        self.assertNotIn("countdown", self.said.getvalue())
 
     def test_a_header_that_is_not_a_tony_request_is_refused_before_incus_runs(self):
         fake = self.tmp / "fake-session"
@@ -816,8 +823,9 @@ class Approver(TonyBase):
         fd = hold_marker(self.marker)
         self.addCleanup(os.close, fd)
         self.assertEqual(self.run_approver(), 0, self.said.getvalue())
-        self.assertIn("if the countdown is not ticking, press q first (tmux copy mode swallows your answer)",
-                      self.said.getvalue())
+        self.assertIn(CUE, self.said.getvalue())
+        self.assertNotIn("ticking", self.said.getvalue())
+        self.assertNotIn("countdown", self.said.getvalue())
 
     def test_the_approver_stops_when_the_run_ends(self):
         """L3: it never stays on for a later worker run."""

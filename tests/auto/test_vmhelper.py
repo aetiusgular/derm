@@ -147,6 +147,19 @@ class Helper(unittest.TestCase):
         self.assertIn(marked + "Error: The instance is already stopped", lines)
         self.assertIn("Error: snapshot gone", lines)  # a call whose failure matters keeps its own words
 
+    def test_a_tolerant_stop_that_times_out_still_shows_what_incus_said(self):
+        # Fix round 1, R2: the stop's stderr is held until the stop ends; a
+        # stop that raises (here its time limit) must not lose it.
+        self.stub.write_text(STUB.replace(
+            "if args[:3] ==",
+            'if args[:1] == ["stop"]:\n'
+            '    sys.stderr.write("Error: stuck\\n"); sys.stderr.flush()\n'
+            '    import time; time.sleep(30)\n'
+            "elif args[:3] ==", 1) % {"log": str(self.log)})
+        with mock.patch.object(vmhelper, "T_STOP", 1), self.assertRaises(RuntimeError):
+            self.helper().do("stop", {})
+        self.assertIn("Error: stuck", self.err.getvalue().decode())
+
     def test_status_prints_the_vms_state(self):
         self.helper().do("status", {})
         self.assertEqual(self.out.getvalue(), b"Stopped\n")
