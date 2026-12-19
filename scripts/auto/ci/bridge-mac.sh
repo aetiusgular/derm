@@ -53,12 +53,19 @@ note() { echo "  note: $*"; }
 # Also: a quoted value may hold \" ; Authorization: <scheme> <value>;
 # key/_key/-key as a keyword; --*pass/token/secret/key options; JWTs.
 # The round-4 slashed rule stays, with the review's F1 tail, as a second net.
+# Fix round 6 (review B1): the KEY that stays is an env-var name in capitals
+# ([A-Z_][A-Z0-9_]{0,30}=), its value may not start with "=", so padded
+# base64 or a short token right before =/path or /path goes. A KEY with a
+# digit before a capital in one "_"-word, 4 digits in a row or a word over
+# 16 takes its run whole (uppercase hex, base32). Accepted residuals: an
+# env-var-shaped capitals token of 16 or fewer before =/path, and a secret
+# shaped like a plain path (review B2); test_bridge_mac.py pins both.
 scrub() {
 	local a b c k p
 	a=$'\001' b=$'\002'
 	c='[A-Za-z0-9_+/=-]'
-	k='[A-Za-z_][A-Za-z0-9_]{0,30}='
-	p="(([A-Za-z_][A-Za-z0-9_]*)?=)?/?[A-Z]?[a-z0-9_-]{0,30}(/[A-Z]?[a-z0-9_-]{0,30})+"
+	k='[A-Z_][A-Z0-9_]{0,30}='
+	p="(([A-Z_][A-Z0-9_]{0,30})?=)?/?[A-Z]?[a-z0-9_-]{0,30}(/[A-Z]?[a-z0-9_-]{0,30})+"
 	sed -E \
 		-e "s/[$a$b]//g" \
 		-e 's/^/ /' \
@@ -72,8 +79,9 @@ scrub() {
 		-e 's/(gh[pousr]_|github_pat_|sk-ant-)[A-Za-z0-9_-]+/<redacted>/g' \
 		-e 's/([^A-Za-z0-9_-])eyJ[A-Za-z0-9_-]*[.][A-Za-z0-9_-]*[.][A-Za-z0-9_-]*/\1<redacted>/g' \
 		-e "s#([^A-Za-z0-9_+/=.-])($c{32,})#\\1$a\\2$b#g" \
+		-e "s#$a[A-Z0-9_]*([0-9][A-Z0-9]*[A-Z]|[0-9]{4}|[A-Z0-9]{17})[A-Z0-9_]*=[^$b]*$b#<redacted>#g" \
 		-e "s#$a($p)$b#\\1#g" \
-		-e "s#$a($k)([^$b]{8,})$b#\\1<redacted>#g" \
+		-e "s#$a($k)([^=$b][^$b]{7,})$b#\\1<redacted>#g" \
 		-e "s#$a[^$b]*$b#<redacted>#g" \
 		-e 's#([^A-Za-z0-9_+/.-])[A-Za-z0-9+][A-Za-z0-9+/]{31,}[A-Za-z0-9_+/=-]*#\1<redacted>#g' \
 		-e 's/[A-Za-z0-9_+=-]{32,}/<redacted>/g' \
