@@ -415,6 +415,172 @@ class Notes(unittest.TestCase):
                 worse.append(f"{kind} {ctx!r}: {line!r} -> {now[i]!r}")
         self.assertEqual(worse, [], f"{len(worse)} of {len(cases)} leak now but not in round 3:\n" + "\n".join(worse[:10]))
 
+    def test_round6_b1_a_secret_right_before_a_path_is_redacted(self):
+        # Fix round 6, review B1: round 5 took any identifier of up to 31
+        # characters before "=" as a key name, so a padded base64 value or a
+        # short token sitting right before "=/path" or "/path" leaked whole
+        # (round 3 redacted each). The review's inputs, verbatim.
+        cases = [
+            ("x: {}/a/b", "Jhin9D75P2TC4kAPYWj561ioZQI="),
+            ("{}/usr/local/bin", "OQoYLF8ImtBm1yzKfmwTvjFQRg=="),
+            ("{}=/usr/local/lib", "d1284d07db03c8533ff0"),
+            ("x: {}/var/db/x", "AbCdEfGhIjKlMnOpQrStUv=="),
+        ]
+        out = self.scrub("".join(c.format(s) + "\n" for c, s in cases))
+        for _, s in cases:
+            core = s.rstrip("=")
+            for i in range(len(core) - 7):
+                self.assertNotIn(core[i : i + 8], out, s)
+        self.assertEqual(len(out.splitlines()), 4, out)
+
+    def test_round6_b1_an_all_caps_token_before_eq_path_is_redacted_keys_stay(self):
+        # The review's residual: an all-caps token of 31 characters or fewer
+        # right before "=/path" (uppercase hex, base32) still passed as a
+        # key name. A key name the record needs is words of capitals joined
+        # by "_", a word holding at most 3 digits in a row, no digit before
+        # a capital inside one word, and no word over 16 characters; any
+        # other "KEY" before "=" in a marked run takes the run whole.
+        hex_up = "D1284D07DB03C8533FF0"
+        b32 = "MZXW6YTBOI2GK3TJNZXXEZLG"
+        hex_up24 = "7F3A9C0D1E2B4F5A6C7D8E9F"
+        up_alnum = "QWERTYUIOPASDFGHJKLZXCV1"
+        text = (
+            f"{hex_up}=/usr/local/lib\n"
+            f"{b32}=/usr/local/lib\n"
+            f"{hex_up24}=/x/y/z/w\n"
+            f"{up_alnum}=/usr/local/lib\n"
+            "env HOME=/private/var/lib/derm/agents/cim15 x\n"
+            "DERM_STATE_DIR=/private/var/lib/derm/agents/cim15/state y\n"
+            "X509_CERT_FILE=/private/etc/ssl/cert.pem\n"
+            "DYLD_FALLBACK_LIBRARY_PATH=/usr/local/lib/derm\n"
+        )
+        out = self.scrub(text)
+        for s in (hex_up, b32, hex_up24, up_alnum):
+            for i in range(len(s) - 7):
+                self.assertNotIn(s[i : i + 8], out, s)
+        self.assertIn("env HOME=/private/var/lib/derm/agents/cim15 x", out)
+        self.assertIn("DERM_STATE_DIR=/private/var/lib/derm/agents/cim15/state y", out)
+        self.assertIn("X509_CERT_FILE=/private/etc/ssl/cert.pem", out)
+        self.assertIn("DYLD_FALLBACK_LIBRARY_PATH=/usr/local/lib/derm", out)
+        self.assertEqual(len(out.splitlines()), 8, out)
+
+    def test_round6_accepted_residuals_are_pinned(self):
+        # Accepted, in writing, and pinned here so a change shows:
+        # (1) Residual of B1: a token shaped like an env-var name (capitals,
+        #     at most 3 digits in a row, no digit before a capital in one
+        #     "_"-word, every word 16 or fewer) right before "=/path" stays
+        #     readable; it cannot be told from HOME= or DERM_STATE_DIR=.
+        #     Rate, fixed seed: 16-char base32 tokens before
+        #     "=/usr/local/lib/derm/agents" leak about 5% (all-letters ones),
+        #     uppercase hex of 16 never; round 3 redacted every one.
+        # (2) Review B2 (accepted by the driver): a secret shaped like a
+        #     plain path (lowercase, digits, "-", "_", at most a leading
+        #     capital, each "/"-word under 32) stays readable, e.g.
+        #     HOME=/private/var/<lowercase hex of 31 or fewer>/x. Round 3
+        #     redacted these only because it redacted every 32+ path.
+        rng = random.Random(606)
+        b32 = [base64.b32encode(bytes(rng.getrandbits(8) for _ in range(10))).decode() for _ in range(2000)]
+        hexu = [bytes(rng.getrandbits(8) for _ in range(8)).hex().upper() for _ in range(2000)]
+        out = self.scrub("".join(s + "=/usr/local/lib/derm/agents\n" for s in b32 + hexu)).split("\n")
+        kept_b32 = sum(1 for s, o in zip(b32, out) if s[:8] in o)
+        kept_hex = sum(1 for s, o in zip(hexu, out[2000:]) if s[:8] in o)
+        self.assertEqual(kept_hex, 0)
+        self.assertLessEqual(kept_b32, 2000 * 7 // 100, kept_b32)
+        for s, o in zip(b32, out):
+            if s[:8] in o:
+                self.assertRegex(s, r"^[A-Z]+[2-7]{0,3}$")
+        hx = "4e4f0d49668bc8516b44"
+        self.assertIn(f"HOME=/private/var/{hx}/x", self.scrub(f"HOME=/private/var/{hx}/x\n"))
+
+    def test_round6_fuzz_next_to_a_path_no_secret_round_3_redacted_leaks(self):
+        # Fix round 6: the reviewer's 19 secret kinds, 9 lengths and 51
+        # contexts (with "next to a path": before "=/", before "/", after
+        # "/"), every kind in every context at a fixed seed, through round
+        # 3's scrub and this one. A secret leaks when 12 of its characters
+        # in a row survive (8 under 24). Every case this round leaks must
+        # leak in round 3 too, except the two accepted residuals pinned
+        # above: a plain-path-shaped secret (B2) and an env-var-shaped
+        # all-caps token of 16 or fewer before "=/".
+        rng = random.Random(20261220)
+        low, up, dig = string.ascii_lowercase, string.ascii_uppercase, string.digits
+        alnum = string.ascii_letters + dig
+
+        def rb(n):
+            return bytes(rng.getrandbits(8) for _ in range(n))
+
+        def pick(al, n):
+            return "".join(rng.choice(al) for _ in range(n))
+
+        def gen(kind, n):
+            if kind == "b64": return base64.b64encode(rb(n)).decode()
+            if kind == "b64np": return base64.b64encode(rb(n)).decode().rstrip("=")
+            if kind == "b64url": return base64.urlsafe_b64encode(rb(n)).decode().rstrip("=")
+            if kind == "b64urlpad": return base64.urlsafe_b64encode(rb(n)).decode()
+            if kind == "hex": return rb(n).hex()
+            if kind == "HEX": return rb(n).hex().upper()
+            if kind == "b32": return base64.b32encode(rb(n)).decode()
+            if kind == "b32low": return base64.b32encode(rb(n)).decode().rstrip("=").lower()
+            if kind == "lowalnum": return pick(low + dig, n * 4 // 3)
+            if kind == "alnum": return pick(alnum, n * 4 // 3)
+            if kind == "mixed": return pick(alnum + "+/-_", n * 4 // 3)
+            if kind == "uuid": return "-".join(rb(k).hex() for k in (4, 2, 2, 2, 6))
+            if kind == "aws": return "AKIA" + pick(up + dig, 16) + "/" + base64.b64encode(rb(30)).decode()
+            if kind == "slack": return "xoxb-" + pick(dig, 12) + "-" + pick(dig, 13) + "-" + pick(alnum, 24)
+            if kind == "stripe": return "sk_live_" + pick(alnum, 24 + n % 76)
+            if kind == "gapi": return "AIza" + pick(alnum + "-_", 35)
+            if kind == "lowslash": return "/".join(pick(low + dig, rng.randint(20, 31)) for _ in range(max(2, n // 16)))
+            if kind == "capslash": return "/".join(pick(up, 1) + pick(low + dig, rng.randint(10, 30)) for _ in range(max(2, n // 16)))
+            return base64.b64encode(rb(rng.choice([16, 19, 20, 22]))).decode()  # b64pad_slash
+
+        kinds = ["b64", "b64np", "b64url", "b64urlpad", "hex", "HEX", "b32", "b32low", "lowalnum", "alnum",
+                 "mixed", "uuid", "aws", "slack", "stripe", "gapi", "lowslash", "capslash", "b64pad_slash"]
+        contexts = [
+            "{}", "KEY={}", "AUTHKEY={}", "x: {}", 'x: "{}"', "'{}'", "--opt {}", "KEY=/{}",
+            "{}/usr/local/bin", "/usr/local/{}", "/usr/{}/bin", "HOME=/private/var/{}/x", "{}=/x",
+            "{}=/usr/local/lib", "x: {}/a/b", "{}/", "KEY={}/var/db", "x: {}/var/db/x",
+            "PATH=/usr/bin:{}", "{}.plist", "com.derm.{}", "x.{}", "({})", "[{}]", "{},", "<{}>", "{};",
+            "\u00e9{}", "\u2192 {}", "\u00fc/{}", "{}\u00e9", "\t{}", "{}\r", "\x01{}\x02", "\x02{}\x01", "{}\x01x",
+            "A" * 250 + " {}", "q" * 290 + " {}", "{}" + " pad" * 2000, "https://h.example.com/a/{}",
+            "url=https://x/{}", "Authorization: Token {}", "api-key: {}", "X-API-KEY={}", "client_secret: {}",
+            "--password {}", "env -i FOO={} sh", '{{"token":"{}"}}', "{}\\", '\\"{}\\"', 'x="a\\"{}"',
+            "#{}", "@{}", "%{}", "~/{}",
+        ]
+        cases = []
+        for kind in kinds:
+            for ctx in contexts:
+                for n in (10, 16, 20, 24, 30, 33, 48, 64, 128) * 3:
+                    s = gen(kind, n)
+                    cases.append((kind, ctx, s, ctx.replace("{{", "{").replace("}}", "}").replace("{}", s, 1)))
+        text = "".join(c[3].replace("\n", " ") + "\n" for c in cases)
+        now = self.scrub(text).split("\n")
+        e = {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "LC_ALL": "C"}
+        r3 = subprocess.run(
+            ["/bin/bash", "-c", ROUND3_SCRUB + "\nscrub"],
+            input=text.encode(), capture_output=True, env=e, timeout=60,
+        )
+        self.assertEqual(r3.returncode, 0, r3.stderr)
+        then = r3.stdout.decode("utf-8", "replace").split("\n")
+        self.assertEqual(len(now), len(cases) + 1)
+        self.assertEqual(len(then), len(cases) + 1)
+
+        def leaked(s, o):
+            k = 12 if len(s) >= 24 else 8
+            return any(s[i : i + k] in o for i in range(len(s) - k + 1))
+
+        plain = re.compile(r"[A-Z]?[a-z0-9_-]{0,30}")
+        envname = re.compile(r"[A-Z_][A-Z0-9_]{0,15}")
+        notname = re.compile(r"[0-9][A-Z0-9]*[A-Z]|[0-9]{4}|[A-Z0-9]{17}")
+        worse, accepted = [], 0
+        for i, (kind, ctx, s, line) in enumerate(cases):
+            if leaked(s, now[i]) and not leaked(s, then[i]):
+                if all(plain.fullmatch(w) for w in s.split("/")) or (
+                    "{}=/" in ctx and envname.fullmatch(s) and not notname.search(s)
+                ):
+                    accepted += 1
+                    continue
+                worse.append(f"{kind} {ctx!r}: {line[:120]!r} -> {now[i][:160]!r}")
+        self.assertEqual(worse, [], f"{len(worse)} of {len(cases)} leak now but not in round 3 ({accepted} accepted):\n" + "\n".join(worse[:12]))
+
     def test_control_characters_go(self):
         out = self.notes("install", b"a\x1b[31mred\x07\x00b\r\nnext\n")
         self.assertNotIn("\x1b", out)
