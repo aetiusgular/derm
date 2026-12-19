@@ -1010,8 +1010,12 @@ def _incus_env():
 
 
 # Tony's sitting, 19 Dec: in tmux copy mode (scrolled back) the keys go to
-# tmux, not to the card, and the card's countdown stands still on the screen.
-COPY_MODE = "if the countdown is not ticking, press q first (tmux copy mode swallows your answer)"
+# tmux, not to the card. The cue is what copy mode shows: tmux's position
+# marker "[n/m]" on the pane's top line (window-copy.c), not derm's "N s left",
+# which is printed once a card and never ticks (approve.rs prompt()). A q
+# typed outside copy mode would turn "y" into "qy", a no (approve.rs is_yes).
+COPY_MODE = ("if what you type does not show on the line (tmux copy mode: a [n/m] marker at the top right), "
+             "press q first, then answer")
 
 def root_approver(cfg, incus=vmhelper.INCUS, marker=MARKER, euid=None, tty=None, say=None, inp=None, poll=3,
                   wait_s=1800, signals=True):

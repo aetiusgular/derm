@@ -278,15 +278,20 @@ class Helper:
     def stop(self):
         """May fail on purpose (a VM already stopped): incus's own words then go
         out marked as allowed, not as a bare error (Tony's sitting, 19 Dec)."""
-        said = io.BytesIO()
-        rc = self._call(["stop", self.vm, "--force"], timeout=T_STOP, check=False, err=said)
-        mark = b"auto-vm: incus stop (exit %d; allowed to fail, as when the VM is not running): " % rc
-        lines = said.getvalue().splitlines()
-        if lines:
-            try:
-                self.err.write(b"".join(mark + x + b"\n" for x in lines))
-            except OSError:
-                pass  # the caller has gone; the stop itself is done
+        said, rc = io.BytesIO(), None
+        try:
+            rc = self._call(["stop", self.vm, "--force"], timeout=T_STOP, check=False, err=said)
+        finally:
+            # Also when the stop raised (its time limit, a cap, the caller
+            # gone): incus's words go out, marked, before the error (R2).
+            mark = (b"auto-vm: incus stop (did not finish): " if rc is None else
+                    b"auto-vm: incus stop (exit %d; allowed to fail, as when the VM is not running): " % rc)
+            lines = said.getvalue().splitlines()
+            if lines:
+                try:
+                    self.err.write(b"".join(mark + x + b"\n" for x in lines))
+                except OSError:
+                    pass  # the caller has gone
         return 0
 
     def restore(self, snap):
