@@ -47,7 +47,9 @@
 #      deny lines (C2 (2)), the pf anchor and its LaunchDaemon (C4), the
 #      sudoers rule last (C5); the account goes in the registry
 #      (/private/etc/derm/agents.json, C1) with --subscription's label
-#      before the first of them, so the undo finds it.
+#      before the first of them, so the undo finds it. A stop before the
+#      registry is written changes no account, and then this run's own
+#      steps 1, 1b and 2 are taken back (fix round 3).
 #      NOT BUILT YET: the steps as the account (the keychain, C10) wait on
 #      the root helper's session drop; until then step 4 stops after the
 #      account is made, says so and names the undo (uninstall.sh), which
@@ -193,11 +195,26 @@ harness_out() {
 # "rm -r"). The undo needs a registry, which step 4 writes, so without this
 # nothing of derm's would remove them. An upgrade's folders were there
 # before; its new copies stay, and its chats fail closed until a re-run.
+#
+# G2a line 6 fix round 3 (the driver's call 2; run m-20261219-0142): a stop
+# in step 4 before derm's registry is written (derm's root copy refused
+# before any account change: other_rules, cron_left and the like) is taken
+# back the same way, with step 2's drop-in when this run wrote it where none
+# was (DROPIN_NEW) and derm's agents.lock when this run made $ETC_DERM: the
+# undo refuses with no registry, so without this they would stay. With a
+# registry, the undo (uninstall.sh) is the way back, as before. Anything
+# else in these folders (a person record derm could not take out, say)
+# keeps its folder, since rmdir leaves a folder that is not empty.
 NEW_LIB=0
 NEW_ETC=0
 IN_1B=0
+BACK_4=0
+DROPIN_NEW=0
+REGISTRY=$ETC_DERM/agents.json
+REG_LOCK=$ETC_DERM/agents.lock
 step1_back() {
-	if [ "$DRY" != 0 ] || [ "$IN_1B" != 1 ]; then return 0; fi
+	if [ "$DRY" != 0 ]; then return 0; fi
+	if [ "$IN_1B" != 1 ] && [ "$BACK_4" != 1 ]; then return 0; fi
 	if [ "$NEW_LIB" = 1 ]; then
 		for f in "$ROOT_DERM" "$ROOT_HELPER" "$ROOT_UNDO" "$ROOT_LIB/bin/claude" "$ROOT_LIB/bin/codex" "$ROOT_LIB/zdotdir/.zprofile"; do
 			if [ -f "$f" ] && [ ! -L "$f" ]; then /bin/rm -f "$f"; fi
@@ -207,8 +224,13 @@ step1_back() {
 		done
 	fi
 	if [ "$NEW_ETC" = 1 ]; then
-		if [ -f "$SUMS" ] && [ ! -L "$SUMS" ]; then /bin/rm -f "$SUMS"; fi
+		for f in "$SUMS" "$REG_LOCK"; do
+			if [ -f "$f" ] && [ ! -L "$f" ]; then /bin/rm -f "$f"; fi
+		done
 		if [ -d "$ETC_DERM" ] && [ ! -L "$ETC_DERM" ]; then /bin/rmdir "$ETC_DERM" 2>/dev/null || true; fi
+	fi
+	if [ "$BACK_4" = 1 ] && [ "$DROPIN_NEW" = 1 ] && [ -f "$SSHD_DROPIN" ] && [ ! -L "$SSHD_DROPIN" ]; then
+		/bin/rm -f "$SSHD_DROPIN"
 	fi
 }
 all_out() {
@@ -455,6 +477,8 @@ if [ -f "$SSHD_CONFIG" ] && grep -Eq '^[[:space:]]*[Ii]nclude[[:space:]]+(/priva
 	echo "   DenyGroups derm-agents"
 	if [ "$DRY" = 0 ]; then
 		[ ! -L "$SSHD_DROPIN" ] || die "$SSHD_DROPIN is a link"
+		# Fix round 3: whether this run is the one that put it there.
+		if [ ! -e "$SSHD_DROPIN" ]; then DROPIN_NEW=1; fi
 		printf '# derm agent accounts (contract C9): no SSH sign-in. Undo: uninstall.sh\nDenyGroups derm-agents\n' >"$SSHD_DROPIN.new"
 		/bin/chmod 0644 "$SSHD_DROPIN.new"
 		/bin/mv -f "$SSHD_DROPIN.new" "$SSHD_DROPIN"
@@ -491,7 +515,17 @@ case "$code" in
 	0) ;;
 	# root_cmd.rs ALREADY_SET_UP: an upgrade of an account that is whole.
 	3) die "derm's root copies are updated (step 1); $ACCOUNT was set up before and is kept as it was; no undo is needed" ;;
-	*) die "the root copy's 'agents macos-install' stopped (above); undo with: sudo $ROOT_UNDO --account $SLUG" ;;
+	*)
+		# Fix round 3: no registry, so no account step ran and derm's undo
+		# would refuse; this run's own steps go back (step1_back, on exit).
+		if [ ! -e "$REGISTRY" ] && [ ! -L "$REGISTRY" ]; then
+			BACK_4=1
+			if [ "$NEW_LIB" = 1 ]; then
+				die "the root copy's 'agents macos-install' stopped (above) before derm's registry, so no account was made; this run's steps 1, 1b and 2 are taken back; run install.sh again once the stop's cause is gone"
+			fi
+			die "the root copy's 'agents macos-install' stopped (above) before derm's registry, so no account was made; derm's root copies of step 1 stay ($ROOT_LIB was there before); run install.sh again once the stop's cause is gone"
+		fi
+		die "the root copy's 'agents macos-install' stopped (above); undo with: sudo $ROOT_UNDO --account $SLUG" ;;
 esac
 say "done"
 echo "Undo: sudo $ROOT_UNDO --account $SLUG"

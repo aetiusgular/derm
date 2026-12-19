@@ -27,14 +27,24 @@ note() { echo "  note: $*"; }
 # characters out, anything token-like replaced, each line cut. install.sh
 # and the undo print argv and paths (passwords go on stdin, never argv), so
 # this is a second wall, not the first.
+# Fix round 3 (review L2): a key's value may sit in quotes ({"token":"..."}),
+# Authorization: Basic carries base64, and base64 may hold "/" so its runs
+# between slashes are short. A run with "/" counts only when it starts with
+# a token character after a space, quote or other non-path character, so an
+# absolute path (it starts with "/") stays readable; each line is given a
+# leading space for that rule and loses it after.
 scrub() {
 	sed -E \
+		-e 's/^/ /' \
 		-e 's#(://)[^/@ ]*@#\1<credential>@#g' \
 		-e 's/(Bearer|bearer|BEARER)[ :]+[^ ]+/\1 <redacted>/g' \
-		-e 's/([Tt]oken|TOKEN|[Pp]assword|PASSWORD|[Ss]ecret|SECRET)([ ]*[=:][ ]*)[^ ]+/\1\2<redacted>/g' \
+		-e 's/(Basic|basic|BASIC)[ ]+[^ ]+/\1 <redacted>/g' \
+		-e "s/([Tt]oken|TOKEN|[Pp]assword|PASSWORD|[Ss]ecret|SECRET)[\"']?([ ]*[=:][ ]*)[\"']?[^ \"']+/\\1\\2<redacted>/g" \
 		-e 's/(gh[pousr]_|github_pat_|sk-ant-)[A-Za-z0-9_-]+/<redacted>/g' \
+		-e 's#([^A-Za-z0-9_+/=.-])[A-Za-z0-9_+=-][A-Za-z0-9_+/=-]{31,}#\1<redacted>#g' \
 		-e 's/[A-Za-z0-9_+=-]{32,}/<redacted>/g' \
-		-e 's/[0-9]{12,}/<number>/g'
+		-e 's/[0-9]{12,}/<number>/g' \
+		-e 's/^ //'
 }
 notes_of() { # $1 label, $2 file, $3 lines (12)
 	if [ ! -s "$2" ]; then echo "  note: $1: (no output)"; return 0; fi
@@ -47,20 +57,57 @@ undo_one() { # $1 slug, $2 label
 	echo "  LEFT: $2 failed"
 	notes_of "$2" "$o" 8
 }
+# Fix round 3 (review L1): each path is there, not a link, a folder or a
+# regular file, root's (uid 0), with no group or world write bit, as
+# install.sh's check_one (contract C1's rule). The first that is not is
+# named on stdout, and the answer is no. By lstat, so a link is never
+# followed; a non-root user cannot change what passes, so nothing can be
+# swapped between this check and the run.
+root_alone() {
+	/usr/bin/perl -e '
+		for my $p (@ARGV) {
+			my @s = lstat $p;
+			if (!@s) { print "$p: $!\n"; exit 1 }
+			if (-l _) { print "$p is a link\n"; exit 1 }
+			if (!-d _ && !-f _) { print "$p is not a folder or a regular file\n"; exit 1 }
+			if ($s[4] != 0) { print "$p is not root\x27s (owner uid $s[4])\n"; exit 1 }
+			if ($s[2] & 022) { printf "%s is group or world writable (mode %o)\n", $p, $s[2] & 07777; exit 1 }
+		}
+		exit 0' -- "$@"
+}
 # Fix round 2 (b): derm's undo runs for every account whose install was
 # tried (TRIED_A, TRIED_B) and not undone since, or that exists, whether or
 # not the account was made. Derm's undo decides what it can remove; this
-# script never removes derm's files itself.
+# script never removes derm's files itself. Fix round 3 (review L1): the
+# undo runs as root, so only when root_alone passes for /usr/local,
+# /usr/local/lib, $LIB, $LIB/agent-user and the program: install.sh's
+# root_folders refuses a /usr/local/lib that is not root's alone before
+# step 1, and then a folder planted there is not derm's to run. Otherwise
+# it says why on a LEFT line and runs nothing. Fix round 3 (review L3):
+# the work folder $S, from mktemp, and the stand-in's fixed name $SL, a
+# link to it, removed only while it still names $S.
 cleanup() {
 	set +e
+	local ua=0 ub=0 why
 	[ -n "$DAEMON" ] && pkill -u "$P" -x derm-daemon
 	if [ -x "$LIB/agent-user/uninstall.sh" ]; then
-		{ [ "${TRIED_B:-0}" = 1 ] || id "${A}b" >/dev/null 2>&1; } && undo_one "${SLUG}b" "the second account's undo"
-		{ [ "${TRIED_A:-0}" = 1 ] || id "$A" >/dev/null 2>&1; } && undo_one "$SLUG" "the undo"
+		{ [ "${TRIED_B:-0}" = 1 ] || id "${A}b" >/dev/null 2>&1; } && ub=1
+		{ [ "${TRIED_A:-0}" = 1 ] || id "$A" >/dev/null 2>&1; } && ua=1
+	fi
+	if [ "$ua" = 1 ] || [ "$ub" = 1 ]; then
+		if why="$(root_alone /usr/local /usr/local/lib "$LIB" "$LIB/agent-user" "$LIB/agent-user/uninstall.sh" 2>&1)"; then
+			[ "$ub" = 1 ] && undo_one "${SLUG}b" "the second account's undo"
+			[ "$ua" = 1 ] && undo_one "$SLUG" "the undo"
+		else
+			echo "  LEFT: derm's undo was not run: $(printf '%s' "$why" | head -n 1 | tr -d '\000-\037\177' | cut -c1-300)"
+		fi
 	fi
 	for d in "$LIB" /private/etc/derm /private/var/lib/derm; do [ -e "$d" ] && echo "  LEFT: $d"; done
 	{ [ -e "$SWITCH" ] || [ -L "$SWITCH" ]; } && echo "  LEFT: $SWITCH"
-	rm -rf "$S"
+	if [ -n "${SL:-}" ] && [ -L "$SL" ]; then
+		if [ -n "$S" ] && [ "$(readlink "$SL")" = "$S" ]; then rm -f "$SL"; else echo "  LEFT: $SL"; fi
+	fi
+	[ -n "$S" ] && rm -rf "$S"
 	return 0
 }
 # Fix round 2 triage: the refusals of derm's root copy before any change
@@ -96,9 +143,16 @@ export DERM_TEST_HOME=record
 P="${SUDO_USER:-}"
 { [ -n "$P" ] && [ "$P" != root ]; } || { echo "no person ran this through sudo" >&2; exit 2; }
 { [ -x "${DERM_CI_DERM:-}" ] && [ -x "${DERM_CI_DAEMON:-}" ]; } || { echo "DERM_CI_DERM and DERM_CI_DAEMON must name the built programs" >&2; exit 2; }
-LIB=/usr/local/lib/derm SLUG=cim15 S=/private/tmp/derm-m15
+# Fix round 3 (review L3): the work folder is mktemp's (made by root, 0700,
+# a new name only root's process could have; then 0755 so the person and
+# the accounts can read in it, as before). The stand-in harness
+# (standin/claude-probe.sh, pinned by its bytes) reads the fixed name $SL,
+# so $SL is a link root makes to $S by one symlink(2), which fails if
+# anything is there; root writes only through $S, never through $SL.
+LIB=/usr/local/lib/derm SLUG=cim15 S=""
+SL=/private/tmp/derm-m15
 A=derm-$SLUG H=/private/var/lib/derm/agents/$SLUG
-for d in "$LIB" /private/etc/derm /private/var/lib/derm "$S"; do [ -e "$d" ] && { echo "$d exists; this test starts from none" >&2; exit 2; }; done
+for d in "$LIB" /private/etc/derm /private/var/lib/derm "$SL"; do { [ -e "$d" ] || [ -L "$d" ]; } && { echo "$d exists; this test starts from none" >&2; exit 2; }; done
 PKG="$(cd "$(dirname "$0")/../../.." && pwd)/packaging/macos/agent-user"
 # G2a line 4: CI's checked-in stand-ins (S5), and the root-only folder of the
 # pinned tarballs the workflow fetched once (C1).
@@ -118,7 +172,9 @@ as() { local u="$1"; shift; sudo -n -H -u "$u" /usr/bin/env DERM_TEST_HOME=recor
 TRIED_A=0 TRIED_B=0
 CRON=/usr/lib/cron SUDOERS_D=/private/etc/sudoers.d
 trap cleanup EXIT
-install -d -m 0755 "$S"
+S="$(/usr/bin/mktemp -d /private/tmp/derm-m15.XXXXXX)" || { S=""; echo "mktemp -d made no work folder" >&2; exit 1; }
+chmod 0755 "$S" || exit 1
+/usr/bin/perl -e 'symlink($ARGV[0], $ARGV[1]) or die "$ARGV[1]: $!\n"' "$S" "$SL" || { SL=""; exit 1; }
 install -d -m 0755 "$S/built"
 install -m 0755 "$DERM_CI_DERM" "$S/built/derm" && install -m 0755 "$DERM_CI_DAEMON" "$S/built/derm-daemon" || { echo "could not copy the builds" >&2; exit 1; }
 DERM_CI_DERM="$S/built/derm" DERM_CI_DAEMON="$S/built/derm-daemon"
