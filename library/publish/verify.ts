@@ -41,13 +41,57 @@ const isOwner = (login: string): boolean => login.toLowerCase() === LIBRARY_OWNE
 /** Whether `s` names a GitHub repository of a retired login, in any spelling
  *  the repository-URL guard knows (packaging/repo-url.test.ts): any case, a
  *  `.git` or trailing slash, a URL-encoded slash or colon, `www.`, a port,
- *  userinfo, the scp form `git@github.com:<login>/<repo>`. Anyone may
- *  register the login and then the repository, so an installer that follows
- *  the URL fetches a stranger's files. */
+ *  userinfo, the scp form `git@github.com:<login>/<repo>`; and, as a URL
+ *  parser and git read it (fix round 6), dot segments (`/./`, `/x/../`,
+ *  `%2e`), backslashes, tabs and newlines, a trailing-dot or fullwidth host,
+ *  a percent-encoded owner. Anyone may register the login and then the
+ *  repository, so an installer that follows the URL fetches a stranger's
+ *  files. */
 export function namesRetiredRepo(s: string): boolean {
   const t = s.toLowerCase().replace(/%2f/g, "/").replace(/%3a/g, ":").replace(/%40/g, "@").replace(/\\/g, "/");
   for (const m of t.matchAll(/(?:^|[^a-z0-9.-])(?:www\.)?github\.com(?::[0-9]*)?[/:]+([a-z0-9-]+)\/+[^/]/g)) if (isRetiredLogin(m[1]!)) return true;
-  return false;
+  const owner = parsedOwner(s);
+  return owner !== undefined && isRetiredLogin(owner);
+}
+
+const GITHUB_HOSTS = ["github.com", "www.github.com"];
+
+const decode = (x: string): string => {
+  try {
+    return decodeURIComponent(x);
+  } catch {
+    return x;
+  }
+};
+
+/** The owner `s` names on GitHub, read as the WHATWG URL parser reads it
+ *  (`new URL`: tabs and newlines dropped, `\` as `/` in http(s), dot
+ *  segments removed, the host mapped to lower-case ASCII), after a `git+`
+ *  prefix is dropped and the scp form `[user@]host:path` is read as
+ *  `ssh://[user@]host/path` (a one-letter "host" is a drive, as in git).
+ *  The host loses any trailing dot; the path is percent-decoded once and its
+ *  dot segments removed again, which also splits on a decoded `%2f`.
+ *  Undefined when `s` is no URL or not GitHub's. */
+function parsedOwner(s: string): string | undefined {
+  let t = s.trim().replace(/^git\+/i, "");
+  // scp-like (git's rule): a colon before any slash, and no "://".
+  const scp = /^([^/]*?):(?!\/\/)(.*)$/s.exec(t);
+  if (!t.includes("://") && scp && scp[1]!.length > 1) t = `ssh://${scp[1]}/${scp[2]}`;
+  let u: URL;
+  try {
+    u = new URL(t);
+  } catch {
+    return undefined;
+  }
+  const host = decode(u.hostname).toLowerCase().replace(/\.+$/, "");
+  if (!GITHUB_HOSTS.includes(host)) return undefined;
+  const segs: string[] = [];
+  for (const p of decode(u.pathname).split(/[\\/]/)) {
+    if (p === "" || p === ".") continue;
+    if (p === "..") segs.pop();
+    else segs.push(p);
+  }
+  return segs[0];
 }
 
 /** The git packages of `data` whose URL names a retired login's repository. */
