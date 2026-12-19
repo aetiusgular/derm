@@ -27,8 +27,17 @@
 #   T7  each part alone: the deny with the official node; the re-signed
 #       node with no deny; the official node with no deny (the control);
 #       the re-signed node with no sandbox.
-#   T5  (two runners) the re-signed sha256 is printed on each image; the
-#       logs of macos-26 and xcode-27 are compared by the status doc.
+#   T5  (P-C-1 (d), the driver's call of 19 Dec 2026): derm writes Pi's
+#       node's ad hoc signature itself, so the installed node is one sha256
+#       on every image: PIN_SHA below, the same literal on macos-26 and
+#       xcode-27 (pi_copies_tests checks it is NODE_PIN's). Rows: the
+#       installed node is that pin; the test binary's signer gives it from
+#       the official node; codesign --verify --strict passes it; it execs
+#       (AMFI, with this runner's SIP state printed: CI runs SIP off, so
+#       AMFI on a Mac with SIP on is NF until G2b line 12's real Pi turn);
+#       and codesign reads it as it reads the hand re-sign (identifier,
+#       flags, runtime version, entitlements). The hand re-sign's bytes are
+#       still printed (R), as data only.
 # Every row that runs a program (sudo -u, derm, codesign, curl, cc,
 # sandbox-exec, node, Pi, a Pi turn) runs under rowlimit.pl's hard limit
 # (lim, asl, rowfn below; fix round 3): at the limit the row's process
@@ -70,6 +79,10 @@ PLANTED_GLOBAL=""
 # The re-sign, as derm's installer runs it: the identifier is given, so the
 # bytes do not depend on the file's name (T5).
 RESIGN="/usr/bin/codesign --sign - --force --options runtime --identifier node --entitlements"
+# T5's one pin (P-C-1 (d)): derm's own ad hoc signature of the official
+# node, pi_copies.rs NODE_PIN.resigned (its unit test reads these lines).
+PIN_SHA=146f1b4021a343da2a5f05734f2869391ab23e6985d3104bbd60305694c0b043
+PIN_BYTES=113024160
 
 ok() { echo "  pass: $*"; PASSED=$((PASSED + 1)); }
 bad() { echo "  FAIL: $*"; FAILED=$((FAILED + 1)); }
@@ -239,7 +252,40 @@ IV="$(inv)"
 [ -z "$IV" ] && ok "I: the inventory: pi/, its node and package, derm-pi and bin/pi, root:wheel at their modes, no link, no ACL" || bad "I: the inventory: $(echo "$IV" | tr '\n' ' ' | cut -c1-400)"
 N1="$(sha "$LIB/pi/node")"
 note "T5, derm's install on $(sw_vers -productVersion): pi/node sha256 ${N1:-none}, $(stat -f %z "$LIB/pi/node" 2>/dev/null || echo none) bytes"
-[ -n "$N1" ] && [ "$N1" = "$RA" ] && ok "T5: derm's re-sign is the hand re-sign's bytes" || bad "T5: derm's re-sign (${N1:-none}) is not the hand re-sign's ($RA)"
+# P-C-1 (d), review condition 2: this replaces "derm's re-sign is the hand
+# re-sign's bytes" (codesign's bytes differ by image, T5 data in
+# g2b_pc_fix3.md), with: the one pin on every image, codesign --verify
+# --strict, an exec under AMFI, and codesign reading it as the hand re-sign.
+N1B="$(stat -f %z "$LIB/pi/node" 2>/dev/null)"
+[ -n "$N1" ] && [ "$N1" = "$PIN_SHA" ] && [ "$N1B" = "$PIN_BYTES" ] && ok "T5 (d): derm's signed node is the one pin on every image ($PIN_BYTES bytes, sha256 $PIN_SHA) on $(sw_vers -productVersion)" || bad "T5 (d): derm's signed node (${N1B:-none} bytes, ${N1:-none}) is not the one pin ($PIN_BYTES, $PIN_SHA)"
+install -o root -g wheel -m 0755 "$DERM_CI_TESTS" "$S/derm-tests"
+lim 300 env -i DERM_TEST_HOME=record DERM_PI_OFFICIAL_NODE="$S/official/node" "$S/derm-tests" --ignored --exact agents::macos::pi_copies::tests::d_ci_the_official_node_signs_to_the_pin --nocapture >"$S/dsign" 2>&1; rc=$?
+grep "derm's signature of the official node" "$S/dsign" | sed 's/^/    /'
+[ "$rc" = 0 ] && ok "T5 (d): the test binary's signer gives the pin from the official node, with the official page hashes" || bad "T5 (d): the signer's unit row (exit $rc): $(grep -E 'panicked|left|right|signature of' "$S/dsign" | head -4 | tr '\n' ' ' | cut -c1-400)"
+if [ -f "$LIB/pi/node" ] && cs --verify --strict --verbose=4 "$LIB/pi/node" >"$S/verify" 2>&1; then
+	ok "T5 (d): codesign --verify --strict passes derm's signature ($(tail -1 "$S/verify"))"
+else
+	bad "T5 (d): codesign --verify --strict: $(tail -3 "$S/verify" 2>/dev/null | tr '\n' ' ' | cut -c1-300)"
+fi
+SIP="$(lim 30 csrutil status 2>&1 | head -1 | sed 's/.*: //')"
+r="$(asl 60 "$LIB/pi/node" -e 'console.log(process.version, [1,2,3].map(x => x * 14).join(","))' 2>&1)"
+[ "$r" = "v22.23.5 14,28,42" ] && ok "T5 (d): derm's signed node execs under AMFI as the runner's user (SIP: $SIP)" || bad "T5 (d): derm's signed node did not run (SIP: $SIP): $(echo "$r" | head -2 | tr '\n' ' ' | cut -c1-300)"
+r="$(asl 60 "$S/resign-a/node" -e 'console.log(process.version)' 2>&1)"
+[ "$r" = "v22.23.5" ] && ok "T5 (d) control: the hand re-sign execs here too" || bad "T5 (d) control: the hand re-sign did not run: $(echo "$r" | head -2 | tr '\n' ' ' | cut -c1-300)"
+# What codesign reads of each: the same identifier, flags, runtime
+# version and entitlements (the page size and the bytes may differ).
+cread() {
+	cs -dv --verbose=4 "$1" 2>&1 | grep -E '^(Identifier|Format|TeamIdentifier|Runtime Version)=|flags=' | sed -E 's/^CodeDirectory v=[0-9a-f]+ size=[0-9]+ //; s/ hashes=[0-9+]+ location=embedded//'
+	cs -d --entitlements - --xml "$1" 2>/dev/null | plutil -convert xml1 -o - - 2>/dev/null
+}
+cread "$LIB/pi/node" >"$S/read-d" 2>&1
+cread "$S/resign-a/node" >"$S/read-h" 2>&1
+sed 's/^/    derm: /' "$S/read-d" | head -12
+if [ -s "$S/read-d" ] && grep -q 'flags=0x10002(adhoc,runtime)' "$S/read-d" && cmp -s "$S/read-d" "$S/read-h"; then
+	ok "T5 (d): codesign reads derm's signature as it reads the hand re-sign (identifier, flags, runtime version, entitlements)"
+else
+	bad "T5 (d): codesign reads them differently: $(diff "$S/read-h" "$S/read-d" 2>&1 | head -6 | tr '\n' ' ' | cut -c1-400)"
+fi
 cs -dv "$LIB/pi/node" 2>&1 | grep -q 'flags=0x10002(adhoc,runtime)' && ok "I: Pi's node is ad hoc with the hardened runtime (codesign)" || bad "I: Pi's node's flags: $(cs -dv "$LIB/pi/node" 2>&1 | grep -m1 flags= || echo none)"
 if [ -f "$LIB/pi/node" ] && ! cs -d --entitlements - --xml "$LIB/pi/node" 2>/dev/null | grep -q get-task-allow; then ok "I: Pi's node carries no get-task-allow (codesign)"; else bad "I: Pi's node carries get-task-allow, or is not there"; fi
 derm macos-pi-check >"$S/check" 2>&1; rc=$?
@@ -256,9 +302,15 @@ ROW="T8"
 refuse() { # what grep-for change-command...
 	local what="$1" want="$2"; shift 2
 	ROW="$what"
-	lim 300 "$@" >/dev/null 2>&1
-	derm macos-pi-check >"$S/check" 2>&1; local rc=$?
-	if [ "$rc" != 0 ] && grep -q "$want" "$S/check"; then ok "$what: refused ($(head -1 "$S/check" | cut -c1-200))"; else bad "$what: exit $rc: $(head -2 "$S/check" | tr '\n' ' ' | cut -c1-300)"; fi
+	# A change that could not be made (nothing installed) fails the row: it
+	# never passes by accident, and it leaves nothing behind (fix round 3's
+	# stray bin/pi, which S1 then hit as "Permission denied").
+	if ! lim 300 "$@" >/dev/null 2>&1; then
+		bad "$what: the change could not be made (is Pi installed?)"
+	else
+		derm macos-pi-check >"$S/check" 2>&1; local rc=$?
+		if [ "$rc" != 0 ] && grep -q "$want" "$S/check"; then ok "$what: refused ($(head -1 "$S/check" | cut -c1-200))"; else bad "$what: exit $rc: $(head -2 "$S/check" | tr '\n' ' ' | cut -c1-300)"; fi
+	fi
 	derm macos-pi-place "$CACHE" >/dev/null 2>&1
 }
 refuse "T8: the official node (get-task-allow) at Pi's path" "get-task-allow" install -o root -g wheel -m 0755 "$S/official/node" "$LIB/pi/node"
@@ -266,7 +318,7 @@ refuse "line 11: Pi's node, re-signed with get-task-allow kept" "get-task-allow"
 refuse "line 11: Pi's node without the hardened runtime" "hardened runtime" sh -c "cp '$S/official/node' '$LIB/pi/node' && codesign --sign - --force --identifier node --entitlements '$S/pc-ents.plist' '$LIB/pi/node'"
 refuse "line 11: a byte of Pi's package changed" "pi/pkg" sh -c "printf x >>'$LIB/pi/pkg/package.json'"
 refuse "line 11: a byte of derm-pi changed" "derm-pi" sh -c "printf x >>'$LIB/derm-pi/extensions/gate.ts'"
-refuse "line 11: the wrapper changed" "bin/pi" sh -c "printf '\n' >>'$LIB/bin/pi'"
+refuse "line 11: the wrapper changed" "bin/pi" sh -c "[ -f '$LIB/bin/pi' ] && printf '\n' >>'$LIB/bin/pi'"
 refuse "line 11: a link in Pi's package" "pi/pkg" sh -c "ln -s /etc/passwd '$LIB/pi/pkg/x'"
 ROW="line 11: the put-back"
 derm macos-pi-check >"$S/check" 2>&1 && ok "line 11: derm's install puts each part back and the check passes" || bad "line 11: after the put-back: $(head -2 "$S/check" | tr '\n' ' ' | cut -c1-300)"

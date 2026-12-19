@@ -1118,3 +1118,380 @@ fn h1_pis_own_files_are_still_checked_against_pis_tree() {
         .unwrap_err()
         .contains("is not Pi 1.6.0's pinned package"));
 }
+
+// P-C-1, option (d) (the driver's call of 19 Dec 2026, `auto_repin_suite.md`
+// "Decided for you" item 1): derm writes Pi's node's ad hoc signature
+// itself, so its bytes depend only on the pinned official node and derm's
+// code, and one sha256 holds on every macOS build. Layouts from
+// `osfmk/kern/cs_blobs.h` at xnu-12377.121.6 (CS_SuperBlob, CS_BlobIndex,
+// CS_CodeDirectory up to CS_SUPPORTSRUNTIME) and `mach-o/loader.h`; what
+// AMFI checks of them from `bsd/kern/ubc_subr.c` at the same tag
+// (`cs_validate_codedirectory`, `cs_validate_csblob`, the entitlement slot
+// hashes in `csblob_get_entitlements` and `csblob_get_der_entitlements`).
+// The red ran against stubs that return nothing or "not built yet".
+
+/// The pin T5 now names: derm's own signature of the official node (V: an
+/// independent prototype of the same layout, run on Linux on nodejs.org's
+/// node 22.23.5 darwin-arm64, `g2b_pc1d.md`; the Rust signer must give the
+/// same bytes, and `d_ci_the_official_node_signs_to_the_pin` checks it on
+/// both macOS images).
+const D_PIN: (u64, &str) = (
+    113_024_160,
+    "146f1b4021a343da2a5f05734f2869391ab23e6985d3104bbd60305694c0b043",
+);
+
+fn be(b: &[u8], at: usize) -> u32 {
+    u32::from_be_bytes(b[at..at + 4].try_into().unwrap())
+}
+fn be64(b: &[u8], at: usize) -> u64 {
+    u64::from_be_bytes(b[at..at + 8].try_into().unwrap())
+}
+fn le(b: &[u8], at: usize) -> u32 {
+    u32::from_le_bytes(b[at..at + 4].try_into().unwrap())
+}
+fn sha(b: &[u8]) -> Vec<u8> {
+    use sha2::{Digest, Sha256};
+    Sha256::digest(b).to_vec()
+}
+
+/// A small thin arm64 MH_EXECUTE (`mach-o/loader.h`): `__TEXT` is
+/// `[0, text)`, `__LINKEDIT` runs from `text` to the file's end,
+/// LC_BUILD_VERSION names macOS with SDK 15.0, and LC_CODE_SIGNATURE is
+/// `(code, alloc)` holding `old`, zero-padded. The code bytes are a fixed
+/// pseudo-random run, so the hashes are not of zeros.
+fn small_macho(text: u64, code: u64, alloc: u64, old: &[u8]) -> Vec<u8> {
+    let mut v = Vec::new();
+    let w32 = |v: &mut Vec<u8>, x: u32| v.extend_from_slice(&x.to_le_bytes());
+    let w64 = |v: &mut Vec<u8>, x: u64| v.extend_from_slice(&x.to_le_bytes());
+    let seg = |v: &mut Vec<u8>, name: &str, vmaddr: u64, vmsize: u64, off: u64, size: u64| {
+        w32(v, 0x19);
+        w32(v, 72);
+        let mut n = [0u8; 16];
+        n[..name.len()].copy_from_slice(name.as_bytes());
+        v.extend_from_slice(&n);
+        for x in [vmaddr, vmsize, off, size] {
+            w64(v, x);
+        }
+        for x in [5u32, 5, 0, 0] {
+            w32(v, x);
+        }
+    };
+    for x in [
+        0xfeed_facf_u32,
+        0x0100_000c,
+        0,
+        2,
+        4,
+        72 + 72 + 24 + 16,
+        0x0020_0085,
+        0,
+    ] {
+        w32(&mut v, x);
+    }
+    seg(&mut v, "__TEXT", 0x1_0000_0000, text, 0, text);
+    let le_size = code + alloc - text;
+    seg(
+        &mut v,
+        "__LINKEDIT",
+        0x1_0000_0000 + text,
+        le_size.div_ceil(0x4000) * 0x4000,
+        text,
+        le_size,
+    );
+    for x in [0x32u32, 24, 1, 0x000b_0000, 0x000f_0000, 0] {
+        w32(&mut v, x);
+    }
+    for x in [0x1du32, 16, code as u32, alloc as u32] {
+        w32(&mut v, x);
+    }
+    let mut x: u32 = 0x2545_f491;
+    while (v.len() as u64) < code {
+        x ^= x << 13;
+        x ^= x >> 17;
+        x ^= x << 5;
+        v.push(x as u8);
+    }
+    v.extend_from_slice(old);
+    v.resize((code + alloc) as usize, 0);
+    v
+}
+
+/// A signed file read independently: the code limit, the CodeDirectory,
+/// and every blob by slot.
+type Signed = (usize, Vec<u8>, Vec<(u32, Vec<u8>)>);
+fn read_signed(b: &[u8]) -> Signed {
+    let ncmds = le(b, 16) as usize;
+    let mut off = 32;
+    let mut cs = None;
+    for _ in 0..ncmds {
+        if le(b, off) == 0x1d {
+            cs = Some((le(b, off + 8) as usize, le(b, off + 12) as usize));
+        }
+        off += le(b, off + 4) as usize;
+    }
+    let (dataoff, datasize) = cs.unwrap();
+    assert_eq!(dataoff + datasize, b.len(), "the signature ends the file");
+    let sb = &b[dataoff..];
+    assert_eq!(be(sb, 0), 0xfade_0cc0);
+    let len = be(sb, 4) as usize;
+    assert!(
+        sb[len..].iter().all(|x| *x == 0),
+        "zeros after the SuperBlob"
+    );
+    let parts = blobs(&sb[..len]);
+    let cd = parts.iter().find(|(t, _)| *t == 0).unwrap().1.clone();
+    (dataoff, cd, parts)
+}
+
+#[test]
+fn d_der_of_the_official_set_is_the_official_nodes_der_blob() {
+    // V: Apple's encoding, as the real node's DER blob (slot 7) has it:
+    // [APPLICATION 16] { INTEGER 1, [CONTEXT 16] { SEQUENCE { UTF8String
+    // key, BOOLEAN true } ... } }, keys in byte order.
+    let real = blobs(SIG).into_iter().find(|(t, _)| *t == 7).unwrap().1;
+    assert_eq!(der_of(&OFFICIAL_ENTITLEMENTS), real[8..].to_vec());
+}
+
+#[test]
+fn d_the_signers_der_is_the_official_set_less_get_task_allow() {
+    let less: Vec<&str> = OFFICIAL_ENTITLEMENTS
+        .iter()
+        .copied()
+        .filter(|k| *k != GET_TASK_ALLOW)
+        .collect();
+    let d = entitlements_der();
+    assert_eq!(d, der_of(&less));
+    assert!(!d
+        .windows(GET_TASK_ALLOW.len())
+        .any(|w| w == GET_TASK_ALLOW.as_bytes()));
+    for k in &less {
+        assert!(d.windows(k.len()).any(|w| w == k.as_bytes()), "{k}");
+    }
+    // DER's short lengths (one key; the official set above needs the
+    // two-byte form).
+    assert_eq!(
+        &der_of(&["a"])[..],
+        &[
+            0x70, 0x0e, 0x02, 0x01, 0x01, 0xb0, 0x09, 0x30, 0x07, 0x0c, 0x01, b'a', 0x01, 0x01,
+            0xff
+        ]
+    );
+}
+
+#[test]
+fn d_derm_signs_a_mach_o_ad_hoc_with_the_hardened_runtime_and_its_entitlements() {
+    let d = dir();
+    let p = d.0.join("node");
+    // The real node's Developer ID signature (page hashes cut) as the old
+    // one, as in the official binary.
+    let (text, code, alloc) = (0x4000u64, 0x5230u64, 0x4000u64);
+    let before = small_macho(text, code, alloc, SIG);
+    put(&p, &before, 0o755);
+    adhoc_sign(&p).unwrap();
+    let b = std::fs::read(&p).unwrap();
+    // The code is untouched, the file keeps its size and header: the
+    // signature takes the space the old one had (load commands unchanged).
+    assert_eq!(b.len(), before.len());
+    assert_eq!(&b[..code as usize], &before[..code as usize]);
+    let (limit, cd, parts) = read_signed(&b);
+    assert_eq!(limit, code as usize);
+    // The blobs, in slot order, as codesign writes an ad hoc signature
+    // with entitlements: CodeDirectory, an empty requirement set, XML and
+    // DER entitlements, and an empty CMS wrapper.
+    let types: Vec<u32> = parts.iter().map(|(t, _)| *t).collect();
+    assert_eq!(types, vec![0, 2, 5, 7, 0x10000]);
+    let by = |t: u32| parts.iter().find(|(x, _)| *x == t).unwrap().1.clone();
+    assert_eq!(by(2), vec![0xfa, 0xde, 0x0c, 0x01, 0, 0, 0, 12, 0, 0, 0, 0]);
+    assert_eq!(by(5), xml_blob(&entitlements_plist()));
+    let mut der = vec![0xfa, 0xde, 0x71, 0x72];
+    der.extend_from_slice(&((entitlements_der().len() + 8) as u32).to_be_bytes());
+    der.extend_from_slice(&entitlements_der());
+    assert_eq!(by(7), der);
+    assert_eq!(by(0x10000), vec![0xfa, 0xde, 0x0b, 0x01, 0, 0, 0, 8]);
+    // The CodeDirectory: CS_SUPPORTSRUNTIME's layout, the official's
+    // fields but ad hoc (no team, CS_ADHOC | CS_RUNTIME, no
+    // CS_LINKER_SIGNED).
+    assert_eq!(be(&cd, 0), 0xfade_0c02);
+    assert_eq!(be(&cd, 8), 0x20500, "version");
+    assert_eq!(be(&cd, 12), CS_ADHOC | CS_RUNTIME, "flags");
+    let (hash_off, ident_off) = (be(&cd, 16) as usize, be(&cd, 20) as usize);
+    assert_eq!(ident_off, 96);
+    assert_eq!(&cd[96..101], b"node\0");
+    assert_eq!(be(&cd, 24), 7, "nSpecialSlots");
+    let n = code.div_ceil(4096) as usize;
+    assert_eq!(be(&cd, 28) as usize, n, "nCodeSlots");
+    assert_eq!(be(&cd, 32) as u64, code, "codeLimit");
+    assert_eq!(
+        &cd[36..40],
+        &[32, 2, 0, 12],
+        "hashSize, hashType, platform, pageSize"
+    );
+    assert_eq!(be(&cd, 40), 0, "spare2");
+    assert_eq!(be(&cd, 44), 0, "scatterOffset");
+    assert_eq!(be(&cd, 48), 0, "teamOffset: none, ad hoc");
+    assert_eq!(be(&cd, 52), 0, "spare3");
+    assert_eq!(be64(&cd, 56), 0, "codeLimit64");
+    assert_eq!(be64(&cd, 64), 0, "execSegBase");
+    assert_eq!(be64(&cd, 72), text, "execSegLimit: __TEXT's size");
+    assert_eq!(be64(&cd, 80), 1, "execSegFlags: CS_EXECSEG_MAIN_BINARY");
+    assert_eq!(be(&cd, 88), 0x000f_0000, "runtime: the SDK version");
+    assert_eq!(be(&cd, 92), 0, "preEncryptOffset");
+    assert_eq!(hash_off, 96 + 5 + 7 * 32);
+    assert_eq!(cd.len(), hash_off + 32 * n);
+    // Special slots: 2, 5 and 7 are their blobs' sha256, the rest zero.
+    for s in 1..=7usize {
+        let h = &cd[hash_off - 32 * s..hash_off - 32 * (s - 1)];
+        let want = match s {
+            2 => sha(&by(2)),
+            5 => sha(&by(5)),
+            7 => sha(&by(7)),
+            _ => vec![0; 32],
+        };
+        assert_eq!(h, &want[..], "special slot {s}");
+    }
+    // Each code page's sha256, the last one short.
+    for i in 0..n {
+        let page = &b[i * 4096..((i + 1) * 4096).min(code as usize)];
+        assert_eq!(
+            &cd[hash_off + 32 * i..hash_off + 32 * (i + 1)],
+            &sha(page)[..],
+            "page {i}"
+        );
+    }
+    // derm's own start check reads it as Pi's node may be.
+    let f = std::fs::File::open(&p).unwrap();
+    signature_ok(&signature(&f, f.metadata().unwrap().len()).unwrap()).unwrap();
+}
+
+#[test]
+fn d_the_signature_depends_on_the_bytes_only_and_signing_again_changes_nothing() {
+    let d = dir();
+    let before = small_macho(0x4000, 0x6010, 0x4000, SIG);
+    let (a, b) = (d.0.join("node"), d.0.join("elsewhere-named"));
+    put(&a, &before, 0o755);
+    put(&b, &before, 0o700);
+    adhoc_sign(&a).unwrap();
+    adhoc_sign(&b).unwrap();
+    let once = std::fs::read(&a).unwrap();
+    assert_ne!(once, before);
+    assert_eq!(once, std::fs::read(&b).unwrap());
+    adhoc_sign(&a).unwrap();
+    assert_eq!(once, std::fs::read(&a).unwrap());
+    // An old signature of zeros gives the same: nothing of it is kept.
+    let c = d.0.join("zeros");
+    put(&c, &small_macho(0x4000, 0x6010, 0x4000, &[]), 0o755);
+    adhoc_sign(&c).unwrap();
+    assert_eq!(once, std::fs::read(&c).unwrap());
+}
+
+#[test]
+fn d_a_mach_o_derm_cannot_sign_is_refused_and_left_as_it_was() {
+    let d = dir();
+    let good = small_macho(0x4000, 0x5230, 0x4000, SIG);
+    let le_patch = |mut b: Vec<u8>, at: usize, x: u32| {
+        b[at..at + 4].copy_from_slice(&x.to_le_bytes());
+        b
+    };
+    // Offsets in small_macho: header 32, __TEXT 32..104, __LINKEDIT
+    // 104..176, LC_BUILD_VERSION 176..200, LC_CODE_SIGNATURE 200..216.
+    let cases: Vec<(&str, Vec<u8>)> = vec![
+        ("not a Mach-O", b"#!/bin/sh\n".to_vec()),
+        ("x86_64", le_patch(good.clone(), 4, 0x0100_0007)),
+        ("a fat file", le_patch(good.clone(), 0, 0xbeba_feca)),
+        ("a dylib", le_patch(good.clone(), 12, 6)),
+        ("no LC_CODE_SIGNATURE", le_patch(good.clone(), 200, 0x26)),
+        ("no LC_BUILD_VERSION", le_patch(good.clone(), 176, 0x26)),
+        ("no __TEXT", {
+            let mut b = good.clone();
+            b[40..46].copy_from_slice(b"__TEXX");
+            b
+        }),
+        ("the signature not at the end", {
+            let mut b = good.clone();
+            b.extend_from_slice(&[0; 16]);
+            b
+        }),
+        (
+            "a code limit not 16-aligned",
+            le_patch(good.clone(), 208, 0x5231),
+        ),
+        (
+            "too little room for derm's signature",
+            small_macho(0x4000, 0x5230, 0x400, &[]),
+        ),
+        ("__LINKEDIT not ending at the signature's end", {
+            let mut b = good.clone();
+            let v = u64::from_le_bytes(b[152..160].try_into().unwrap()) - 16;
+            b[152..160].copy_from_slice(&v.to_le_bytes());
+            b
+        }),
+    ];
+    for (what, bytes) in cases {
+        let p = d.0.join("node");
+        put(&p, &bytes, 0o755);
+        assert!(adhoc_sign(&p).is_err(), "{what}: signed");
+        assert_eq!(std::fs::read(&p).unwrap(), bytes, "{what}: changed");
+    }
+}
+
+#[test]
+fn d_t5_the_pin_is_derms_own_signature_of_the_official_node() {
+    // T5: "one recorded sha256, checked by G2a's pin check". With derm's
+    // signer it is one value on every macOS build: the official node's
+    // bytes up to its code limit, unchanged, and derm's signature in the
+    // space the official one had (so the size is the official binary's).
+    assert_eq!(NODE_PIN.resigned, Some(D_PIN));
+    assert_eq!(D_PIN.0, NODE_PIN.bin_bytes);
+    // root-macos-pi.sh compares each image's installed node with the same
+    // value (condition 1 of the review: one sha256 across images).
+    let script = include_str!("../../../../../scripts/auto/ci/root-macos-pi.sh");
+    assert!(
+        script.contains(&format!("PIN_SHA={}\n", D_PIN.1)),
+        "root-macos-pi.sh names another pin"
+    );
+    assert!(script.contains(&format!("PIN_BYTES={}\n", D_PIN.0)));
+}
+
+/// root-macos's T5 row (`root-macos-pi.sh`), and here on Linux by hand:
+/// derm's signer on the official node (`DERM_PI_OFFICIAL_NODE`, checked
+/// against its pin first) gives [`NODE_PIN`]'s `resigned`. It writes only
+/// a copy in a temp folder.
+#[test]
+#[ignore = "needs the official node binary: root-macos-pi.sh runs it on both images"]
+fn d_ci_the_official_node_signs_to_the_pin() {
+    let src = std::env::var("DERM_PI_OFFICIAL_NODE").expect("DERM_PI_OFFICIAL_NODE is not set");
+    let b = std::fs::read(&src).unwrap();
+    assert_eq!(
+        (b.len() as u64, sha256_hex(&b)),
+        (NODE_PIN.bin_bytes, NODE_PIN.bin_sha256.to_string())
+    );
+    let d = dir();
+    let p = d.0.join("node");
+    put(&p, &b, 0o755);
+    adhoc_sign(&p).unwrap();
+    let s = std::fs::read(&p).unwrap();
+    let got = (s.len() as u64, sha256_hex(&s));
+    println!(
+        "derm's signature of the official node: {} bytes, sha256 {}",
+        got.0, got.1
+    );
+    assert_eq!(Some((got.0, got.1.as_str())), NODE_PIN.resigned);
+    // Its code pages are the official's: derm's page hashes equal the
+    // official CodeDirectory's (the header is not changed).
+    let official_cd = {
+        let ncmds = le(&b, 16) as usize;
+        let mut off = 32;
+        let mut cs = (0, 0);
+        for _ in 0..ncmds {
+            if le(&b, off) == 0x1d {
+                cs = (le(&b, off + 8) as usize, le(&b, off + 12) as usize);
+            }
+            off += le(&b, off + 4) as usize;
+        }
+        let sb = &b[cs.0..cs.0 + cs.1];
+        blobs(sb).into_iter().find(|(t, _)| *t == 0).unwrap().1
+    };
+    let (_, cd, _) = read_signed(&s);
+    let hashes = |c: &[u8]| c[be(c, 16) as usize..].to_vec();
+    assert_eq!(hashes(&cd), hashes(&official_cd));
+}

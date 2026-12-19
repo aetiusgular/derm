@@ -710,6 +710,27 @@ pub(crate) fn signature(f: &std::fs::File, len: u64) -> Result<Signature, String
     parse_superblob(&read(off, size as usize)?)
 }
 
+/// P-C-1 (d): the DER entitlements blob's payload for `keys`, each `true`.
+/// Red: not built yet (G2b P-C-1 (d) red).
+#[cfg_attr(not(test), allow(dead_code))]
+pub(crate) fn der_of(_keys: &[&str]) -> Vec<u8> {
+    Vec::new()
+}
+
+/// P-C-1 (d): [`der_of`] the official set less [`GET_TASK_ALLOW`].
+/// Red: not built yet.
+#[cfg_attr(not(test), allow(dead_code))]
+pub(crate) fn entitlements_der() -> Vec<u8> {
+    Vec::new()
+}
+
+/// P-C-1 (d): derm's own ad hoc signature of the Mach-O at `path`, in
+/// place. Red: not built yet.
+#[cfg_attr(not(test), allow(dead_code))]
+pub(crate) fn adhoc_sign(_path: &Path) -> Result<(), String> {
+    Err("derm's ad hoc signer is not built yet (G2b P-C-1 (d) red)".into())
+}
+
 /// The installed wrapper, node, package and derm-pi under `lib`
 /// (`/usr/local/lib/derm` outside tests), each its pin; `Err` names the
 /// first that is not, after "no pinned copy of pi" (G2a's words for Pi
