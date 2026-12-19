@@ -9,8 +9,9 @@
 //!   pinned by its tarball and the official binary, then re-signed ad hoc
 //!   with the hardened runtime and the official entitlements less
 //!   `com.apple.security.get-task-allow` ([`entitlements_plist`]; PI-4t
-//!   part 2), and the re-signed bytes pinned too ([`NODE_PIN`]'s
-//!   `resigned`, from T5's runs).
+//!   part 2), by derm itself ([`adhoc_sign`], P-C-1 (d): no `codesign`,
+//!   so the bytes are the same on every Mac), and the re-signed bytes
+//!   pinned too ([`NODE_PIN`]'s `resigned`, T5).
 //! - derm-pi, `DERM_PI`, from the bytes this derm carries
 //!   ([`DERM_PI_FILES`]), so the copy and the derm that checks it agree.
 //! - The wrapper, `PI_WRAPPER`: `#!` names Pi's node with
@@ -63,8 +64,9 @@ pub(crate) struct NodePin {
     pub bin_bytes: u64,
     pub bin_sha256: &'static str,
     pub version: &'static str,
-    /// The re-signed binary's size and sha256 (T5), when one re-sign gives
-    /// the same bytes on both CI images; `None` refuses every Pi start.
+    /// The re-signed binary's size and sha256 (T5): derm's own ad hoc
+    /// signature of the official binary ([`adhoc_sign`], P-C-1 (d)), one
+    /// value on every macOS build; `None` refuses every Pi start.
     pub resigned: Option<(u64, &'static str)>,
 }
 
@@ -79,7 +81,13 @@ pub(crate) const NODE_PIN: NodePin = NodePin {
     bin_bytes: 113_024_160,
     bin_sha256: "ff9365ccf73e95b7ac69867418124973addde63043650c0db96bd6a722c53cd8",
     version: "22.23.5",
-    resigned: None,
+    // P-C-1 (d): derm's own signature of the binary above ([`adhoc_sign`]),
+    // the same on every Mac (V: the Rust signer and an independent
+    // prototype give these bytes on Linux; `g2b_pc1d.md`).
+    resigned: Some((
+        113_024_160,
+        "146f1b4021a343da2a5f05734f2869391ab23e6985d3104bbd60305694c0b043",
+    )),
 };
 
 /// A package installed as a tree.
@@ -710,25 +718,329 @@ pub(crate) fn signature(f: &std::fs::File, len: u64) -> Result<Signature, String
     parse_superblob(&read(off, size as usize)?)
 }
 
-/// P-C-1 (d): the DER entitlements blob's payload for `keys`, each `true`.
-/// Red: not built yet (G2b P-C-1 (d) red).
-#[cfg_attr(not(test), allow(dead_code))]
-pub(crate) fn der_of(_keys: &[&str]) -> Vec<u8> {
-    Vec::new()
+// P-C-1, option (d) (the driver's call of 19 Dec 2026, after a separate
+// review agreed; `auto_repin_suite.md` "Decided for you" item 1): derm
+// writes Pi's node's ad hoc signature itself instead of running
+// `codesign`, whose bytes differ between macOS builds (T5's data: 112348880
+// bytes `acd22ed3…` on macOS 27.0.1, 112366880 bytes `c66b8591…` on 26.7.3).
+// An ad hoc signature carries no CMS and no time, so derm's depends only on
+// the pinned official node and this code: one sha256 on every Mac.
+//
+// The layout (V by read, `osfmk/kern/cs_blobs.h` at xnu-12377.121.6, and
+// the official node's own signature, which Apple's `codesign` wrote): a
+// SuperBlob of a CodeDirectory (slot 0), the requirement set (2), the XML
+// (5) and DER (7) entitlements, and the CMS wrapper (0x10000, empty: ad
+// hoc), in that order. The CodeDirectory is the official one's version
+// (0x20500, CS_SUPPORTSRUNTIME) and fields (4 KiB SHA-256 pages up to the
+// code limit, seven special slots, execSeg = `__TEXT` with
+// CS_EXECSEG_MAIN_BINARY, runtime = the SDK version, no scatter, no
+// platform), with CS_ADHOC | CS_RUNTIME and no team. Prior art for each
+// choice: apple-codesign 0.29.0 (`macho_signing.rs`: ad hoc = no signing
+// key, "Always emit a RequirementSet blob, even if empty",
+// `create_empty_cms_signature`, the runtime from the SDK version, 4096-byte
+// pages, LINKER_SIGNED dropped; `plist_der.rs`: keys in sorted order).
+//
+// It writes into the space the old signature had (LC_CODE_SIGNATURE's
+// `datasize`), zero-padded, so the header and every code page are the
+// official binary's and derm's page hashes equal the official
+// CodeDirectory's (the official node itself carries 9,013 zero bytes after
+// its SuperBlob). What it cannot sign that way it refuses, before writing.
+
+const CSMAGIC_REQUIREMENTS: u32 = 0xfade_0c01;
+const CSMAGIC_BLOBWRAPPER: u32 = 0xfade_0b01;
+/// `CS_ADHOC` and `CS_RUNTIME` (`cs_blobs.h:37`, `:54`).
+const ADHOC_FLAGS: u32 = 0x0000_0002 | CS_RUNTIME;
+/// `CS_SUPPORTSRUNTIME` (`cs_blobs.h:107`): the CodeDirectory's header is
+/// 96 bytes, up to `preEncryptOffset`.
+const CD_VERSION: u32 = 0x20500;
+const CD_HEADER: usize = 96;
+/// `CS_HASHTYPE_SHA256` and its size; 4 KiB pages (xnu takes 12 or the
+/// kernel's own shift, `ubc_subr.c` `cs_validate_codedirectory`).
+const CS_HASHTYPE_SHA256: u8 = 2;
+const HASH: usize = 32;
+const PAGE_SHIFT: u8 = 12;
+/// `CSSLOT_DER_ENTITLEMENTS`, the highest special slot derm writes.
+const SPECIAL_SLOTS: usize = 7;
+/// `CS_EXECSEG_MAIN_BINARY` (`cs_blobs.h:80`).
+const EXECSEG_MAIN_BINARY: u64 = 1;
+/// `mach-o/loader.h`.
+const MH_EXECUTE: u32 = 2;
+const LC_SEGMENT_64: u32 = 0x19;
+const LC_BUILD_VERSION: u32 = 0x32;
+
+/// A DER length (X.690 8.1.3: the short form below 128, else the fewest
+/// bytes).
+fn der_len(n: usize, out: &mut Vec<u8>) {
+    if n < 0x80 {
+        out.push(n as u8);
+        return;
+    }
+    let b = n.to_be_bytes();
+    let skip = b.iter().take_while(|x| **x == 0).count();
+    out.push(0x80 | (b.len() - skip) as u8);
+    out.extend_from_slice(&b[skip..]);
+}
+fn der_tlv(tag: u8, v: &[u8]) -> Vec<u8> {
+    let mut out = vec![tag];
+    der_len(v.len(), &mut out);
+    out.extend_from_slice(v);
+    out
 }
 
-/// P-C-1 (d): [`der_of`] the official set less [`GET_TASK_ALLOW`].
-/// Red: not built yet.
-#[cfg_attr(not(test), allow(dead_code))]
+/// The DER entitlements blob's payload for `keys`, each `true`, as Apple
+/// encodes it (V: byte for byte the official node's slot 7 for its six
+/// keys): `[APPLICATION 16] { INTEGER 1, [CONTEXT 16] { SEQUENCE {
+/// UTF8String key, BOOLEAN true } ... } }`, the keys in byte order.
+pub(crate) fn der_of(keys: &[&str]) -> Vec<u8> {
+    let mut ks = keys.to_vec();
+    ks.sort_unstable();
+    let mut body = Vec::new();
+    for k in ks {
+        let mut pair = der_tlv(0x0c, k.as_bytes());
+        pair.extend_from_slice(&[0x01, 0x01, 0xff]);
+        body.extend(der_tlv(0x30, &pair));
+    }
+    let mut inner = vec![0x02, 0x01, 0x01];
+    inner.extend(der_tlv(0xb0, &body));
+    der_tlv(0x70, &inner)
+}
+
+/// [`der_of`] the official set less [`GET_TASK_ALLOW`]: the same keys as
+/// [`entitlements_plist`].
 pub(crate) fn entitlements_der() -> Vec<u8> {
-    Vec::new()
+    let keys: Vec<&str> = OFFICIAL_ENTITLEMENTS
+        .iter()
+        .copied()
+        .filter(|k| *k != GET_TASK_ALLOW)
+        .collect();
+    der_of(&keys)
 }
 
-/// P-C-1 (d): derm's own ad hoc signature of the Mach-O at `path`, in
-/// place. Red: not built yet.
-#[cfg_attr(not(test), allow(dead_code))]
-pub(crate) fn adhoc_sign(_path: &Path) -> Result<(), String> {
-    Err("derm's ad hoc signer is not built yet (G2b P-C-1 (d) red)".into())
+fn blob(magic: u32, payload: &[u8]) -> Vec<u8> {
+    let mut v = magic.to_be_bytes().to_vec();
+    v.extend_from_slice(&((payload.len() + 8) as u32).to_be_bytes());
+    v.extend_from_slice(payload);
+    v
+}
+
+/// What derm's signer reads of a Mach-O's header: the code limit and the
+/// space the signature has, `__TEXT`'s size, and the SDK version.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct SignLayout {
+    dataoff: u64,
+    datasize: u64,
+    text_size: u64,
+    sdk: u32,
+}
+
+/// The header derm signs: a thin arm64 MH_EXECUTE with one `__TEXT` at
+/// file offset 0, one `__LINKEDIT`, one LC_BUILD_VERSION and one
+/// LC_CODE_SIGNATURE, whose space starts 16-aligned after the load
+/// commands and ends both `__LINKEDIT` and the file (`len` bytes). Anything
+/// else is refused.
+fn sign_layout(head: &[u8], len: u64) -> Result<SignLayout, String> {
+    let bad = |w: &str| Err(format!("derm does not sign this file: {w}"));
+    let (need, Some((dataoff, datasize))) = code_signature_range(head)? else {
+        return bad("its header is short");
+    };
+    if le32(head, 12) != Some(MH_EXECUTE) {
+        return bad("not an executable");
+    }
+    let ncmds = le32(head, 16).unwrap_or(0) as usize;
+    let le64 = |at: usize| {
+        head.get(at..at + 8)
+            .map(|s| u64::from_le_bytes([s[0], s[1], s[2], s[3], s[4], s[5], s[6], s[7]]))
+    };
+    let (mut text, mut linkedit, mut sdk) = (None, None, None);
+    let mut off = 32;
+    for _ in 0..ncmds {
+        let (Some(cmd), Some(size)) = (le32(head, off), le32(head, off + 4)) else {
+            return bad("a load command past the header");
+        };
+        match cmd {
+            LC_SEGMENT_64 if size >= 72 => {
+                let name = &head[off + 8..off + 24];
+                let seg = (le64(off + 40).unwrap_or(0), le64(off + 48).unwrap_or(0));
+                let slot = if name == b"__TEXT\0\0\0\0\0\0\0\0\0\0" {
+                    &mut text
+                } else if name == b"__LINKEDIT\0\0\0\0\0\0" {
+                    &mut linkedit
+                } else {
+                    off += size as usize;
+                    continue;
+                };
+                if slot.replace(seg).is_some() {
+                    return bad("a segment twice");
+                }
+            }
+            LC_BUILD_VERSION
+                if size >= 24 && sdk.replace(le32(head, off + 16).unwrap_or(0)).is_some() =>
+            {
+                return bad("LC_BUILD_VERSION twice");
+            }
+            _ => {}
+        }
+        off += size as usize;
+    }
+    let (Some((text_off, text_size)), Some((le_off, le_size)), Some(sdk)) = (text, linkedit, sdk)
+    else {
+        return bad("no __TEXT, __LINKEDIT or LC_BUILD_VERSION");
+    };
+    if text_off != 0 || text_size == 0 || text_size > dataoff {
+        return bad("__TEXT is not at the start");
+    }
+    if dataoff % 16 != 0 || dataoff < need as u64 {
+        return bad("its signature's offset");
+    }
+    if dataoff.checked_add(datasize) != Some(len) || le_off.checked_add(le_size) != Some(len) {
+        return bad("its signature does not end __LINKEDIT and the file");
+    }
+    if dataoff > u64::from(u32::MAX) {
+        return bad("over 4 GiB");
+    }
+    Ok(SignLayout {
+        dataoff,
+        datasize,
+        text_size,
+        sdk,
+    })
+}
+
+/// The SuperBlob derm writes for the code `pages` hash (each page's
+/// SHA-256, in order) under `l`, identifier `node`.
+fn adhoc_superblob(l: &SignLayout, pages: &[[u8; HASH]]) -> Vec<u8> {
+    use sha2::{Digest, Sha256};
+    let req = blob(CSMAGIC_REQUIREMENTS, &0u32.to_be_bytes());
+    let xml = blob(
+        CSMAGIC_EMBEDDED_ENTITLEMENTS,
+        entitlements_plist().as_bytes(),
+    );
+    let der = blob(CSMAGIC_EMBEDDED_DER_ENTITLEMENTS, &entitlements_der());
+    let cms = blob(CSMAGIC_BLOBWRAPPER, &[]);
+    let ident = b"node\0";
+    let hash_off = CD_HEADER + ident.len() + SPECIAL_SLOTS * HASH;
+    let cd_len = hash_off + pages.len() * HASH;
+    let mut cd = Vec::with_capacity(cd_len);
+    for x in [
+        CSMAGIC_CODEDIRECTORY,
+        cd_len as u32,
+        CD_VERSION,
+        ADHOC_FLAGS,
+        hash_off as u32,
+        CD_HEADER as u32,
+        SPECIAL_SLOTS as u32,
+        pages.len() as u32,
+        l.dataoff as u32,
+    ] {
+        cd.extend_from_slice(&x.to_be_bytes());
+    }
+    // hashSize, hashType, platform, pageSize; spare2, scatterOffset,
+    // teamOffset, spare3.
+    cd.extend_from_slice(&[HASH as u8, CS_HASHTYPE_SHA256, 0, PAGE_SHIFT]);
+    cd.extend_from_slice(&[0u8; 16]);
+    // codeLimit64, execSegBase, execSegLimit, execSegFlags.
+    for x in [0u64, 0, l.text_size, EXECSEG_MAIN_BINARY] {
+        cd.extend_from_slice(&x.to_be_bytes());
+    }
+    // runtime, preEncryptOffset.
+    cd.extend_from_slice(&l.sdk.to_be_bytes());
+    cd.extend_from_slice(&0u32.to_be_bytes());
+    debug_assert_eq!(cd.len(), CD_HEADER);
+    cd.extend_from_slice(ident);
+    // Special slots, from the highest down to 1; 0 where derm has no blob.
+    for slot in (1..=SPECIAL_SLOTS).rev() {
+        match slot {
+            2 => cd.extend(Sha256::digest(&req)),
+            5 => cd.extend(Sha256::digest(&xml)),
+            7 => cd.extend(Sha256::digest(&der)),
+            _ => cd.extend_from_slice(&[0u8; HASH]),
+        }
+    }
+    for p in pages {
+        cd.extend_from_slice(p);
+    }
+    let parts: [(u32, &[u8]); 5] = [(0, &cd), (2, &req), (5, &xml), (7, &der), (0x10000, &cms)];
+    let mut at = 12 + 8 * parts.len();
+    let total = at + parts.iter().map(|(_, b)| b.len()).sum::<usize>();
+    let mut sb = Vec::with_capacity(total);
+    for x in [CSMAGIC_EMBEDDED_SIGNATURE, total as u32, parts.len() as u32] {
+        sb.extend_from_slice(&x.to_be_bytes());
+    }
+    for (ty, b) in &parts {
+        sb.extend_from_slice(&ty.to_be_bytes());
+        sb.extend_from_slice(&(at as u32).to_be_bytes());
+        at += b.len();
+    }
+    for (_, b) in &parts {
+        sb.extend_from_slice(b);
+    }
+    sb
+}
+
+/// Signs the Mach-O at `path` ad hoc, in place: the hardened runtime, the
+/// identifier `node`, [`entitlements_plist`] and [`entitlements_der`]
+/// (PI-4t part 2), in the space its old signature had. Every check runs
+/// before anything is written; a file it cannot sign is left as it was.
+#[cfg(unix)]
+pub(crate) fn adhoc_sign(path: &Path) -> Result<(), String> {
+    use sha2::{Digest, Sha256};
+    use std::os::unix::fs::{FileExt, OpenOptionsExt};
+    let at = |e: std::io::Error| format!("{}: {e}", path.display());
+    let f = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC)
+        .open(path)
+        .map_err(at)?;
+    let m = f.metadata().map_err(at)?;
+    if !m.is_file() {
+        return Err(format!("{} is not a file", path.display()));
+    }
+    let len = m.len();
+    let read = |off: u64, n: usize| -> Result<Vec<u8>, String> {
+        let mut b = vec![0u8; n];
+        f.read_exact_at(&mut b, off).map_err(at)?;
+        Ok(b)
+    };
+    if len < 32 {
+        return Err(format!(
+            "derm does not sign {}: not a Mach-O",
+            path.display()
+        ));
+    }
+    let (need, _) = code_signature_range(&read(0, 32)?)?;
+    if need as u64 > len {
+        return Err(format!(
+            "derm does not sign {}: its header is short",
+            path.display()
+        ));
+    }
+    let l = sign_layout(&read(0, need)?, len)?;
+    // Each 4 KiB page up to the code limit, the last one short.
+    let page = 1usize << PAGE_SHIFT;
+    let mut pages = Vec::with_capacity(l.dataoff.div_ceil(page as u64) as usize);
+    let mut buf = vec![0u8; 256 * page];
+    let mut off = 0u64;
+    while off < l.dataoff {
+        let n = ((l.dataoff - off) as usize).min(buf.len());
+        f.read_exact_at(&mut buf[..n], off).map_err(at)?;
+        for c in buf[..n].chunks(page) {
+            pages.push(Sha256::digest(c).into());
+        }
+        off += n as u64;
+    }
+    let mut sb = adhoc_superblob(&l, &pages);
+    if sb.len() as u64 > l.datasize {
+        return Err(format!(
+            "derm does not sign {}: its signature needs {} bytes and the file has {}",
+            path.display(),
+            sb.len(),
+            l.datasize
+        ));
+    }
+    sb.resize(l.datasize as usize, 0);
+    f.write_all_at(&sb, l.dataoff).map_err(at)?;
+    f.sync_all().map_err(at)
 }
 
 /// The installed wrapper, node, package and derm-pi under `lib`
@@ -912,28 +1224,6 @@ pub(crate) fn pins_text() -> String {
     )
 }
 
-/// The re-sign, by absolute path with every word fixed: ad hoc, the
-/// hardened runtime, the identifier `node` (so the bytes do not depend on
-/// the work file's name, T5) and [`entitlements_plist`]. codesign(1).
-pub(crate) const CODESIGN: &str = "/usr/bin/codesign";
-pub(crate) fn resign_argv(ents: &str, file: &str) -> Vec<String> {
-    [
-        CODESIGN,
-        "--sign",
-        "-",
-        "--force",
-        "--options",
-        "runtime",
-        "--identifier",
-        "node",
-        "--entitlements",
-        ents,
-        file,
-    ]
-    .iter()
-    .map(|s| (*s).to_string())
-    .collect()
-}
 /// bsdtar as G2a's installer runs it (`install.sh` step 1b): no owner, ACL,
 /// xattr, flag or Mac metadata from the tarball; `member` only.
 pub(crate) const TAR: &str = "/usr/bin/tar";
@@ -1061,7 +1351,7 @@ impl Drop for Work {
 /// root copy: from `cache` (a root-only folder holding the three tarballs
 /// [`pins_text`] names, by their file names), each checked by size and
 /// sha256 before tar reads it; node's binary checked against the official
-/// pin, re-signed ([`resign_argv`]), its signature checked and its bytes
+/// pin, re-signed by derm ([`adhoc_sign`]), its signature checked and its bytes
 /// against [`NODE_PIN`]'s `resigned`; Pi's package normalized and checked
 /// against its tree digest; derm-pi and the wrapper from this derm's
 /// bytes. Everything is built in `<lib>/.pi.<pid>` (0700) and renamed into
@@ -1113,8 +1403,7 @@ pub(crate) fn place(cache: &Path, lib: &Path, t: &Trust<'_>) -> Result<String, S
         NODE_PIN.bin_sha256,
         t,
     )?;
-    std::fs::write(w("ents.plist"), entitlements_plist()).map_err(|e| e.to_string())?;
-    run_tool(&resign_argv(&s(&w("ents.plist")), &s(&w("node"))))?;
+    adhoc_sign(&w("node"))?;
     let f = std::fs::File::open(w("node")).map_err(|e| e.to_string())?;
     let size = f.metadata().map_err(|e| e.to_string())?.len();
     signature_ok(&signature(&f, size)?)?;

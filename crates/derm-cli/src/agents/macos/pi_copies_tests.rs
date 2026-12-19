@@ -1268,12 +1268,22 @@ fn d_the_signers_der_is_the_official_set_less_get_task_allow() {
         assert!(d.windows(k.len()).any(|w| w == k.as_bytes()), "{k}");
     }
     // DER's short lengths (one key; the official set above needs the
-    // two-byte form).
+    // two-byte form). The red commit's literal here had 0x0e, 0x09, 0x07:
+    // an arithmetic slip of mine (the SEQUENCE { 0c 01 'a', 01 01 ff } is 6
+    // bytes, not 7); corrected in green, and the one-byte long form added.
     assert_eq!(
         &der_of(&["a"])[..],
         &[
-            0x70, 0x0e, 0x02, 0x01, 0x01, 0xb0, 0x09, 0x30, 0x07, 0x0c, 0x01, b'a', 0x01, 0x01,
+            0x70, 0x0d, 0x02, 0x01, 0x01, 0xb0, 0x08, 0x30, 0x06, 0x0c, 0x01, b'a', 0x01, 0x01,
             0xff
+        ]
+    );
+    let long = "k".repeat(130);
+    assert_eq!(
+        &der_of(&[&long])[..15],
+        &[
+            0x70, 0x81, 0x91, 0x02, 0x01, 0x01, 0xb0, 0x81, 0x8b, 0x30, 0x81, 0x88, 0x0c, 0x81,
+            0x82
         ]
     );
 }
