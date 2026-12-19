@@ -25,8 +25,8 @@ const IDENTIFIERS = [/@aetiusgular\/derm-[a-z0-9-]*/g, /io\.github\.aetiusgular\
 // What `git grep -E` looks for, also used as a JavaScript RegExp: plain,
 // the regex-escaped slash (aetiusgular\/derm, as code writes it), and an
 // alternation over the repository name, aetiusgular\/(derm|tk) or
-// aetiusgular\/(?:tk|derm).
-const DERM_ERE = "aetiusgular(\\\\)?/(\\((\\?:)?([A-Za-z0-9_.-]*\\|)*)?derm";
+// aetiusgular\/(?:tk|derm), and a URL-encoded slash, aetiusgular%2Fderm.
+const DERM_ERE = "aetiusgular(\\\\)?(/|%2[fF])(\\((\\?:)?([A-Za-z0-9_.-]*\\|)*)?derm";
 
 // git grep -E with `pattern` over `text` as one file: the matching line numbers.
 function grepText(pattern: string, text: string, ignoreCase: boolean): number[] {
@@ -41,11 +41,22 @@ function grepText(pattern: string, text: string, ignoreCase: boolean): number[] 
   }
 }
 
-// The `# ` heading line `n` (1-based) of `text` falls under, or "".
+// The `# ` heading line `n` (1-based) of `text` falls under, or "". A `# `
+// line inside fenced code (a shell comment) is not a heading; a fence closes
+// with the same character, at least as many times (CommonMark).
 function headingIn(text: string, n: number): string {
   const lines = text.split("\n");
-  for (let i = Math.min(n, lines.length) - 1; i >= 0; i--) if (/^# /.test(lines[i]!)) return lines[i]!;
-  return "";
+  let heading = "";
+  let fence: { ch: string; len: number } | undefined;
+  for (let i = 0; i < Math.min(n, lines.length); i++) {
+    const l = lines[i]!;
+    const m = /^[ \t]*(`{3,}|~{3,})(.*)$/.exec(l);
+    if (fence) {
+      if (m && m[1]![0] === fence.ch && m[1]!.length >= fence.len && m[2]!.trim() === "") fence = undefined;
+    } else if (m) fence = { ch: m[1]![0]!, len: m[1]!.length };
+    else if (/^# /.test(l)) heading = l;
+  }
+  return heading;
 }
 const headingOf = (file: string, n: number) => headingIn(readFileSync(join(ROOT, file), "utf8"), n);
 
@@ -117,7 +128,8 @@ const LEAVE: Leave[] = [
   },
   {
     path: /^docs\/release-notes\.md$/,
-    reason: "historical: the install lines of releases 0.1.x to 0.2.x as they shipped",
+    section: upTo02,
+    reason: "historical: the install lines of releases 0.1.x to 0.2.x as they shipped; notes from 0.3.0 on name opone111/derm",
   },
 ];
 
@@ -144,7 +156,7 @@ function hits(): Hit[] {
 // Whether a line still names the old repository once its spellings are
 // made plain and the identifiers are taken out.
 function namesOldRepo(line: string): boolean {
-  let rest = line.replace(/aetiusgular\\\//g, "aetiusgular/");
+  let rest = line.replace(/aetiusgular(\\\/|%2f)/gi, "aetiusgular/");
   // An alternation names each of its repositories.
   rest = rest.replace(/aetiusgular\/\((?:\?:)?([A-Za-z0-9_.|-]+)\)/g, (_, alts: string) => alts.split("|").map((a) => `aetiusgular/${a}`).join(" "));
   for (const re of IDENTIFIERS) rest = rest.replace(re, "");
@@ -237,7 +249,7 @@ describe("a release-notes section", () => {
 // (docs/Tap-Trust.md). Only the historical notes keep the old name.
 // Also the regex-escaped slash and hyphen, a URL-encoded slash, and an
 // alternation over the repository, as DERM_ERE above.
-const TAP_ERE = "aetiusgular(\\\\)?/(homebrew-)?tap";
+const TAP_ERE = "aetiusgular(\\\\)?(/|%2[fF])(\\((\\?:)?([A-Za-z0-9_.-]*\\|)*)?(homebrew(\\\\)?-)?tap";
 const OLD_TAP = new RegExp(TAP_ERE, "i");
 
 // Kept as they are (Tony, 18 Dec 2026): names that carry the old login but
@@ -351,7 +363,7 @@ describe("the Homebrew tap", () => {
 // owner (library/publish/verify.ts) would give a stranger the owner's tier,
 // and a profile link to it would send a reader to the stranger.
 const OWNER_ERE = "(owner[A-Za-z_]*[\"']?[ \t]*[:=]+|[!=]==?)[ \t]*[\"'`]aetiusgular[\"'`]";
-const PROFILE_ERE = "github\\.com/aetiusgular([^A-Za-z0-9/_.%\\\\-]|$)";
+const PROFILE_ERE = "github\\.com/aetiusgular([^A-Za-z0-9/_.%\\\\-]|\\.([^A-Za-z0-9]|$)|$)";
 
 describe("the old login on its own", () => {
   const grepTree = (pattern: string) => {
@@ -381,8 +393,8 @@ describe("the old login on its own", () => {
   });
 
   it("is found as a profile link in each spelling", () => {
-    const links = ['"url": "https://github.com/aetiusgular"', "https://github.com/AetiusGular", "see github.com/aetiusgular)", "github.com/aetiusgular/ "];
-    expect(grepText(PROFILE_ERE, links.join("\n") + "\n", true)).toEqual([1, 2, 3]);
+    const links = ['"url": "https://github.com/aetiusgular"', "https://github.com/AetiusGular", "see github.com/aetiusgular)", "Profile: https://github.com/aetiusgular.", "github.com/aetiusgular. Next", "github.com/aetiusgular/ "];
+    expect(grepText(PROFILE_ERE, links.join("\n") + "\n", true)).toEqual([1, 2, 3, 4, 5]);
     const others = ["https://github.com/aetiusgular/derm", "https://github.com/opone111", "https://github.com/aetiusgular2"];
     expect(grepText(PROFILE_ERE, others.join("\n") + "\n", true)).toEqual([]);
   });

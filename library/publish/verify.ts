@@ -22,8 +22,13 @@ import { catalogRules, entryVersion, isProof, publishName } from "./publish.ts";
 
 export type VerifyDeps = { fetchImpl?: FetchLike; resolveTxt?: ResolveTxt; fetchWellKnown?: FetchWellKnown };
 
-/** The library's owner: the one account whose `own` entries need no proof (call 1 renames it with the repository). */
-export const LIBRARY_OWNER = "aetiusgular";
+/** The library's owner: the one account whose `own` entries need no proof. The repository moved to opone111 (launch contract L1). */
+export const LIBRARY_OWNER = "opone111";
+
+/** Logins the owner held before and no longer does: anyone may register one,
+ *  so a pull request by it is refused outright, not taken for the owner, nor
+ *  for the owner of its old namespace io.github.<login>. */
+export const RETIRED_LOGINS: readonly string[] = ["aetiusgular"];
 
 const f = (rule: string, severity: "error" | "warning", message: string): Finding => ({ rule, severity, path: "", message });
 
@@ -32,6 +37,8 @@ const f = (rule: string, severity: "error" | "warning", message: string): Findin
 export async function verifyEntry(o: { prLibrary: string; baseLibrary: string; id: string; prAuthor: string }, deps: VerifyDeps = {}): Promise<Finding[]> {
   const out: Finding[] = [];
   if (!/^[a-z0-9][a-z0-9-]{0,63}$/.test(o.id)) return [f("verify/id", "error", "the catalog folder name is not a library id")];
+  if (RETIRED_LOGINS.includes(o.prAuthor.toLowerCase()))
+    return [f("verify/retired-login", "error", `${o.prAuthor} is a login the library's owner gave up, free for anyone to register; the owner is ${LIBRARY_OWNER}`)];
   const prRoot = resolve(o.prLibrary);
   const dir = join(prRoot, "library", "catalog", o.id);
   const entry = existsSync(dir) ? loadEntry(dir, prRoot) : undefined;

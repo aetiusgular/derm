@@ -211,7 +211,7 @@ export function exportMarketplace(catalog: Catalog, setId: string, opts: ExportO
     // One marketplace per set: a user registers one marketplace per name.
     name: `derm-${setId}`,
     description: `${set.title}: ${set.description}`,
-    owner: { name: "Aetius Gular", url: "https://github.com/aetiusgular" },
+    owner: { name: "Aetius Gular", url: "https://github.com/opone111" },
     metadata: { version: "0.1.0" },
     plugins,
   };
