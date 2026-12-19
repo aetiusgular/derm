@@ -13,9 +13,10 @@ from pathlib import Path
 repo, tmp, mode = Path(sys.argv[1]), Path(sys.argv[2]), sys.argv[3]
 sys.path[:0] = [str(repo / "scripts/auto/lib"), str(repo / "tests/auto")]
 from autolib import egress  # noqa: E402
-from test_egress import hello, query  # noqa: E402
+from test_egress import hello, query, response  # noqa: E402
 
 OUT = "93.184.216.34"  # a public address, here on the host's own loopback
+TARGET = "dualstack.k.sni.global.fastly.net"
 
 
 def sh(*a, **kw):
@@ -49,6 +50,9 @@ def resolver():
         c, _ = s.accept()
         q = c.recv(4096)
         a = q[2:4] + b"\x81\x80\0\1\0\1\0\0\0\0" + q[14:] + b"\xc0\x0c\0\1\0\1\0\0\0\1\0\4" + socket.inet_aton(OUT)
+        name = egress.question(q[2:])[1]
+        if name in ("index.crates.io", TARGET):  # the chain of 19 Dec (test_egress.CRATES), cut short
+            a = response(q[2:], [("index.crates.io", 5, TARGET, 60)] * (name != TARGET) + [(TARGET, 1, OUT, 30)])
         c.sendall(len(a).to_bytes(2, "big") + a)
         c.close()
 
@@ -77,10 +81,13 @@ def udp(ip):
 def report():
     with socket.create_connection(("10.211.77.1", 1054), 3) as s: return s.makefile().read()
 o = d["out"]
-print(json.dumps({"listed": tcp(o, 443, d["listed"]), "unlisted": tcp(o, 443, d["unlisted"]), "noname": tcp(o, 443, d["noname"]),
+cold = dns("10.211.77.1", d["q3"])
+print(json.dumps({"dns_target_cold": cold,
+  "listed": tcp(o, 443, d["listed"]), "unlisted": tcp(o, 443, d["unlisted"]), "noname": tcp(o, 443, d["noname"]),
   "ssh": tcp(o, 22, "00"), "lan": tcp("192.168.7.7", 443, d["listed"]), "dns_listed": dns("10.211.77.1", d["q"]),
   "dns_other_server": dns("8.8.8.8", d["q"]), "dns_unlisted": dns("10.211.77.1", d["q2"]), "udp": udp("198.51.100.9"),
-  "report": report()}))
+  "target_tcp": tcp(o, 443, d["target"]),
+  "dns_target": dns("10.211.77.1", d["q3"]), "report": report()}))
 """
 
 
@@ -112,7 +119,8 @@ def main():
     threading.Thread(target=lambda: asyncio.run(e.serve()), daemon=True).start()
     time.sleep(1)
     ask = {"out": OUT, "listed": hello("index.crates.io").hex(), "unlisted": hello("evil.example").hex(),
-           "noname": hello(None).hex(), "q": query("index.crates.io").hex(), "q2": query("evil.example").hex()}
+           "noname": hello(None).hex(), "q": query("index.crates.io").hex(), "q2": query("evil.example").hex(),
+           "q3": query(TARGET).hex(), "target": hello(TARGET).hex()}
     try:
         print(sh(*ns, sys.executable, "-I", "-c", VM, input=json.dumps(ask)).stdout)
     except subprocess.CalledProcessError as x:

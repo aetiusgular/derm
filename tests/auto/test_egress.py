@@ -416,6 +416,12 @@ class Real(unittest.TestCase):
             self.assertIsNone(r[k], k)
         self.assertTrue(r["dns_listed"])
         self.assertTrue(r["dns_other_server"])
+        # A CNAME target: refused before its listed name was asked, answered
+        # after (asked in that order, the second after dns_listed), never by TCP.
+        self.assertIsNone(r["dns_target_cold"])
+        self.assertEqual(r["dns_target"], "5db8d822")  # 93.184.216.34
+        self.assertIsNone(r["target_tcp"])
+        self.assertIn("blocked dualstack.k.sni.global.fastly.net:443", r["report"])
         for x in ("blocked evil.example:443", "blocked 93.184.216.34:443 (no name)", "blocked 93.184.216.34:22"):
             self.assertIn(x, r["report"])
 
