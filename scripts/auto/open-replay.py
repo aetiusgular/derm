@@ -32,6 +32,8 @@ if it did not, the script stops.
 How the disk's changes since the recording bias the counts:
 - A chat's folder that is gone is put back empty (inside bubblewrap only), so
   relative paths are read from the same place.
+  When what stands beside it cannot be shown, its calls are counted and the
+  result is NOT SETTLED.
 - Links that are gone or changed: an ask for a link that led to a secret is
   missed. Not counted.
 - Files that are gone: open mode asks about a missing file only when its name
@@ -41,12 +43,22 @@ How the disk's changes since the recording bias the counts:
   the model would have done after an allow is not in the files.
 - An ask is counted as many times as the model tried the call.
 
-Row 2 (a new host after a secret read) needs to know whether an ask was
-approved. Each chat with an ask is replayed twice: every ask refused, and every
-ask approved. The true number is between the two, or near them.
+Row 2 (a new host after a secret read) goes on what the person answered. Each
+chat with an ask is replayed three times: every ask refused; every ask approved;
+and every ask approved but row 2's, since a host that is approved does not ask
+again. PASS or OVER goes by the highest of the three. It is not a proven upper
+bound: another mix of answers could give more.
+
+PASS is not printed when a part of the input could not be read or replayed.
+
+Each call has the folder of its part of the chat: the session header's, then the
+one in each later system message, which Pi writes when the prompt changes (a chat
+resumed or imported in another folder). A prompt that an extension replaces may
+hold no folder; then the last one known counts.
 
 Read from: Pi 1.4.0's docs/session-format.md and docs/message-types.md, its
-agent-loop.js (which calls reach the gate) and nested-tool-calls.js; derm-pi's
+agent-loop.js (which calls reach the gate), system-prompt.js (the folder) and
+nested-tool-calls.js; derm-pi's
 extensions/gate.ts and src/serve/client.ts (what is sent); derm's
 contracts/gate-serve.md.
 """
@@ -153,7 +165,7 @@ TEXT = {
     "total-one": "TOTAL: {0} asks of {1} calls, {2:.2f}% (under 1% is at most {3}): {4}",
     "pass": "PASS",
     "over": "OVER",
-    "unsettled": "NOT SETTLED (too many errors)",
+    "unsettled": "NOT SETTLED",
     "second-open": "== the second derm, open mode ==",
     "preset-workspace-write": "== workspace-write, for comparison ==",
     "preset-read-only": "== read-only, for comparison ==",
@@ -170,25 +182,35 @@ TEXT = {
     "left-folder": "left out, the chat names no folder: {0}",
     "gone-folder": "chats whose folder is gone (put back empty): {0}",
     "gone-read": "calls that read a path that is gone now: {0}; asked: {1}",
-    "ends": "{0:<44}{1:>14}{2:>14}",
-    "one": "{0:<44}{1:>14}",
+    "left-twice": "left out, the same call in a second file (an import): {0}",
+    "gone-calls": "calls in a folder that is gone: {0}",
+    "lost-files": "files that could not be read",
+    "lost-lines": "lines that could not be read",
+    "lost-undated": "calls with no date or no tool name",
+    "lost-folder": "calls of a chat with no usable folder",
+    "lost-nested": "codemode calls without their input",
+    "lost-blind": "calls in a gone folder whose neighbours are not shown",
+    "lost-one": "  {0:<54}{1:>8}",
+    "ends": "{0:<42}{1:>13}{2:>13}{3:>13}",
+    "one": "{0:<42}{1:>13}",
     "chats-ask": "chats with an ask",
     "denies": "denies",
     "errors": "errors (Pi would refuse the call)",
-    "head-ends": "{0:<44}{1:>14}{2:>14}",
-    "refused": "asks refused",
-    "approved": "asks approved",
-    "count": "count",
+    "head-ends": "{0:<42}{1:>13}{2:>13}{3:>13}",
+    "refused": "all refused",
+    "approved": "all approved",
+    "mixed": "only hosts",
+    "mixed-2": "refused",
     "by-row": "asks by what was found",
     "by-program": "asks by what was found and program",
     "by-tool": "asks by tool",
     "deny-row": "denies by row",
     "calls-tool": "calls by tool",
     "by-error": "errors by kind",
-    "pair": "  {0:<42}{1:>14}{2:>14}",
-    "single": "  {0:<42}{1:>14}",
-    "triple": "  {0:<42}{1:<14}{2:>8}{3:>8}",
-    "triple-one": "  {0:<42}{1:<14}{2:>8}",
+    "ends-in": "  {0:<40}{1:>13}{2:>13}{3:>13}",
+    "one-in": "  {0:<40}{1:>13}",
+    "ends-program": "  {0:<40}{1:<14}{2:>8}{3:>8}{4:>8}",
+    "one-program": "  {0:<40}{1:<14}{2:>8}",
     "time": "time per call: median {0:.1f} ms, max {1:.1f} ms; over 5 s (Pi would refuse): {2}",
     "took": "the replay took {0} s",
     "private": "the asked calls are in your --list-private file. It is PRIVATE: it holds commands and paths. Do not send it.",
@@ -416,9 +438,29 @@ def text_of(content):
     return ""
 
 
+def folder_of(value):
+    """A folder a session file names, or None for one that no call can run in."""
+    if not isinstance(value, str) or not value.startswith("/") or "\0" in value:
+        return None
+    try:
+        os.fsencode(value)
+    except ValueError:  # half a surrogate pair: no such name on a disk
+        return None
+    return value
+
+
+def prompts_folder(section):
+    """The folder in a system message's `cwd` section (system-prompt.js writes
+    `<cwd>`, the folder and `</cwd>` on lines of their own)."""
+    if not isinstance(section, str):
+        return None
+    m = re.fullmatch(r"<cwd>\n(.*)\n</cwd>", section, re.S)
+    return folder_of(m.group(1) if m else section)
+
+
 def read_chat(path, start, end, counts):
-    """One file's calls, in the order Pi made them, or None without one in the
-    range. Calls before the range are kept: they build the chat's state."""
+    """One file's calls, in the order Pi made them, each with its folder. Calls
+    before the range are kept: they build the chat's state."""
     header, entries, results = None, [], {}
     with open(path, "rb") as f:
         for line in f:
@@ -440,16 +482,22 @@ def read_chat(path, start, end, counts):
                 continue
             if m.get("role") == "assistant" and isinstance(m.get("content"), list):
                 entries.append(e)
+            elif m.get("role") == "system" and isinstance(m.get("sections"), dict) and "cwd" in m["sections"]:
+                entries.append(e)
             elif m.get("role") == "toolResult" and isinstance(m.get("toolCallId"), str):
                 results[m["toolCallId"]] = m
     if header is None:
         counts["files-bad"] += 1
         return None
     began = when(header) if isinstance(header.get("parentSession"), str) else None
-    calls = []
+    calls, cwd = [], folder_of(header.get("cwd"))
     for e in entries:
         m, at = e["message"], when(e)
-        for c in m["content"]:
+        if m["role"] == "system":
+            if began is None or at is None or at >= began:  # a fork's copies name the old folder
+                cwd = prompts_folder(m["sections"]["cwd"]) or cwd
+            continue
+        for i, c in enumerate(m["content"]):
             if not isinstance(c, dict) or c.get("type") != "toolCall":
                 continue
             inside = at is not None and start <= at < end
@@ -469,31 +517,27 @@ def read_chat(path, start, end, counts):
                     or said == "Tool %s not found" % c["name"]):
                 counts["never"] += inside
                 continue
+            key = (e["id"], i) if isinstance(e.get("id"), str) and e["id"] else None
             calls.append({"tool": c["name"], "input": c.get("arguments", {}), "id": cid, "in": inside,
+                          "cwd": cwd, "at": at, "key": key and (*key, cid),
                           "refused": said.startswith("Blocked by derm"), "ran": result.get("isError") is False})
             nested = result.get("nestedCalls")
             nested = nested.get("calls") if isinstance(nested, dict) else None
-            for n in nested if isinstance(nested, list) else []:
+            for j, n in enumerate(nested if isinstance(nested, list) else []):
                 if not isinstance(n, dict) or not isinstance(n.get("name"), str) or "arguments" not in n:
                     counts["nested"] += inside
                     continue
                 calls.append({"tool": n["name"], "input": n["arguments"], "in": inside,
+                              "cwd": cwd, "at": at, "key": key and (*key, cid, j),
                               "id": n["id"] if isinstance(n.get("id"), str) else "",
                               "refused": str(n.get("error", "")).startswith("Blocked by derm"),
                               "ran": n.get("status") == "ok"})
-    here = sum(c["in"] for c in calls)
-    if not here:
-        return None
-    cwd = header.get("cwd")
-    if not isinstance(cwd, str) or not cwd.startswith("/") or "\0" in cwd:
-        counts["folder"] += here
-        return None
     cid = header.get("id")
-    return {"chat": cid if isinstance(cid, str) and cid else "replay", "cwd": cwd, "calls": calls}
+    return {"chat": cid if isinstance(cid, str) and cid else None, "calls": calls}
 
 
 def read_sessions(folder, start, end, counts):
-    chats = []
+    chats, by_id = [], {}
     for top, dirs, names in os.walk(folder):
         dirs.sort()
         for name in sorted(names):
@@ -508,9 +552,26 @@ def read_sessions(folder, start, end, counts):
             except (OSError, RecursionError):
                 counts["files-bad"] += 1
                 continue
-            if chat:
+            if chat is None:
+                continue
+            known = by_id.get(chat["chat"]) if chat["chat"] else None
+            if known is None:
+                by_id[chat["chat"]] = chat
                 chats.append(chat)
-    return chats
+                continue
+            # The same chat in a second file: Pi's /import copies one whole.
+            seen = {c["key"] for c in known["calls"]} - {None}
+            for c in chat["calls"]:
+                if c["key"] in seen:
+                    counts["twice"] += c["in"]
+                else:
+                    known["calls"].append(c)
+            known["calls"].sort(key=lambda c: c["at"])
+    for chat in chats:
+        counts["folder"] += sum(c["in"] for c in chat["calls"] if c["cwd"] is None)
+        chat["calls"] = [c for c in chat["calls"] if c["cwd"] is not None]
+        chat["chat"] = chat["chat"] or "replay"
+    return [chat for chat in chats if any(c["in"] for c in chat["calls"])]
 
 
 # --- derm, under bubblewrap ------------------------------------------------------
@@ -530,39 +591,42 @@ def on_disk(folder):
 
 
 def _children(folder):
-    """bubblewrap's arguments for all that is in `folder`, read-only."""
-    out = []
+    """bubblewrap's arguments for all that is in `folder`, read-only, and
+    whether that is everything."""
+    out, all_of_it = [], True
     try:
         entries = list(os.scandir(folder))
     except OSError:
-        return []
+        return [], False
     if len(entries) > MAX_CHILDREN:
-        return []
+        return [], False
     for e in entries:
         at = os.path.join(folder, e.name)
         try:
             out += ["--symlink", os.readlink(at), at] if e.is_symlink() else ["--ro-bind-try", at, at]
         except OSError:
-            continue
-    return out
+            all_of_it = False
+    return out, all_of_it
 
 
 def view(missing, whole=True):
     """bubblewrap's arguments for the disk as it is, read-only, with each
-    folder of `missing` there and empty: nothing is made on the disk."""
+    folder of `missing` there and empty: nothing is made on the disk. And
+    whether all that stands beside those folders is shown."""
     parents = set()
     for m in missing:
         p = os.path.dirname(m)
         while not os.path.isdir(p):
             p = os.path.dirname(p)
         parents.add(p)
-    fill = _children if whole else (lambda folder: [])
-    args = _children("/") if "/" in parents else ["--ro-bind", "/", "/"]
+    args, shown = _children("/") if "/" in parents else (["--ro-bind", "/", "/"], True)
     for p in sorted(parents - {"/"}, key=len):
-        args += ["--tmpfs", p] + fill(p)
+        beside, all_of_it = _children(p) if whole else ([], False)
+        args += ["--tmpfs", p] + beside
+        shown = shown and all_of_it
     for m in missing:
         args += ["--dir", m]
-    return args + ["--dev-bind", "/dev", "/dev"]
+    return args + ["--dev-bind", "/dev", "/dev"], shown
 
 
 class Fail(Exception):
@@ -604,13 +668,14 @@ class Machine:
         if theirs != ours and os.path.isdir(theirs):
             hide.append(theirs)  # a test's home: the person's own is covered too
         there = [h for h in hide if not os.path.isdir(h)]
-        words = view(sorted(set(missing) | set(there)), whole)
+        words, shown = view(sorted(set(missing) | set(there)), whole)
         run = "/run/user/%d" % os.getuid()
         if os.path.isdir(run):
             words += ["--tmpfs", run]
         for h in hide:
             words += ["--bind", os.path.join(state, "derm"), h]
         words += ["--bind", scratch_run, scratch_run]
+        words += ["--ro-bind", derm, derm]  # it may stand in a folder that is not shown
         words += ["--chdir", cwd, "--die-with-parent"]
         env = {"PATH": "/usr/local/bin:/usr/bin:/bin", "HOME": self.home,
                **{k: scratch_run for k in ("TMPDIR", "XDG_RUNTIME_DIR", "XDG_CONFIG_HOME", "XDG_DATA_HOME",
@@ -628,7 +693,7 @@ class Machine:
                                      stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, env=env, cwd="/", pass_fds=(fd,),
                                      start_new_session=True, bufsize=0)
                 self.live.add(p)
-            return p
+            return p, shown
         except (OSError, ValueError):
             raise Fail("derm did not start") from None
         finally:
@@ -663,7 +728,7 @@ class Machine:
 
     def output(self, derm, args, files):
         """What a derm command prints (`setup preset`), under the same cover."""
-        p = self.start(derm, args, self.folder(files), "/", [])
+        p, _ = self.start(derm, args, self.folder(files), "/", [])
         try:
             return p.communicate(timeout=REPLY_SECONDS)[0]
         except subprocess.TimeoutExpired:
@@ -676,11 +741,20 @@ class Serve:
     """`derm gate serve` for one chat, driven as derm-pi drives it."""
 
     def __init__(self, machine, derm, files, cwd):
-        self.m, self.derm, self.cwd = machine, derm, cwd
+        self.m, self.derm, self.cwd = machine, derm, None
         self.state = machine.folder(files)
+        self.p, self.buf, self.id = None, b"", 0
+        self.go(cwd)
+
+    def go(self, cwd):
+        """To the chat's next folder: a derm of its own there, as derm-pi starts
+        one, over the same state."""
+        if cwd == self.cwd:
+            return
+        self.close()
+        self.cwd, self.failed, self.shown = cwd, 0, True
         real = os.path.realpath(cwd)
         self.gone = [] if os.path.isdir(real) else [real]
-        self.p, self.buf, self.id, self.failed = None, b"", 0, 0
 
     def up(self):
         if self.p is not None:
@@ -688,7 +762,8 @@ class Serve:
         if self.failed >= 3:
             raise Fail("derm did not start")
         for whole in (True, False) if self.gone else (True,):
-            self.p = self.m.start(self.derm, ["gate", "serve", "--agent", "pi"], self.state, self.cwd, self.gone, whole)
+            self.p, self.shown = self.m.start(self.derm, ["gate", "serve", "--agent", "pi"], self.state, self.cwd,
+                                              self.gone, whole)
             self.buf = b""
             try:
                 if self.send({"op": "hello", "agent": "pi", "protocol": 1}).get("ok") is True:
@@ -745,11 +820,15 @@ class Serve:
             self.p = None
 
 
+# What the person answered, by the ask's row: the three ends.
+ENDS = (lambda row: False, lambda row: True, lambda row: not row.startswith("2 "))
+
+
 def replay(machine, setup, chat, approve):
     """Every call of one chat, in order; one answer for each."""
     derm, files = setup["derm"], setup["files"]
     out = []
-    s = Serve(machine, derm, files, chat["cwd"])
+    s = Serve(machine, derm, files, chat["calls"][0]["cwd"])
     try:
         for c in chat["calls"]:
             if machine.stopping:
@@ -758,6 +837,7 @@ def replay(machine, setup, chat, approve):
             if c["id"]:
                 call["toolUseId"] = c["id"]
             try:
+                s.go(c["cwd"])
                 s.up()
                 t = time.perf_counter()
                 d = s.request({"op": "decide", "call": call, "record": False})
@@ -768,29 +848,33 @@ def replay(machine, setup, chat, approve):
                 action, row = d["action"], None
                 if action != "allow":
                     row = row_of(reason, d.get("permission"))
-                elif names_memory_index(d.get("normalizedTool"), c["input"], chat["cwd"]):
+                elif names_memory_index(d.get("normalizedTool"), c["input"], c["cwd"]):
                     action, row, reason = "ask", "derm-pi: memory index", ""
                 if d["action"] == "ask":
                     a = s.request({"op": "approve", "call": call, "answer": d, "canAsk": True, "record": False})
-                    if a.get("kind") == "harness" and a.get("tell") is True:
+                    told = a.get("ok") is True and a.get("kind") == "harness" and a.get("tell") is True
+                    if setup["open"] and not told:
+                        raise Fail("derm refused the request")
+                    if told:
                         s.request({"op": "record", "call": call, "answer": d, "record": False,
-                                   "decision": "allow" if approve else "deny"})
-                out.append({"action": action, "row": row, "ms": took * 1000.0, "reason": reason,
+                                   "decision": "allow" if approve(row) else "deny"})
+                out.append({"action": action, "row": row, "ms": took * 1000.0, "reason": reason, "blind": not s.shown,
                             "program": program_of(c, row, reason) if row else None})
             except Fail as e:
-                out.append({"action": "error", "row": None, "kind": e.kind, "ms": None, "reason": "", "program": None})
+                out.append({"action": "error", "row": None, "kind": e.kind, "ms": None, "reason": "", "program": None,
+                            "blind": not s.shown})
     finally:
         s.close()
     return out
 
 
 def run_all(machine, setup, chats, jobs, both):
-    """Each chat's answers, every ask refused and, with `both`, every ask
-    approved. Without an ask the two are the same run."""
+    """Each chat's answers, every ask refused and, with `both`, the two other
+    ends. Without an ask they are the same run."""
     def one(chat):
-        first = replay(machine, setup, chat, approve=False)
+        first = replay(machine, setup, chat, ENDS[0])
         again = both and any(a["action"] == "ask" for a in first)
-        return first, replay(machine, setup, chat, approve=True) if again else first
+        return (first, *(replay(machine, setup, chat, end) if again else first for end in ENDS[1:]))
 
     pool = concurrent.futures.ThreadPoolExecutor(max_workers=jobs)
     try:
@@ -805,6 +889,14 @@ def run_all(machine, setup, chats, jobs, both):
         pool.shutdown(wait=True, cancel_futures=True)
 
 
+def lists_open(machine, derm):
+    """Whether the binary has an open preset: then no other policy stands in for it."""
+    try:
+        return re.search(rb"(?m)^open\b", machine.output(derm, ["setup", "presets"], {})) is not None
+    except Fail:
+        return False
+
+
 def prepare(machine, derm, preset):
     """The files of one replay, checked with one harmless call."""
     try:
@@ -812,7 +904,7 @@ def prepare(machine, derm, preset):
         own = isinstance(policy, dict) and isinstance(policy.get("rules"), list)
     except (ValueError, Fail):
         own = False
-    if not own and preset != "open":
+    if not own and (preset != "open" or lists_open(machine, derm)):
         raise Stop("stop-preset")
     files = {"policy.json": json.dumps(policy if own else _tests_policy()), "asks.json": ASKS}
     if preset == "open":
@@ -840,7 +932,7 @@ def prepare(machine, derm, preset):
 # --- The report ----------------------------------------------------------------
 
 
-def gone_now(call, cwd, home):
+def gone_now(call, home):
     """A call that read a path then, by Pi's own result, which is not there now."""
     if not call["ran"] or call["tool"] not in ("read", "grep", "find", "ls") or not isinstance(call["input"], dict):
         return False
@@ -850,7 +942,7 @@ def gone_now(call, cwd, home):
     if p == "~" or p.startswith("~/"):
         p = home + p[1:]
     try:
-        return not os.path.exists(os.path.join(cwd, p))
+        return not os.path.exists(os.path.join(call["cwd"], p))
     except (OSError, ValueError):
         return False
 
@@ -861,13 +953,14 @@ def tool_label(name):
 
 def tally(chats, answers, end):
     t = {k: collections.Counter() for k in ("action", "row", "deny", "tool", "program", "error")}
-    t["chats"], t["ms"], t["gone"] = 0, [], 0
+    t["chats"], t["ms"], t["gone"], t["blind"] = 0, [], 0, 0
     for chat, both in zip(chats, answers, strict=True):
         asked = False
         for c, a in zip(chat["calls"], both[end], strict=True):
             if not c["in"]:
                 continue
             t["action"][a["action"]] += 1
+            t["blind"] += a["blind"]
             if a["ms"] is not None:
                 t["ms"].append(a["ms"])
             if a["action"] == "ask":
@@ -890,28 +983,35 @@ def table(title, counters, order):
         say("blank")
         say(title)
         for k in keys:
-            say("pair" if len(counters) == 2 else "single", k, *(c[k] for c in counters))
+            say("one-in" if len(counters) == 1 else "ends-in", k, *(c[k] for c in counters))
 
 
-def report(chats, answers, both):
-    ends = [tally(chats, answers, i) for i in ((0, 1) if both else (0,))]
+def report(chats, answers, both, counts):
+    ends = [tally(chats, answers, i) for i in (range(len(ENDS)) if both else (0,))]
     total = sum(ends[0]["action"].values())
     line = "ends" if both else "one"
     say("list-row")
     if both:
-        say("head-ends", TEXT["blank"], TEXT["refused"], TEXT["approved"])
+        say("head-ends", TEXT["blank"], TEXT["refused"], TEXT["approved"], TEXT["mixed"])
+        say("head-ends", TEXT["blank"], TEXT["blank"], TEXT["blank"], TEXT["mixed-2"])
     for key, label in LIST.items():
         say(line, label, *(sum(n for row, n in e["row"].items() if (row[0] if row[0] in LIST else "other") == key)
                            for e in ends))
     asks = [e["action"]["ask"] for e in ends]
     most = (total - 1) // 100
     errors = max(e["action"]["error"] for e in ends)
-    verdict = TEXT["over" if max(asks) > most else "unsettled" if max(asks) + errors > most else "pass"]
-    shares = [100.0 * n / total for n in asks]
+    lost = {"files": counts["files-bad"], "blind": max(e["blind"] for e in ends),
+            **{k: counts[k] for k in ("lines", "undated", "folder", "nested")}}
+    settled = max(asks) + errors <= most and not any(lost.values())
+    verdict = TEXT["over" if max(asks) > most else "pass" if settled else "unsettled"]
+    low, high = min(asks), max(asks)
     if both:
-        say("total", *asks, total, *shares, most, verdict)
+        say("total", low, high, total, 100.0 * low / total, 100.0 * high / total, most, verdict)
     else:
-        say("total-one", *asks, total, *shares, most, verdict)
+        say("total-one", high, total, 100.0 * high / total, most, verdict)
+    for k, n in lost.items():
+        if n:
+            say("lost-one", TEXT["lost-" + k], n)
     say("blank")
     say(line, TEXT["chats-ask"], *(e["chats"] for e in ends))
     say(line, TEXT["denies"], *(e["action"]["deny"] for e in ends))
@@ -923,13 +1023,13 @@ def report(chats, answers, both):
         say("blank")
         say("by-program")
         for k in keys:
-            say("triple" if both else "triple-one", *k, *(e["program"][k] for e in ends))
+            say("ends-program" if both else "one-program", *k, *(e["program"][k] for e in ends))
     table("by-tool", [e["tool"] for e in ends], (*TOOLS, OTHER_TOOL))
     table("deny-row", [e["deny"] for e in ends], ROWS)
     table("by-error", [e["error"] for e in ends], ERRORS)
     say("blank")
     say("gone-read", sum(c["gone"] for chat in chats for c in chat["calls"] if c["in"]), ends[0]["gone"])
-    ms = ends[0]["ms"] + (ends[1]["ms"] if both else [])
+    ms = [m for e in ends for m in e["ms"]]
     if ms:
         say("time", float(statistics.median(ms)), float(max(ms)), sum(m > PI_SECONDS * 1000 for m in ms))
 
@@ -941,9 +1041,9 @@ def write_private(fd, chats, answers):
                 rows = [end[i] for end in both]
                 if not c["in"] or all(a["action"] != "ask" for a in rows):
                     continue
-                f.write(json.dumps({"refused": rows[0]["row"], "approved": rows[1]["row"], "tool": c["tool"],
-                                    "cwd": chat["cwd"], "chat": chat["chat"], "input": c["input"],
-                                    "reason": rows[0]["reason"] or rows[1]["reason"]}) + "\n")
+                f.write(json.dumps({"rows": [a["row"] for a in rows], "tool": c["tool"], "cwd": c["cwd"],
+                                    "chat": chat["chat"], "input": c["input"],
+                                    "reason": next((a["reason"] for a in rows if a["reason"]), "")}) + "\n")
 
 
 # --- The run ---------------------------------------------------------------------
@@ -978,7 +1078,7 @@ def arguments(argv):
 
 
 def runnable(path):
-    path = os.path.abspath(path)
+    path = os.path.realpath(path)
     if not (os.path.isfile(path) and os.access(path, os.X_OK)):
         raise Stop("stop-derm")
     return path
@@ -1004,7 +1104,7 @@ def work(a, machine):
         raise Stop("stop-none")
     for chat in chats:
         for c in chat["calls"]:
-            c["gone"] = gone_now(c, chat["cwd"], machine.home)
+            c["gone"] = gone_now(c, machine.home)
     private = None
     if a.list_private:
         try:
@@ -1020,21 +1120,23 @@ def work(a, machine):
     say("main")
     say("policy-own" if setup["own"] else "policy-tests")
     answers = run_all(machine, setup, chats, a.jobs, both=True)
-    report(chats, answers, both=True)
+    report(chats, answers, True, counts)
     if private is not None:
         write_private(private, chats, answers)
         say("private")
     if other:
         say("blank")
         say("preset-" + a.compare_preset if a.compare_preset else "second-open")
-        report(chats, run_all(machine, other, chats, a.jobs, both=other["open"]), both=other["open"])
+        report(chats, run_all(machine, other, chats, a.jobs, both=other["open"]), other["open"], counts)
     say("blank")
     say("selection")
     say("files", counts["files"], counts["files-bad"], counts["lines"])
     say("then", sum(c["refused"] for c in inside))
-    for k in ("copied", "never", "nested", "undated", "folder"):
+    for k in ("copied", "twice", "never", "nested", "undated", "folder"):
         say("left-" + k, counts[k])
-    say("gone-folder", sum(not os.path.isdir(chat["cwd"]) for chat in chats))
+    there = {f: os.path.isdir(f) for f in {c["cwd"] for c in inside}}
+    say("gone-folder", sum(any(c["in"] and not there[c["cwd"]] for c in chat["calls"]) for chat in chats))
+    say("gone-calls", sum(not there[c["cwd"]] for c in inside))
     tools = collections.Counter(tool_label(c["tool"]) for c in inside)
     table("calls-tool", [tools], (*TOOLS, OTHER_TOOL))
     say("blank")

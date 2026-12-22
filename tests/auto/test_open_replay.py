@@ -100,15 +100,15 @@ class ReplayCase(unittest.TestCase):
         return p.returncode, p.stdout, p.stderr
 
     def counts(self, *args, **kw):
-        """The first number pair of each line, by its label, for the open mode's part."""
+        """The first numbers of each line, by its label: the three ends in the open mode's part."""
         code, out, err = self.run_script(*args, **kw)
         self.assertEqual((code, err), (0, ""), out)
         found = {}
         for line in out.splitlines():
-            m = re.match(r"^ *(.*?)(?: {2,}|: )(\d+(?:\.\d+)?)%?(?: +(\d+(?:\.\d+)?)%?)?$", line)
+            m = re.match(r"^ *(.*?)(?: {2,}|: )(\d+(?: +\d+)*)$", line)
             if m:
                 found.setdefault(re.sub(r" {2,}", " | ", m.group(1)),
-                                 float(m.group(2)) if m.group(3) is None else (float(m.group(2)), float(m.group(3))))
+                                 tuple(map(int, m.group(2).split())) if " " in m.group(2) else int(m.group(2)))
         return found
 
 
@@ -153,6 +153,33 @@ class Reading(ReplayCase):
         self.session([("ls", {}, {"at": "2026-12-19T19:00:00.000Z"}), ("ls", {})], header={"parentSession": "/x.jsonl"})
         chats, counts = self.read()
         self.assertEqual((len(chats[0]["calls"]), counts["copied"]), (1, 1))
+
+    def test_an_imported_copy_is_counted_once(self):
+        # /import copies the file whole (agent-session-runtime.js, importFromJsonl); the copy goes on.
+        path = self.session([("ls", {}), ("ls", {}, {"nested": [{"id": "n", "name": "read", "arguments": {}}]})])
+        more = path.read_text().splitlines()
+        last = json.loads(more[1])
+        last.update(id="new", timestamp="2026-12-19T23:00:00.000Z")
+        path.with_name("copy-1.jsonl").write_text("\n".join([*more, json.dumps(last)]) + "\n")
+        chats, counts = self.read()
+        self.assertEqual([len(c["calls"]) for c in chats], [4])
+        self.assertEqual(counts["twice"], 3)
+        self.assertEqual(chats[0]["calls"][-1]["at"], max(c["at"] for c in chats[0]["calls"]))
+
+    def test_each_part_of_a_chat_has_its_own_folder(self):
+        path = self.session([("ls", {}), ("ls", {}), ("ls", {})], cwd="/a")
+        lines = path.read_text().splitlines()
+        for at, text in ((2, "<cwd>\n/b\n</cwd>"), (4, "\ud800")):
+            lines.insert(at, json.dumps({"type": "message", "id": "s%d" % at, "timestamp": "2026-12-19T20:01:00.000Z",
+                                         "message": {"role": "system", "content": "", "sections": {"cwd": text}}}))
+        path.write_text("\n".join(lines) + "\n")
+        self.assertEqual([c["cwd"] for c in self.read()[0][0]["calls"]], ["/a", "/b", "/b"])
+
+    def test_a_folder_no_disk_can_have_is_counted(self):
+        for cwd in ("/x\ud800", "x", "/x\0"):
+            self.session([("ls", {})], cwd=cwd)
+        chats, counts = self.read()
+        self.assertEqual((chats, counts["folder"]), ([], 3))
 
     def test_broken_lines_and_files_are_counted(self):
         self.session([("ls", {})], extra=["{broken", "[]", '{"type":"message","message":7}', "\ufffd"])
@@ -224,23 +251,73 @@ class Replay(ReplayCase):
         self.bash("ls", "cat .env", "rm -rf /etc/x", "echo x >> .bashrc", 'echo "$(date)"')
         self.session([("read", {"path": "a.txt"}), ("web_" + CANARY, {"q": "x"})])
         got = self.counts()
-        self.assertEqual([got[x] for x in R.LIST.values()], [(1, 1), (0, 0), (1, 1), (0, 0), (1, 1), (0, 0)])
-        self.assertEqual(got["chats with an ask"], (1, 1))
-        self.assertEqual(got["1 names a secret path | cat"], (1, 1))
-        self.assertEqual(got["3 destroys a system, home or disk path | rm"], (1, 1))
-        self.assertEqual(got["5 file that runs later"], (1, 1))
+        self.assertEqual([got[x] for x in R.LIST.values()], [(n,) * 3 for n in (1, 0, 1, 0, 1, 0)])
+        self.assertEqual(got["chats with an ask"], (1, 1, 1))
+        self.assertEqual(got["1 names a secret path | cat"], (1, 1, 1))
+        self.assertEqual(got["3 destroys a system, home or disk path | rm"], (1, 1, 1))
+        self.assertEqual(got["5 file that runs later"], (1, 1, 1))
         self.assertEqual(got["other tool"], 1)
 
     def test_row_2_depends_on_the_answer_and_both_ends_are_given(self):
         self.bash("curl https://one.example/a", "cat .env", "curl https://one.example/b", "curl https://two.example/")
         got = self.counts()
-        self.assertEqual((got[R.LIST["1"]], got[R.LIST["2"]]), ((1, 1), (0, 1)))
-        self.assertEqual(got["2 new host after a secret read | curl"], (0, 1))
+        self.assertEqual((got[R.LIST["1"]], got[R.LIST["2"]]), ((1, 1, 1), (0, 1, 1)))
+        self.assertEqual(got["2 new host after a secret read | curl"], (0, 1, 1))
+
+    def test_the_most_asks_come_with_the_secret_approved_and_the_host_refused(self):
+        self.bash("cat .env", *["curl https://new.example/"] * 5)
+        code, out, _ = self.run_script()
+        self.assertEqual(code, 0)
+        self.assertRegex(out, r"row 2: .* 0 +1 +5\n")
+        self.assertIn("TOTAL: 1 to 6 asks of 6 calls", out)
+
+    def test_no_pass_when_a_part_of_the_input_is_lost(self):
+        ok = [("ls", {})] * 3
+        nameless = json.dumps({"type": "message", "timestamp": "2026-12-19T21:00:00.000Z", "message": {
+            "role": "assistant", "content": [{"type": "toolCall", "id": "x", "arguments": {}}]}})
+        for label, make in ((None, lambda: None),
+                            ("lines", lambda: self.session(ok, extra=["{"])),
+                            ("undated", lambda: self.session(ok, extra=[nameless])),
+                            ("folder", lambda: self.session(ok[:1], cwd="/x\ud800")),
+                            ("nested", lambda: self.session([("codemode", {}, {"nested": [{"id": "n", "name": "ls"}]})])),
+                            ("files", lambda: (self.sessions / "none.jsonl").write_text("{}\n"))):
+            shutil.rmtree(self.sessions, ignore_errors=True)
+            self.session(ok)
+            make()
+            code, out, _ = self.run_script()
+            self.assertEqual(code, 0)
+            self.assertRegex(out, r"TOTAL: 0 to 0 .*: %s\n" % ("NOT SETTLED" if label else "PASS"), label)
+            if label:
+                self.assertRegex(out, re.escape(R.TEXT["lost-" + label]) + r" +1\n")
+
+    def test_a_gone_folder_with_too_many_neighbours_is_not_settled(self):
+        # derm stands in the same folder, as Tony's build does.
+        for i in range(R.MAX_CHILDREN):
+            (self.home / ("n%d" % i)).touch()
+        derm = self.home / ".cache" / "build" / "derm"
+        derm.parent.mkdir(parents=True)
+        shutil.copy(DERM, derm)
+        self.bash("ls", "ls", cwd=self.home / "gone")
+        self.bash("ls")
+        code, out, _ = self.run_script(derm=derm)
+        self.assertEqual(code, 0)
+        self.assertRegex(out, r"errors \(Pi would refuse the call\) +0 +0 +0\n")
+        self.assertRegex(out, r"TOTAL: 0 to 0 .*: NOT SETTLED\n")
+        self.assertRegex(out, re.escape(R.TEXT["lost-blind"]) + r" +2\n")
+        self.assertIn("calls in a folder that is gone: 2\n", out)
+
+    def test_a_chat_that_moves_keeps_its_state(self):
+        path = self.bash("cat .env", "curl https://new.example/")
+        lines = path.read_text().splitlines()
+        lines.insert(2, json.dumps({"type": "message", "id": "s", "timestamp": "2026-12-19T20:01:00.000Z", "message": {
+            "role": "system", "content": "", "sections": {"cwd": "<cwd>\n%s\n</cwd>" % self.home}}}))
+        path.write_text("\n".join(lines) + "\n")
+        self.assertEqual(self.counts()[R.LIST["2"]], (0, 1, 1))
 
     def test_a_secret_read_before_the_range_still_marks_the_chat(self):
         self.session([("bash", {"command": "cat .env"}, {"at": "2026-12-18T20:00:00.000Z"}),
                       ("bash", {"command": "curl https://two.example/"})])
-        self.assertEqual(self.counts()[R.LIST["2"]], (0, 1))
+        self.assertEqual(self.counts()[R.LIST["2"]], (0, 1, 1))
 
     def test_each_chat_has_its_own_state_order_and_folder(self):
         self.bash("curl https://a.example/", "cat .env")  # the host came first
@@ -254,7 +331,7 @@ class Replay(ReplayCase):
         self.bash("cat x", cwd=other)
         self.bash("cat x")
         got = self.counts()
-        self.assertEqual((got[R.LIST["1"]], got[R.LIST["2"]]), ((2, 2), (0, 0)))
+        self.assertEqual((got[R.LIST["1"]], got[R.LIST["2"]]), ((2, 2, 2), (0, 0, 0)))
 
     def test_the_total_is_held_against_1_percent_of_the_calls_replayed(self):
         for clean, word in ((100, "PASS"), (99, "OVER")):  # 1 of 101, 1 of 100
@@ -272,7 +349,7 @@ class Replay(ReplayCase):
         (self.home / "notes").symlink_to(self.home / ".ssh" / "id_rsa")
         (self.home / "plain").write_text("p\n")
         self.bash("cat ~/notes", "cat %s/notes" % self.home, "cat ~/plain")
-        self.assertEqual(self.counts()["1 link to a secret path"], (2, 2))
+        self.assertEqual(self.counts()["1 link to a secret path"], (2, 2, 2))
 
     def test_a_folder_that_is_gone_is_put_back_empty_and_not_on_disk(self):
         gone = self.home / "old" / "tree"
@@ -283,8 +360,8 @@ class Replay(ReplayCase):
         self.bash("ls", cwd="/%s-gone/x" % CANARY)
         self.session([("read", {"path": "a.txt"}, {"result": "text"})], cwd=gone)
         got = self.counts()
-        self.assertEqual(got["errors (Pi would refuse the call)"], (0, 0))
-        self.assertEqual(got["1 link to a secret path"], (1, 1))  # its neighbours are still there
+        self.assertEqual(got["errors (Pi would refuse the call)"], (0, 0, 0))
+        self.assertEqual(got["1 link to a secret path"], (1, 1, 1))  # its neighbours are still there
         self.assertEqual(got["chats whose folder is gone (put back empty)"], 3)
         self.assertFalse(gone.parent.exists())
 
@@ -300,7 +377,7 @@ class Replay(ReplayCase):
     def test_a_home_with_no_derm_folder(self):
         shutil.rmtree(self.home / ".derm")
         self.bash("cat .env")
-        self.assertEqual(self.counts()[R.LIST["1"]], (1, 1))
+        self.assertEqual(self.counts()[R.LIST["1"]], (1, 1, 1))
         self.assertFalse((self.home / ".derm").exists())
 
     def test_a_daemon_in_the_home_is_never_reached(self):
@@ -432,6 +509,8 @@ for line in sys.stdin:
     if r["op"] == "decide" and r["call"]["chat"] != "probe":
         n += 1
         BODY
+    if r["op"] == "approve":
+        TOLD
     print(json.dumps(a), flush=True)
 """
 
@@ -442,24 +521,54 @@ for line in sys.stdin:
                            ("print(C, flush=True)", "derm stopped"),
                            ("a['action'] = C", "derm refused the request"),
                            ("a['id'] = C", "derm stopped")):
-            code, out, err = self.run_script(derm=self.fake(self.GOOD_START.replace("BODY", body)))
+            code, out, err = self.run_script(derm=self.fake(self.GOOD_START.replace("BODY", body).replace("TOLD", "pass")))
             self.assertEqual((code, err), (0, ""), body)
             self.assertNotIn(CANARY, out)
-            self.assertRegex(out, r"%s +3 +3\n" % kind, body)
+            self.assertRegex(out, r"%s +3 +3 +3\n" % kind, body)
+
+    ASKS = "a['action'] = 'ask'; a['reason'] = 'secrets, ' + C + ': `' + C + '`'"
+
+    def test_an_ask_that_is_not_answered_as_in_pi_is_an_error(self):
+        self.session([("bash", {"command": CANARY})])
+        body = self.GOOD_START.replace("BODY", self.ASKS)
+        for reply in ("", "a.update(kind='deny')", "a.update(kind='harness')", "a.update(ok=False)"):
+            code, out, _ = self.run_script(derm=self.fake(body.replace("TOLD", reply or "pass")))
+            self.assertEqual(code, 0)
+            self.assertRegex(out, r"derm refused the request +1 +1 +1\n")
+            self.assertRegex(out, r"TOTAL: 0 to 0 asks .*: NOT SETTLED\n")
 
     def test_an_unknown_reason_is_other(self):
         self.session([("bash", {"command": CANARY})])
-        body = "a['action'] = 'ask'; a['reason'] = 'secrets, ' + C + ': `' + C + '`'"
-        code, out, _ = self.run_script(derm=self.fake(self.GOOD_START.replace("BODY", body)))
+        code, out, _ = self.run_script(derm=self.fake(
+            self.GOOD_START.replace("BODY", self.ASKS).replace("TOLD", "a.update(kind='harness', tell=True)")))
         self.assertEqual(code, 0)
         self.assertNotIn(CANARY, out)
-        self.assertRegex(out, r"other reason +other +1 +1\n")
+        self.assertRegex(out, r"other reason +other +1 +1 +1\n")
 
     def test_a_derm_that_does_not_start_or_uses_another_home_stops_the_replay(self):
         self.session([("ls", {})])
-        for body in ("sys.exit(C)", self.GOOD_START.replace("os.makedirs", "str").replace(", exist_ok=True", "")):
+        elsewhere = self.GOOD_START.replace("TOLD", "pass").replace("BODY", "pass")
+        elsewhere = elsewhere.replace("os.makedirs", "str").replace(", exist_ok=True", "")
+        for body in ("sys.exit(C)", elsewhere):
             code, out, err = self.run_script(derm=self.fake(body))
             self.assertEqual((code, out, err.strip()), (1, "", R.TEXT["stop-probe"]))
+
+    def test_the_binarys_own_open_preset_is_found(self):
+        self.session([("ls", {})])
+        plain = self.GOOD_START.replace("TOLD", "pass").replace("BODY", "pass")
+        lists = 'if sys.argv[1:] == ["setup", "presets"]:\n    print("open (the default)\\n  " + C)\n    sys.exit()\n'
+        has = ('if sys.argv[1:] == ["setup", "preset", "open"]:\n    print(json.dumps({"rules": [{"tool": "own"}]}))\n'
+               '    sys.exit()\n')
+        # It is the policy derm is given.
+        used = '\nif "own" not in open(os.environ["HOME"] + "/.derm/policy.json").read(): sys.exit(1)\n'
+        code, out, err = self.run_script(derm=self.fake(lists + has + plain.replace("n = 0\n", "n = 0" + used)))
+        self.assertEqual((code, err), (0, ""))
+        self.assertIn(R.TEXT["policy-own"], out)
+        code, out, err = self.run_script(derm=self.fake(plain))
+        self.assertIn(R.TEXT["policy-tests"], out)
+        # Listed and not readable: no other policy stands in for it.
+        code, out, err = self.run_script(derm=self.fake(lists + plain))
+        self.assertEqual((code, out, err.strip()), (1, "", R.TEXT["stop-preset"]))
 
     def test_an_error_of_the_scripts_own_names_no_data(self):
         with mock.patch.object(R, "work", side_effect=RuntimeError(CANARY)), \
