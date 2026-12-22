@@ -615,13 +615,13 @@ fn leaving_the_mode_takes_setups_own_asks_file_along() {
             let left = std::fs::read_to_string(p.home.join(".derm/asks.json")).unwrap();
             assert_eq!(left, theirs, "{said}");
         }
-        // Not left the open mode: nothing of it to take back.
+        // The mode file gone already: derm's own file still goes.
         let p = Person::new();
         p.derm_file("policy.json", &preset(&p, "strict").to_string());
         p.derm_file("asks.json", ours);
-        setup(&p, name);
+        let said = setup(&p, name);
         assert_eq!(json_at(&p, "policy.json"), Some(preset(&p, name)));
-        assert!(p.home.join(".derm/asks.json").exists());
+        assert!(!p.home.join(".derm/asks.json").exists(), "{said}");
     }
 }
 
@@ -650,4 +650,14 @@ fn init_says_how_to_be_asked() {
         "{said}"
     );
     is_open(&p, &said);
+}
+
+#[test]
+fn choosing_open_again_leaves_the_same_files() {
+    let p = Person::new();
+    setup(&p, "open");
+    let said = setup(&p, "open");
+    is_open(&p, &said);
+    assert_eq!(json_at(&p, "asks.json").unwrap()["askFallback"], "harness");
+    assert!(!said.contains("asks.json: removed"), "{said}");
 }

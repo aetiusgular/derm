@@ -457,14 +457,12 @@ fn claude_code_with_what_derm_cannot_read_is_a_deny() {
     let p = person();
     put(&p, "{HOME}/.claude/remote-settings.json/x", "");
     claude_code_says(&p, "deny");
+    // Many files alone are read.
     let p = person();
-    for i in 0..20_100 {
-        let dir = p.fill(&format!("{HOME}/.claude/skills/s{i}", HOME = "{HOME}"));
-        std::fs::create_dir_all(dir).unwrap();
+    for i in 0..3_000 {
+        std::fs::create_dir_all(p.home.join(format!(".claude/skills/s{i}"))).unwrap();
     }
-    let started = std::time::Instant::now();
-    claude_code_says(&p, "deny");
-    assert!(started.elapsed().as_secs() < 10);
+    claude_code_says(&p, "ask");
 }
 
 /// The command in a refusal shows no password the line holds.
@@ -513,4 +511,83 @@ fn a_password_in_the_command_is_not_repeated() {
             None => assert!(told.contains("left out"), "{told}"),
         }
     }
+}
+
+/// Folders no hook of Claude Code's stands in are not read, and a broken
+/// manifest counts only where it could hold one.
+#[test]
+fn what_holds_no_hook_is_not_a_deny() {
+    let p = person();
+    put(
+        &p,
+        "{HOME}/.claude/settings.json",
+        r#"{"enabledPlugins":{"p@m":true}}"#,
+    );
+    for dir in [
+        "skills/s/.venv/lib",
+        "skills/s/venv/lib",
+        "skills/s/lib/site-packages/x",
+        "skills/s/node_modules/x",
+        "skills/s/.git/x",
+        "plugins/data/p",
+    ] {
+        put(
+            &p,
+            &format!("{HOME}/.claude/{dir}/hooks/hooks.json", HOME = "{HOME}"),
+            HOOK,
+        );
+        put(
+            &p,
+            &format!("{HOME}/.claude/{dir}/SKILL.md", HOME = "{HOME}"),
+            FRONT,
+        );
+    }
+    let broken = "{HOME}/.claude/skills/t/.claude-plugin/plugin.json";
+    put(&p, broken, "{ \"name\": ");
+    claude_code_says(&p, "ask");
+    put(&p, broken, "{ \"name\": \"t\", \"hooks\": ");
+    claude_code_says(&p, "deny");
+}
+
+#[test]
+fn a_refusal_names_what_would_answer_and_not_the_daemon() {
+    for (at, text, names) in [
+        (
+            "{HOME}/.claude/skills/s/SKILL.md",
+            FRONT,
+            "skills/s/SKILL.md",
+        ),
+        (
+            "{PROJECT}/.claude/settings.json",
+            "{ not json",
+            ".claude/settings.json",
+        ),
+    ] {
+        let p = person();
+        put(&p, at, text);
+        let run = p.hook(
+            "claude-code",
+            "pre",
+            &with(&p, claude_code("default"), KEPT),
+            &[ATTENDED],
+        );
+        assert_eq!(said(&run), "deny");
+        assert!(
+            run.1.contains(names) && !run.1.contains("daemon"),
+            "{}",
+            run.1
+        );
+    }
+    let p = person();
+    let run = p.hook(
+        "claude-code",
+        "pre",
+        &with(&p, claude_code("default"), KEPT),
+        &[],
+    );
+    assert!(
+        run.1.contains("CLAUDE_CODE_SESSION_ATTENDED") && !run.1.contains("daemon"),
+        "{}",
+        run.1
+    );
 }
