@@ -696,7 +696,7 @@ fn chat_marks(c: &Value) -> Vec<String> {
         });
     }
     if s(c.get("ioUring")) == "not-audited" {
-        out.push("io_uring not audited".into());
+        out.push("io_uring may not be audited".into());
     }
     if let Some(tap) = c.get("tap").filter(|t| t.is_object()) {
         if tap.get("on").and_then(Value::as_bool) == Some(false) {
