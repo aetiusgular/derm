@@ -133,9 +133,9 @@ class Gate(unittest.TestCase):
             ci = head + job + rest.replace(at, new + at, 1)
         return ci
 
-    def ran(self, ci, out):
-        """gate.main over a ci.yml, each command's output from `out`: its
-        exit code, the commands it ran, and its log."""
+    def ran(self, ci, out, files=()):
+        """gate.main over a ci.yml and a tree with `files`, each command's
+        output from `out`: its exit code, the commands it ran, and its log."""
         did = []
 
         def as_gate(cmd):
@@ -145,6 +145,9 @@ class Gate(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             os.makedirs(d + "/.github/workflows")
             Path(d, ".github/workflows/ci.yml").write_text(ci)
+            for f in files:
+                Path(d, f).parent.mkdir(parents=True, exist_ok=True)
+                Path(d, f).touch()
             with (
                 mock.patch.object(gate, "prepare", return_value=None),
                 mock.patch.object(gate, "as_gate", as_gate),
@@ -225,6 +228,40 @@ class Gate(unittest.TestCase):
         self.assertNotIn(self.BRIDGE, did)
         self.assertIn(f"not in this commit's ci.yml, so not run: {self.BRIDGE}", text)
         self.assertEqual(len(did), len(gate.RUST + gate.NODE) - 1)
+        self.assertRegex(text, r"not in this commit's ci\.yml, so not asked for: model seam \(its unit test ran\)")
+        self.assertRegex(text, rf"PASS: {len(did)} of {len(did)} commands, 2 left out(?m:$)")
+
+    BRIDGE_FILE = "scripts/auto/ci/test_bridge_mac.py"
+    SEAM_FILE = "crates/derm-cli/src/run/user/macos/model_seam_core.rs"
+
+    def test_m1_a_ci_yml_that_drops_the_bridges_tests_is_drift_while_their_file_is_there(self):
+        dropped = self.candidate().replace(f"      - run: {self.BRIDGE}\n", "")
+        rc, did, text = self.ran(dropped, lambda c: self.SEAM_OK + "\n" + self.green(c), [self.BRIDGE_FILE])
+        self.assertEqual((rc, did.count(self.BRIDGE)), (1, 1), text)
+        self.assertIn(f"FAIL: {self.BRIDGE_FILE} is in the tree and ci.yml does not run it", text)
+        # Named with no file: it runs, and its own failure shows.
+        _, did, _ = self.ran(self.candidate(), self.green)
+        self.assertIn(self.BRIDGE, did)
+
+    def test_m1_the_seams_test_is_asked_for_while_its_file_is_there(self):
+        dropped = self.candidate().replace(self.SEAM, "")
+        for out, want in ((self.SEAM_OK + "\n", 0), ("", 1)):
+            rc, _, text = self.ran(dropped, lambda c, out=out: out + self.green(c), [self.SEAM_FILE])
+            self.assertEqual(rc, want, text)
+            self.assertEqual("did not run and pass" in text, bool(want))
+            self.assertNotIn("so not asked for", text)
+
+    def test_l2_a_step_that_is_cis_alone_is_logged_when_ci_yml_has_lost_it(self):
+        def green(c):
+            return self.SEAM_OK + "\n" + self.green(c)
+
+        ci = self.candidate()
+        _, _, text = self.ran(ci.replace(self.STEP, ""), green)
+        self.assertIn("CI's own step is not in this commit's ci.yml: rust: trusted home (root) [2033364d8742]", text)
+        _, _, text = self.ran(ci, green)
+        self.assertNotIn("trusted home", text)
+        # The other gate step's job is not this one's.
+        self.assertNotIn("pip install", text)
 
     def test_c36r2_a_step_that_is_not_run_here_is_drift_in_another_job(self):
         ci = (REPO / ".github/workflows/ci.yml").read_text()
