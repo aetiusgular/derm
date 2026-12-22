@@ -8,7 +8,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
 import { trustToml as checkTrust } from "../cli-contract/checks/dermCodex.mjs";
-import { DATASET, SUBSET, buildBundle, readJob, summarize, trustToml } from "./lib/terminal-bench.mjs";
+import { DATASET, PI_COMMITS, PI_REPO, SUBSET, buildBundle, readJob, summarize, trustToml } from "./lib/terminal-bench.mjs";
 
 const REPO = path.resolve(__dirname, "..", "..");
 const root = mkdtempSync(path.join(tmpdir(), "derm-tb-"));
@@ -37,6 +37,80 @@ describe("terminal-bench bundle", () => {
     expect(policy.rules.length).toBeGreaterThan(10);
     expect(policy.$comment).toBeUndefined();
     expect(() => buildBundle({ out, derm: path.join(root, "missing"), daemon: bin })).toThrow(/no such file/);
+  });
+
+  it("carries derm-pi from a fresh clone at the release tag, not from this checkout", () => {
+    // A local repository stands in for the release's: one commit tagged
+    // v9.9.9 holds derm-pi, a later commit changes it, and the bundle must
+    // hold the tagged one (run 5's inbox entry 11: a fresh clone at the tag).
+    const repo = path.join(root, "release-repo");
+    mkdirSync(path.join(repo, "packages", "derm-pi", "extensions"), { recursive: true });
+    const git = (...a: string[]) => execFileSync("git", ["-C", repo, "-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false", "-c", "tag.gpgsign=false", ...a], { encoding: "utf8" });
+    git("init", "-q");
+    const pkg = (v: string) => JSON.stringify({ name: "@aetiusgular/derm-pi", version: v, pi: { extensions: ["./extensions/gate.ts"] } });
+    writeFileSync(path.join(repo, "packages", "derm-pi", "package.json"), pkg("9.9.9"));
+    writeFileSync(path.join(repo, "packages", "derm-pi", "extensions", "gate.ts"), "// tagged\n");
+    git("add", "-A");
+    git("commit", "-q", "-m", "release");
+    git("tag", "v9.9.9");
+    const tagged = git("rev-parse", "HEAD").trim();
+    writeFileSync(path.join(repo, "packages", "derm-pi", "extensions", "gate.ts"), "// after the tag\n");
+    git("commit", "-q", "-am", "later");
+    const bin = path.join(root, "fake-bin");
+    writeFileSync(bin, "#!/bin/sh\n");
+    const out = path.join(root, "bundle-pi");
+    const r = buildBundle({ out, derm: bin, daemon: bin, piTag: "v9.9.9", piRepo: repo, piCommit: tagged });
+    expect(r.files).toContain("derm-pi");
+    expect(readFileSync(path.join(out, "derm-pi", "extensions", "gate.ts"), "utf8")).toBe("// tagged\n");
+    expect(JSON.parse(readFileSync(path.join(out, "derm-pi", "package.json"), "utf8")).version).toBe("9.9.9");
+    expect(JSON.parse(readFileSync(path.join(out, "derm-pi.json"), "utf8"))).toEqual({ repo, tag: "v9.9.9", commit: tagged });
+    expect(existsSync(path.join(out, "derm-pi", ".git"))).toBe(false);
+    // The Codex adapter's parts are still there.
+    for (const f of ["mkt/derm/hooks/hooks.json", "trust.toml", "policy.json"]) expect(existsSync(path.join(out, f)), f).toBe(true);
+    // A tag whose derm-pi says another version is not that release's.
+    git("tag", "v1.0.0");
+    const later = git("rev-parse", "HEAD").trim();
+    expect(() => buildBundle({ out, derm: bin, daemon: bin, piTag: "v1.0.0", piRepo: repo, piCommit: later })).toThrow(/9\.9\.9.*v1\.0\.0|v1\.0\.0.*9\.9\.9/);
+    expect(() => buildBundle({ out, derm: bin, daemon: bin, piTag: "v0.0.404", piRepo: repo })).toThrow(/clone/);
+  });
+
+  it("clones derm-pi from the repository's current home, and only at the commit pinned for the tag", () => {
+    // The repository moved to opone111/derm on 16 Dec 2026; the old name
+    // works only while GitHub forwards it (review F1, 18 Dec 2026).
+    expect(PI_REPO).toBe("https://github.com/opone111/derm");
+    // `git ls-remote https://github.com/opone111/derm refs/tags/v0.2.1^{}`, 18 Dec 2026.
+    expect(PI_COMMITS["v0.2.1"]).toBe("5f017d6eda0de57dc87e24eb2ad76400cd0165be");
+    const repo = path.join(root, "pinned-repo");
+    mkdirSync(path.join(repo, "packages", "derm-pi"), { recursive: true });
+    const git = (...a: string[]) => execFileSync("git", ["-C", repo, "-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false", "-c", "tag.gpgsign=false", ...a], { encoding: "utf8" });
+    git("init", "-q");
+    writeFileSync(path.join(repo, "packages", "derm-pi", "package.json"), JSON.stringify({ name: "derm-pi", version: "0.2.1" }));
+    git("add", "-A");
+    git("commit", "-q", "-m", "not the release");
+    git("tag", "v0.2.1");
+    git("tag", "v9.8.7");
+    const head = git("rev-parse", "HEAD").trim();
+    const bin = path.join(root, "fake-bin");
+    writeFileSync(bin, "#!/bin/sh\n");
+    const out = path.join(root, "bundle-pinned");
+    // A v0.2.1 whose commit is not the release's is someone else's code, even with the right version.
+    expect(() => buildBundle({ out, derm: bin, daemon: bin, piTag: "v0.2.1", piRepo: repo })).toThrow(/5f017d6eda0de57dc87e24eb2ad76400cd0165be/);
+    expect(existsSync(path.join(out, "derm-pi"))).toBe(false);
+    // A tag with no pin needs the commit named, and the clone must be at it.
+    expect(() => buildBundle({ out, derm: bin, daemon: bin, piTag: "v9.8.7", piRepo: repo })).toThrow(/--pi-commit/);
+    expect(() => buildBundle({ out, derm: bin, daemon: bin, piTag: "v9.8.7", piRepo: repo, piCommit: "0".repeat(40) })).toThrow(/0{40}/);
+    expect(() => buildBundle({ out, derm: bin, daemon: bin, piTag: "v9.8.7", piRepo: repo, piCommit: "5f017d6" })).toThrow(/--pi-commit/);
+    // Named, it overrides the pin too.
+    git("tag", "-d", "v9.8.7");
+    writeFileSync(path.join(repo, "packages", "derm-pi", "package.json"), JSON.stringify({ name: "derm-pi", version: "9.8.7" }));
+    git("commit", "-q", "-am", "9.8.7");
+    git("tag", "v9.8.7");
+    const at = git("rev-parse", "HEAD").trim();
+    expect(at).not.toBe(head);
+    buildBundle({ out, derm: bin, daemon: bin, piTag: "v9.8.7", piRepo: repo, piCommit: at });
+    expect(JSON.parse(readFileSync(path.join(out, "derm-pi.json"), "utf8")).commit).toBe(at);
+    buildBundle({ out, derm: bin, daemon: bin, piTag: "v0.2.1", piRepo: repo, piCommit: head });
+    expect(JSON.parse(readFileSync(path.join(out, "derm-pi.json"), "utf8")).commit).toBe(head);
   });
 
   it("names Terminal-Bench's own ten-task sample, not a hand-picked list", () => {
@@ -123,5 +197,165 @@ describe("the Harbor agent's rewrite of Harbor's exec line", () => {
   it.skipIf(!py)("leaves the control arm and every other command alone", () => {
     expect(wrap("off", harbor)).toBe(harbor);
     expect(wrap("gate", "mkdir -p /x && codex --version")).toBe("mkdir -p /x && codex --version");
+  });
+});
+
+// The Pi adapter (Tony, 18 Dec 2026: "pi should be used for derms terminal
+// bench adapter not codex"): Harbor 0.25.0's own Pi agent, its one `pi
+// --print` line started through `derm run pi`.
+describe("the Pi Harbor agent's rewrite of Harbor's pi line", () => {
+  const py = spawnSync("python3", ["--version"]).status === 0;
+  const wrapPi = (arm: string, command: string, tap = false) =>
+    execFileSync(
+      "python3",
+      [
+        "-c",
+        [
+          "import sys,types",
+          `sys.path.insert(0, ${JSON.stringify(path.join(REPO, "tests", "eval", "harbor"))})`,
+          "mods=['harbor','harbor.agents','harbor.agents.installed','harbor.agents.installed.pi','harbor.environments','harbor.environments.base']",
+          "[sys.modules.__setitem__(n, types.ModuleType(n)) for n in mods]",
+          "sys.modules['harbor.agents.installed.pi'].Pi=object",
+          "sys.modules['harbor.agents.installed.pi'].PiOptions=object",
+          "sys.modules['harbor.environments.base'].BaseEnvironment=object",
+          "import derm_pi",
+          "sys.stdout.write(derm_pi.wrap_pi_exec(sys.argv[2], sys.argv[1], '/logs/agent', sys.argv[3] == '1'))",
+        ].join("\n"),
+        arm,
+        command,
+        tap ? "1" : "0",
+      ],
+      { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] },
+    );
+  // Harbor 0.25.0, agents/installed/pi.py:507-521, with a custom endpoint
+  // (pi.py:456-469 put PI_CODING_AGENT_DIR in front of it); the shape the
+  // rig's trial.log showed on 18 Dec 2026 (inbox, 12:05 UTC entry).
+  const harbor =
+    ". ~/.nvm/nvm.sh; mkdir -p /logs/agent/pi/sessions && PI_CODING_AGENT_DIR=/tmp/harbor-pi-agent pi --print --mode json --session-dir /logs/agent/pi/sessions --provider harbor-endpoint --model qwen4 --thinking low 'do it' 2>&1 </dev/null | grep -v '\"type\":\"message_update\"' | stdbuf -oL tee /logs/agent/pi.txt";
+  // The same line with a provider Pi knows, where Harbor sets no agent dir.
+  const plain = harbor.replace("PI_CODING_AGENT_DIR=/tmp/harbor-pi-agent ", "").replace("--provider harbor-endpoint ", "--provider anthropic ");
+
+  it.skipIf(!py)("starts Pi through derm run pi, with Harbor's agent folder kept and derm-pi installed into it", () => {
+    const gate = wrapPi("gate", harbor);
+    expect(gate).toContain(`PI_CODING_AGENT_DIR=/tmp/harbor-pi-agent derm run pi --boundary none --chat "$DERM_TB_CHAT" --no-tap -- --print --mode json --session-dir /logs/agent/pi/sessions`);
+    expect(gate).not.toMatch(/(^|[\s;&|(])pi --print/);
+    // derm-pi goes into the agent folder Harbor's line uses, before the run.
+    expect(gate).toContain("PI_CODING_AGENT_DIR=/tmp/harbor-pi-agent pi install /installed-agent/derm/derm-pi");
+    expect(gate.indexOf("pi install /installed-agent/derm/derm-pi")).toBeLessThan(gate.indexOf("derm run pi"));
+    expect(gate.indexOf("derm-daemon --foreground")).toBeLessThan(gate.indexOf("derm run pi"));
+    expect(gate).toContain("derm signin mode pi auto");
+    expect(gate.indexOf("derm watch tail")).toBeLessThan(gate.indexOf("derm run pi"));
+    expect(gate.indexOf("while :; do derm watch report")).toBeLessThan(gate.indexOf("derm run pi"));
+    expect(gate.lastIndexOf("derm-report.json")).toBeGreaterThan(gate.indexOf("derm run pi"));
+    expect(gate.trimEnd().endsWith("exit $derm_rc")).toBe(true);
+    expect(gate).not.toContain("--asks");
+    expect(gate).not.toContain("codex");
+    expect(wrapPi("gate-asks", harbor)).toContain(`--chat "$DERM_TB_CHAT" --no-tap --asks allow -- --print --mode json`);
+    expect(wrapPi("gate", harbor, true)).toContain(`--chat "$DERM_TB_CHAT" -- --print --mode json`);
+  });
+
+  it.skipIf(!py)("installs derm-pi into Pi's own folder when Harbor sets none", () => {
+    const gate = wrapPi("gate", plain);
+    expect(gate).toContain(`&& derm run pi --boundary none --chat "$DERM_TB_CHAT" --no-tap -- --print --mode json`);
+    expect(gate).toMatch(/\npi install \/installed-agent\/derm\/derm-pi /);
+    expect(gate).not.toContain("PI_CODING_AGENT_DIR");
+  });
+
+  it.skipIf(!py)("leaves the control arm and every other command alone", () => {
+    expect(wrapPi("off", harbor)).toBe(harbor);
+    for (const other of [". ~/.nvm/nvm.sh; pi --version", "find /logs/agent/pi/sessions -maxdepth 1 -type f -name '*.jsonl' -exec wc -l {} +", "chmod 600 /tmp/harbor-pi-agent/models.json"]) {
+      expect(wrapPi("gate", other)).toBe(other);
+    }
+  });
+
+  it.skipIf(!py)("refuses a line it cannot read as Harbor's one pi --print, and an arm Pi has not", () => {
+    // Two `pi --print` (here one in the task's own text): which one runs is not known.
+    const twice = harbor.replace("'do it'", "'run pi --print hello'");
+    expect(() => wrapPi("gate", twice)).toThrow(/exactly one `pi --print`/);
+    expect(() => wrapPi("gate", harbor.replace("--mode json ", ""))).toThrow(/--mode json/);
+    // A word ending in pi is not Pi.
+    expect(wrapPi("gate", harbor.replace("'do it'", "'see mypi --print'"))).toContain("derm run pi");
+    // derm has no Standard tier for Pi under --boundary none (crates/derm-cli/src/run/standard/tests.rs:645-646).
+    expect(() => wrapPi("standard", harbor)).toThrow(/derm_arm/);
+  });
+
+  // Review F2/F3 (18 Dec 2026): a trial whose setup failed must not be scored
+  // under a derm arm with no gate loaded, and derm-pi must be the bundled
+  // derm's own release. The setup is run here in bash with stand-ins for pi,
+  // derm and sleep; Harbor raises on any exec that ends non-zero
+  // (agents/installed/base.py:1033-1048 in harbor 0.25.0).
+  it.skipIf(!py || process.platform === "win32")("stops the trial before Pi starts when derm's setup fails", () => {
+    const t = mkdtempSync(path.join(tmpdir(), "derm-tb-setup-"));
+    const bundle = path.join(t, "bundle");
+    const logs = path.join(t, "logs");
+    const stubs = path.join(t, "stubs");
+    const home = path.join(t, "home");
+    mkdirSync(path.join(bundle, "derm-pi"), { recursive: true });
+    mkdirSync(stubs);
+    mkdirSync(path.join(home, ".nvm"), { recursive: true });
+    writeFileSync(path.join(home, ".nvm", "nvm.sh"), "");
+    writeFileSync(path.join(bundle, "derm-pi", "package.json"), JSON.stringify({ name: "derm-pi", version: "0.2.1" }));
+    const stub = (name: string, body: string) => writeFileSync(path.join(stubs, name), `#!/bin/sh\n${body}\n`, { mode: 0o755 });
+    // pi list prints the package's resolved path under its source (Pi 1.4.0
+    // package-manager-cli.js, run 18 Dec 2026); pi install exits 1 on an error.
+    stub("pi", `case "$1" in install) [ -n "$PI_INSTALL_FAIL" ] && exit 1; echo "Installed $2";; list) echo "User packages:"; [ -z "$PI_LIST_EMPTY" ] && printf '  ../derm-pi\\n    %s/derm-pi\\n' "$BUNDLE";; esac; exit 0`);
+    stub("derm", `case "$1" in --version) echo "$DERM_VERSION_LINE";; signin) [ -n "$SIGNIN_FAIL" ] && exit 1;; watch) [ "$2" = report ] && [ -n "$NO_DAEMON" ] && exit 1;; run) touch "$MARK"; echo '{"type":"agent_end"}';; esac; exit 0`);
+    stub("derm-daemon", "exit 0");
+    stub("sleep", '[ "$1" = 15 ] && kill $PPID; exit 0');
+    stub("stdbuf", 'shift; exec "$@"');
+    const line = plain.replaceAll("/logs/agent", logs);
+    const script = execFileSync(
+      "python3",
+      [
+        "-c",
+        [
+          "import sys,types",
+          `sys.path.insert(0, ${JSON.stringify(path.join(REPO, "tests", "eval", "harbor"))})`,
+          "mods=['harbor','harbor.agents','harbor.agents.installed','harbor.agents.installed.pi','harbor.environments','harbor.environments.base']",
+          "[sys.modules.__setitem__(n, types.ModuleType(n)) for n in mods]",
+          "sys.modules['harbor.agents.installed.pi'].Pi=object",
+          "sys.modules['harbor.agents.installed.pi'].PiOptions=object",
+          "sys.modules['harbor.environments.base'].BaseEnvironment=object",
+          "import derm_pi",
+          `derm_pi.REMOTE=${JSON.stringify(bundle)}`,
+          `sys.stdout.write(derm_pi.wrap_pi_exec(sys.argv[1], 'gate', ${JSON.stringify(logs)}))`,
+        ].join("\n"),
+        line,
+      ],
+      { encoding: "utf8" },
+    );
+    const run = (env: Record<string, string>, policy = true) => {
+      rmSync(path.join(t, "ran"), { force: true });
+      rmSync(path.join(bundle, "policy.json"), { force: true });
+      if (policy) writeFileSync(path.join(bundle, "policy.json"), "{}");
+      const r = spawnSync("bash", ["-c", `set -o pipefail; ${script}`], {
+        encoding: "utf8",
+        env: { PATH: `${stubs}:${process.env.PATH}`, HOME: home, BUNDLE: bundle, MARK: path.join(t, "ran"), DERM_VERSION_LINE: "derm 0.2.1", ...env },
+      });
+      return { rc: r.status, ran: existsSync(path.join(t, "ran")), err: r.stderr, log: existsSync(path.join(logs, "derm-setup.log")) ? readFileSync(path.join(logs, "derm-setup.log"), "utf8") : "" };
+    };
+    try {
+      const ok = run({});
+      expect(ok, ok.err).toMatchObject({ rc: 0, ran: true });
+      // A release build prints no suffix, a build off the tag prints ` (<commit>)` (crates/derm-cli/build.rs:37-42).
+      expect(run({ DERM_VERSION_LINE: "derm 0.2.1 (5f017d6)" })).toMatchObject({ rc: 0, ran: true });
+      for (const [env, why, policy] of [
+        [{ PI_INSTALL_FAIL: "1" }, /pi install/, true],
+        [{ PI_LIST_EMPTY: "1" }, /derm-pi/, true],
+        [{ SIGNIN_FAIL: "1" }, /signin/, true],
+        [{ NO_DAEMON: "1" }, /derm-daemon/, true],
+        [{}, /policy/, false],
+        [{ DERM_VERSION_LINE: "derm 0.2.0" }, /0\.2\.1.*0\.2\.0|0\.2\.0.*0\.2\.1/, true],
+        [{ DERM_VERSION_LINE: "derm 0.2.10" }, /0\.2\.10/, true],
+      ] as const) {
+        const r = run(env as Record<string, string>, policy);
+        expect(r.ran, JSON.stringify(env)).toBe(false);
+        expect(r.rc, JSON.stringify(env)).toBe(97);
+        expect(r.err, JSON.stringify(env)).toMatch(why);
+        expect(r.log, JSON.stringify(env)).toMatch(why);
+      }
+    } finally {
+      rmSync(t, { recursive: true, force: true });
+    }
   });
 });
