@@ -431,14 +431,11 @@ fn say_found(ctx: &mut Ctx, installed: &[String]) {
     ctx.ask.say(&lines.join("\n"));
 }
 
-/// Ends the open mode before a policy is written, and for another preset
-/// takes the `asks.json` that came with it along.
+/// Ends the open mode before a policy is written, and takes the `asks.json`
+/// that came with it along; `open` writes both again.
 fn end_the_mode(ctx: &mut Ctx, open: bool) -> Result<(), String> {
-    if open {
-        return crate::gate::policy::end_open_mode(&ctx.home);
-    }
     let said = crate::gate::policy::leave_open_mode(&ctx.home)?;
-    ctx.changed.extend(said);
+    ctx.changed.extend(said.filter(|_| !open));
     Ok(())
 }
 

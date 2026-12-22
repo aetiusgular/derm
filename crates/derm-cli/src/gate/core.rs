@@ -724,7 +724,7 @@ pub enum AskResolution {
 /// Only where the agent has a prompt of its own (`harness_can_ask`) and the
 /// person opted in ([`GateAnswer::own_prompt`]) does an ask with no
 /// approver or no daemon go to that prompt. In the open mode only where that
-/// prompt reaches a person ([`super::reach::reaches_a_person`]), and a refusal
+/// prompt reaches a person ([`super::reach::no_person`]), and a refusal
 /// there ends in the command, to run by hand.
 /// This holds in a chat that runs as an agent account
 /// ([`super::daemon::account_chat`]) too, where the reason says where the
@@ -785,9 +785,13 @@ pub fn resolve_ask(
         timeout_seconds: u64::from(answer.ask_timeout_seconds),
         boundary_only: false,
     };
-    let prompt = harness_can_ask
-        && answer.own_prompt
-        && (!in_open || super::reach::reaches_a_person(call, env));
+    // In the open mode, why the prompt is not used, where the harness has one
+    // and the person chose it.
+    let mut prompt = harness_can_ask && answer.own_prompt;
+    let unused = (in_open && prompt)
+        .then(|| super::reach::no_person(call, env))
+        .flatten();
+    prompt &= unused.is_none();
     // What the person does next, on every harness.
     let (start, open, late) = if super::daemon::account_chat() {
         (ANSWER_IN_DERM, ANSWER_IN_DERM, ANSWER_IN_DERM)
@@ -798,6 +802,11 @@ pub fn resolve_ask(
         ApproveOutcome::Unreachable(why) => {
             if prompt {
                 AskResolution::Harness(format!("{} (derm daemon: {why})", answer.reason))
+            } else if let Some(unused) = &unused {
+                AskResolution::Deny(format!(
+                    "{}; not asked in the agent's own prompt: {unused}{start}{hand}",
+                    answer.reason
+                ))
             } else if super::daemon::in_srt() && !super::daemon::account_chat() {
                 AskResolution::Deny(format!(
                     "{}; ask needs an approver{RULE_ONLY}{hand}",
@@ -818,6 +827,11 @@ pub fn resolve_ask(
         ApproveOutcome::Answer { by: By::None, .. } => {
             if prompt {
                 AskResolution::Harness(format!("{} (no derm approver connected)", answer.reason))
+            } else if let Some(unused) = &unused {
+                AskResolution::Deny(format!(
+                    "{}; not asked in the agent's own prompt: {unused}{open}{hand}",
+                    answer.reason
+                ))
             } else {
                 AskResolution::Deny(format!(
                     "{}; ask needs an approver and none is connected{open}{hand}",

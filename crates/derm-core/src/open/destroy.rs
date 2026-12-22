@@ -1297,6 +1297,11 @@ impl Destroys {
             "site",
             "stack",
             "environment",
+            "pod",
+            "resource",
+            "droplet",
+            "worker",
+            "deployment",
         ];
         let group = words
             .windows(2)
@@ -1310,6 +1315,10 @@ impl Destroys {
             SERVICES.contains(&w) || stores.contains(&w) || more.contains(&w)
         };
         if words.iter().all(destroying) && !words.is_empty() && server.iter().any(kept) {
+            return destroys("what a server keeps", &words.join("_"));
+        }
+        // Whatever a cloud or a cluster keeps, but its cache.
+        if words.iter().any(destroying) && !has(&["cache"]) && in_a_cloud(raw) {
             return destroys("what a server keeps", &words.join("_"));
         }
         if words.iter().any(destroying) && group {
@@ -1363,6 +1372,43 @@ impl Destroys {
             self.judge(&t, kind, "a file tool")
         })
     }
+}
+
+/// Whether a tool's name, its server's in it, is a cloud's or a cluster's.
+fn in_a_cloud(raw: &str) -> bool {
+    const LONG: &[&str] = &[
+        "kubernetes",
+        "kubectl",
+        "openshift",
+        "digitalocean",
+        "cloudflare",
+        "googlecloud",
+        "terraform",
+        "pulumi",
+        "cloudformation",
+        "planetscale",
+        "supabase",
+        "firebase",
+        "netlify",
+        "vercel",
+        "railway",
+        "heroku",
+        "hetzner",
+        "linode",
+        "vultr",
+        "scaleway",
+    ];
+    const SHORT: &[&str] = &[
+        "k8s", "kube", "helm", "aws", "gcp", "gcloud", "azure", "eks", "gke", "aks", "fly",
+        "flyio", "render", "neon", "turso", "nomad",
+    ];
+    let whole: String = raw
+        .chars()
+        .filter(|c| c.is_alphanumeric())
+        .flat_map(char::to_lowercase)
+        .collect();
+    LONG.iter().any(|n| whole.contains(n))
+        || name_words(raw).iter().any(|w| SHORT.contains(&w.as_str()))
 }
 
 fn home_first(p: &str, homes: &[String]) -> String {

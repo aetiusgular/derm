@@ -358,14 +358,25 @@ pub(crate) fn asks_are_derms(home: &Path) -> bool {
         && std::fs::read(&asks).is_ok_and(|t| t == OWN_ASKS.as_bytes())
 }
 
+/// Whether an agent account's chat hands an unanswered ask to the agent's own
+/// prompt: the person's own choice in `asks.json`, beside a policy that is
+/// there. Not "no policy file" (C39 (b)), nor the file that came with the open
+/// mode, which no account has.
+pub(crate) fn account_own_prompt(
+    no_policy: bool,
+    fallback: derm_core::policy::AskFallback,
+    home: &Path,
+) -> bool {
+    !no_policy && fallback == derm_core::policy::AskFallback::Harness && !asks_are_derms(home)
+}
+
 /// Ends the open mode before another preset's policy is written: the policy
 /// file cannot show which preset it came from. derm's own `asks.json` goes
 /// first, so no other preset is ever read with it; the line that says so. An
 /// error when a file is still there, and then no policy may be written.
 pub(crate) fn leave_open_mode(home: &Path) -> Result<Option<String>, String> {
     let mut said = None;
-    let on = std::fs::symlink_metadata(mode_file(home)).is_ok_and(|m| m.file_type().is_file());
-    if on && asks_are_derms(home) {
+    if asks_are_derms(home) {
         let asks = home.join(".derm").join("asks.json");
         std::fs::remove_file(&asks).map_err(|e| format!("{}: {e}", asks.display()))?;
         said = Some(format!(
@@ -705,6 +716,23 @@ pub(crate) fn asks_go_to_the_harness(home: Option<&Path>) -> bool {
 mod tests {
     /// Inside srt only a file srt bound in is the person's: one the chat
     /// makes in the sandbox's `~/.derm`, or reaches by a link, is not.
+    #[test]
+    fn derms_own_asks_file_is_no_choice_for_an_account() {
+        use crate::gate::policy::{account_own_prompt, begin_own_prompts};
+        use derm_core::policy::AskFallback::{Harness, Refuse};
+        let home = std::env::temp_dir().join(format!("derm-own-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(home.join(".derm")).unwrap();
+        let asks = home.join(".derm/asks.json");
+        std::fs::write(&asks, r#"{"version": 1, "askFallback": "harness"}"#).unwrap();
+        assert!(account_own_prompt(false, Harness, &home));
+        assert!(!account_own_prompt(false, Refuse, &home));
+        assert!(!account_own_prompt(true, Harness, &home));
+        std::fs::remove_file(&asks).unwrap();
+        begin_own_prompts(&home).unwrap();
+        assert!(!account_own_prompt(false, Harness, &home));
+        std::fs::remove_dir_all(&home).unwrap();
+    }
+
     #[test]
     fn c25_only_a_mount_point_is_bound_in() {
         let proc_ = std::path::Path::new("/proc");

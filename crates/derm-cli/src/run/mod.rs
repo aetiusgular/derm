@@ -2814,11 +2814,11 @@ fn run_io(argv: &[String], env: &RunEnv, filter: Option<StdioFilter>) -> Result<
             daemon_socket: daemon_socket_text.as_deref(),
             token: token.as_deref(),
             policy: &policy_path,
-            // The person's own opt-in, not "no policy file" (C39 (b)), nor the
-            // file that came with the open mode, which no account has.
-            own_prompt: !no_policy
-                && !crate::gate::policy::asks_are_derms(Path::new(&home))
-                && policy_file.ask_fallback == derm_core::policy::AskFallback::Harness,
+            own_prompt: crate::gate::policy::account_own_prompt(
+                no_policy,
+                policy_file.ask_fallback,
+                Path::new(&home),
+            ),
             account: account_slug.as_deref(),
             harness_args_at,
             words: &a.rest,

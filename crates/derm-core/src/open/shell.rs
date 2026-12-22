@@ -6,6 +6,7 @@
 //! the callers. Text in, no file is looked at.
 
 use crate::bound;
+use crate::command::{command_base, WRAPPERS};
 use crate::shell_text::{bodies, segments};
 
 /// Substitutions and groups read into, at most; deeper text stays in the word
@@ -380,6 +381,13 @@ pub struct Text {
 /// Every simple command of `text`, here-document bodies read as commands
 /// after it (`shell_text::segments`).
 pub fn read(text: &str) -> Text {
+    let mut t = read_line(text);
+    with_launched(&mut t, 0);
+    t
+}
+
+/// [`read`] without what its commands start.
+fn read_line(text: &str) -> Text {
     let mut out = Vec::new();
     let mut nested: Vec<String> = Vec::new();
     let mut open = false;
@@ -422,6 +430,280 @@ pub fn read(text: &str) -> Text {
         nested,
         sure,
     }
+}
+
+/// Scripts a command starts read into, one inside another, at most.
+const MAX_LAUNCHED: usize = 4;
+/// Commands read out of them in one text, at most.
+const MAX_STARTED: usize = 4096;
+/// A file found, or an argument given later: inside the folder the line is in.
+const FOUND: &str = "./found/x";
+
+/// Puts what each command starts (`tmux new "..."`, `find -exec`) after it, as
+/// commands of the line in a folder of their own, so that every reader of the
+/// line judges them alike.
+fn with_launched(t: &mut Text, depth: usize) {
+    let starts = |c: &Simple| c.words.iter().any(|w| STARTS.contains(&command_base(w)));
+    if !t.cmds.iter().any(starts) {
+        return;
+    }
+    if depth >= MAX_LAUNCHED {
+        bound::hit();
+        return;
+    }
+    let mut line = t.cmds.iter().map(|c| c.pipeline).max().unwrap_or(0);
+    let cmds = std::mem::take(&mut t.cmds);
+    let printed = |i: usize| {
+        let feeds = cmds[..i]
+            .iter()
+            .rev()
+            .take_while(|c| c.pipeline == cmds[i].pipeline)
+            .filter(|c| !c.comment);
+        feeds
+            .filter_map(|c| {
+                let w = program_words(&c.words);
+                matches!(w.first()?.as_str(), "echo" | "printf")
+                    .then(|| w[1..].join(" ").replace("\\n", "\n"))
+            })
+            .collect::<Vec<_>>()
+    };
+    let mut out = Vec::with_capacity(cmds.len());
+    for (i, c) in cmds.iter().enumerate() {
+        out.push(c.clone());
+        if c.comment || !starts(c) {
+            continue;
+        }
+        let mut scripts = Vec::new();
+        launched(&c.words, &|| printed(i), &mut scripts);
+        for script in scripts {
+            let mut inner = read_line(&script);
+            with_launched(&mut inner, depth + 1);
+            if out.len() + inner.cmds.len() > cmds.len() + MAX_STARTED {
+                bound::hit();
+                break;
+            }
+            let most = inner.cmds.iter().map(|c| c.pipeline).max().unwrap_or(0);
+            for mut x in inner.cmds {
+                x.pipeline += line;
+                x.level += c.level + 1;
+                x.chain = c.chain;
+                x.docs.clear();
+                out.push(x);
+            }
+            line += most + 1;
+            t.nested.push(script);
+            t.nested.append(&mut inner.nested);
+            t.sure &= inner.sure;
+        }
+    }
+    t.cmds = out;
+}
+
+/// Programs [`launched`] reads.
+const STARTS: &[&str] = &[
+    "tmux", "screen", "watch", "find", "parallel", "at", "batch", "sh", "bash", "zsh", "dash",
+    "ksh",
+];
+
+/// The shell text a command starts, as scripts: what `tmux`, `screen` and
+/// `watch` are given, quoted or not, `find -exec`'s command, `parallel`'s with
+/// its arguments, and what is `printed` into `at` or a shell.
+fn launched(words: &[String], printed: &dyn Fn() -> Vec<String>, out: &mut Vec<String>) {
+    let w = program_words(words);
+    let base = |w: &String| command_base(w).to_ascii_lowercase();
+    // Past `sudo`, `nohup` and the like.
+    let Some(first) = w.first().map(base) else {
+        return;
+    };
+    let from = if STARTS.contains(&first.as_str()) {
+        0
+    } else if WRAPPERS.contains(&first.as_str()) {
+        match w.iter().position(|x| STARTS.contains(&base(x).as_str())) {
+            Some(n) => n,
+            None => return,
+        }
+    } else {
+        return;
+    };
+    let args = &w[from + 1..];
+    match base(&w[from]).as_str() {
+        "tmux" => {
+            let subs = args.split(|a| a == ";" || a == "\\;");
+            for (n, sub) in subs.enumerate() {
+                let sub = if n == 0 {
+                    &sub[options(sub, "LSfTc")..]
+                } else {
+                    sub
+                };
+                tmux(sub, out);
+            }
+        }
+        "screen" => match args.iter().position(|a| a == "stuff") {
+            Some(n) => out.extend(args.get(n + 1).map(|a| {
+                ["\\n", "\\r", "^M", "\\015", "\\012"]
+                    .iter()
+                    .fold(a.clone(), |a, k| a.replace(k, "\n"))
+            })),
+            None => out.push(line_of(&args[options(args, "cehpSstTX")..])),
+        },
+        "watch" => {
+            let rest = &args[options(args, "nq")..];
+            out.push(rest.join(" "));
+        }
+        "find" => {
+            for (i, _) in args
+                .iter()
+                .enumerate()
+                .filter(|(_, a)| matches!(a.as_str(), "-exec" | "-execdir" | "-ok" | "-okdir"))
+            {
+                // What it finds is judged by where it starts.
+                let run: Vec<String> = args[i + 1..]
+                    .iter()
+                    .take_while(|a| !matches!(a.as_str(), ";" | "\\;" | "+"))
+                    .map(|a| given_later(a))
+                    .collect();
+                out.push(line_of(&run));
+            }
+        }
+        "parallel" => {
+            let n = args
+                .iter()
+                .position(|a| a.starts_with(":::"))
+                .unwrap_or(args.len());
+            let (run, given) = args.split_at(n);
+            let run = &run[options(run, "jaINLnPS")..];
+            let given = given.iter().filter(|a| !a.starts_with(":::"));
+            let run = match run {
+                [one] => one.clone(),
+                _ => run.join(" "),
+            };
+            if run.is_empty() {
+                out.extend(given.cloned());
+            } else if run.contains(' ') || n < args.len() {
+                let mut any = false;
+                for g in given.take(64) {
+                    any = true;
+                    out.push(if run.contains("{}") {
+                        run.replace("{}", g)
+                    } else {
+                        format!("{run} {g}")
+                    });
+                }
+                if !any {
+                    out.push(given_later(&run));
+                }
+            }
+        }
+        "at" | "batch" => {
+            out.extend(printed());
+            // A here-string's text is a word here.
+            out.extend(args.iter().filter(|a| a.contains(' ')).cloned());
+        }
+        // A shell given a script of its own reads no commands from the pipe.
+        _ if args.iter().all(|a| a.starts_with('-') && !a.contains('c')) => {
+            out.extend(printed());
+        }
+        _ => {}
+    }
+}
+
+/// Where the operands start: past options, and past the value of each whose
+/// letter is one of `valued`.
+fn options(args: &[String], valued: &str) -> usize {
+    let mut i = 0;
+    while let Some(a) = args.get(i).filter(|a| a.len() > 1 && a.starts_with('-')) {
+        i += 1;
+        if a == "--" {
+            break;
+        }
+        if a.starts_with("--") {
+            i += usize::from(a == "--interval");
+            continue;
+        }
+        // `-ds name`: a letter with a value takes the rest, or the next word.
+        let at = a[1..].find(|c| valued.contains(c));
+        i += usize::from(at.is_some_and(|n| n + 2 == a.len()));
+    }
+    i.min(args.len())
+}
+
+/// One tmux command's own shell text (tmux(1)); a command may be cut short.
+fn tmux(sub: &[String], out: &mut Vec<String>) {
+    let Some((name, args)) = sub.split_first() else {
+        return;
+    };
+    let is = |full: &[&str], least: usize| {
+        full.iter()
+            .any(|f| name.len() >= least && f.starts_with(name.as_str()))
+    };
+    if is(&["send-keys", "send"], 4) {
+        let mut text = String::new();
+        for k in &args[options(args, "tN")..] {
+            match k.to_ascii_lowercase().as_str() {
+                "enter" | "c-m" | "c-j" | "kpenter" => text.push('\n'),
+                "space" => text.push(' '),
+                "escape" | "tab" | "bspace" | "up" | "down" | "left" | "right" => {}
+                k if k.starts_with("c-") && k.len() == 3 => {}
+                _ => text.push_str(k),
+            }
+        }
+        return out.push(text);
+    }
+    let valued = if is(&["new-session", "new"], 3) && !name.starts_with("new-w") {
+        "ceFfnstxy"
+    } else if is(&["new-window", "neww"], 4)
+        || is(&["split-window", "splitw"], 3)
+        || is(
+            &["respawn-pane", "respawn-window", "respawnp", "respawnw"],
+            8,
+        )
+    {
+        "ceFlnpt"
+    } else if is(&["display-popup", "popup"], 9) || name == "popup" {
+        "bcdehsStTwxy"
+    } else if is(&["run-shell", "if-shell", "pipe-pane", "pipep"], 2) {
+        "cdt"
+    } else {
+        return;
+    };
+    let rest = &args[options(args, valued)..];
+    if name.starts_with("if") {
+        // Its commands are tmux's own, and may start one.
+        out.extend(rest.first().cloned());
+        for sub in rest.iter().skip(1) {
+            out.push(format!("tmux {sub}"));
+        }
+        return;
+    }
+    out.push(line_of(rest));
+}
+
+/// `{}` and a script's own arguments, as something in the folder.
+fn given_later(word: &str) -> String {
+    let mut w = word.replace("{}", FOUND);
+    for a in ["$1", "$0", "$@", "$*", "${1}"] {
+        w = w.replace(a, FOUND);
+    }
+    w
+}
+
+/// Words as one line of shell text; one alone is a line already.
+fn line_of(words: &[String]) -> String {
+    if let [one] = words {
+        return one.clone();
+    }
+    let quoted = |w: &String| {
+        if w.is_empty()
+            || w.contains([
+                ' ', '\t', '\n', '\'', '"', '\\', ';', '&', '|', '<', '>', '(', ')', '#',
+            ])
+        {
+            format!("\"{}\"", w.replace('\\', "\\\\").replace('"', "\\\""))
+        } else {
+            w.clone()
+        }
+    };
+    words.iter().map(quoted).collect::<Vec<_>>().join(" ")
 }
 
 /// [`read`] of folded text, whose words' kinds are read before the fold,

@@ -23,9 +23,12 @@ const ATTENDED: &str = "CLAUDE_CODE_SESSION_ATTENDED";
 const HOOK: &str = "PermissionRequest";
 /// The most of one file that is read; a longer one counts as a hook.
 const MAX_FILE: u64 = 4 << 20;
-/// Files and folders looked at for one ask, at most, and for how long.
-const MAX_ENTRIES: usize = 20_000;
+/// How long the files are looked for, and how many files and folders at most.
 const MAX_TIME: Duration = Duration::from_secs(1);
+const MAX_ENTRIES: usize = 200_000;
+/// Folders that hold no hook of Claude Code's: a program's own packages, a
+/// repository's, and what a plugin keeps (`plugins/data`).
+const NOT_READ: &[&str] = &["node_modules", ".git", ".venv", "venv", "site-packages"];
 /// Folders below a skill, agent or plugin folder.
 const MAX_BELOW: usize = 8;
 
@@ -38,23 +41,29 @@ pub fn shows_an_ask(harness: &str) -> bool {
     matches!(harness, "claude-code" | "pi" | "oh-my-pi")
 }
 
-/// Whether this call's ask, with no approver, reaches a person at the
-/// harness's own prompt.
-pub fn reaches_a_person(call: &GateCall, env: &Env) -> bool {
-    shows_an_ask(&call.harness)
-        && (call.harness != "claude-code"
-            || (env.raw(ATTENDED) == Some("1") && !a_hook_answers(call, env)))
+/// Why this call's ask, with no approver, does not reach a person at the
+/// harness's own prompt; `None`: it does.
+pub fn no_person(call: &GateCall, env: &Env) -> Option<String> {
+    if !shows_an_ask(&call.harness) {
+        return Some(format!(
+            "{} does not say whether a person answers its prompt",
+            call.harness
+        ));
+    }
+    if call.harness != "claude-code" {
+        return None;
+    }
+    if env.raw(ATTENDED) != Some("1") {
+        return Some(format!(
+            "Claude Code does not say a person is at it ({ATTENDED} is not 1)"
+        ));
+    }
+    a_hook_answers(call, env)
 }
 
-fn a_hook_answers(call: &GateCall, env: &Env) -> bool {
-    let mut s = Search {
-        until: Instant::now() + MAX_TIME,
-        looked: 0,
-        found: false,
-        on: BTreeSet::new(),
-        off: BTreeSet::new(),
-        seen: BTreeSet::new(),
-    };
+/// What would answer Claude Code's prompt, or could and cannot be read.
+fn a_hook_answers(call: &GateCall, env: &Env) -> Option<String> {
+    let mut s = Search::new(MAX_ENTRIES, MAX_TIME);
     let own: Vec<PathBuf> = env
         .homes()
         .iter()
@@ -71,7 +80,7 @@ fn a_hook_answers(call: &GateCall, env: &Env) -> bool {
     ] {
         let managed = Path::new(managed);
         s.settings(&managed.join("managed-settings.json"));
-        for f in s.list(&managed.join("managed-settings.d")) {
+        for (f, _) in s.list(&managed.join("managed-settings.d")) {
             s.settings(&f);
         }
         claude.insert(managed.join(".claude"));
@@ -99,37 +108,73 @@ fn a_hook_answers(call: &GateCall, env: &Env) -> bool {
 
 struct Search {
     until: Instant,
-    looked: usize,
-    found: bool,
+    left: usize,
+    found: Option<String>,
     /// `enabledPlugins`, `name@marketplace`.
     on: BTreeSet<String>,
     off: BTreeSet<String>,
-    /// Folders read, by their real path: a link may lead back.
+    /// Folders read that a link leads to, by their real path: one may lead
+    /// back.
     seen: BTreeSet<PathBuf>,
 }
 
 impl Search {
-    /// Whether to go on; past a bound what was not read counts as a hook.
-    fn more(&mut self) -> bool {
-        self.looked += 1;
-        if self.looked > MAX_ENTRIES || Instant::now() > self.until {
-            self.found = true;
+    fn new(entries: usize, time: Duration) -> Search {
+        Search {
+            until: Instant::now() + time,
+            left: entries,
+            found: None,
+            on: BTreeSet::new(),
+            off: BTreeSet::new(),
+            seen: BTreeSet::new(),
         }
-        !self.found
+    }
+
+    fn say(&mut self, why: impl FnOnce() -> String) {
+        if self.found.is_none() {
+            self.found = Some(why());
+        }
+    }
+
+    fn hook_in(&mut self, file: &Path) {
+        self.say(|| {
+            format!(
+                "{} has a {HOOK} hook, which answers in your place",
+                file.display()
+            )
+        });
+    }
+
+    fn unread(&mut self, file: &Path) {
+        self.say(|| {
+            format!(
+                "{} cannot be read, and may hold a {HOOK} hook",
+                file.display()
+            )
+        });
+    }
+
+    /// Whether to go on; past a bound what was not read counts as a hook.
+    fn more(&mut self, at: &Path) -> bool {
+        if self.left == 0 || Instant::now() > self.until {
+            self.say(|| {
+                format!(
+                    "derm looks for {HOOK} hooks for {} s and in {MAX_ENTRIES} files at most, and stopped at {}",
+                    MAX_TIME.as_secs(),
+                    at.display()
+                )
+            });
+        }
+        self.left = self.left.saturating_sub(1);
+        self.found.is_none()
     }
 
     /// A file's text, `None` where there is none.
     fn text(&mut self, file: &Path) -> Option<String> {
         use std::io::Read;
-        if !self.more() {
+        if !self.more(file) {
             return None;
         }
-        let gone = |e: &std::io::Error| {
-            matches!(
-                e.kind(),
-                std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
-            )
-        };
         let read = std::fs::metadata(file).and_then(|m| {
             // A pipe of that name would hold the gate.
             if !m.is_file() || m.len() > MAX_FILE {
@@ -144,49 +189,54 @@ impl Search {
         match read {
             Ok(t) => Some(t),
             Err(e) => {
-                self.found |= !gone(&e);
+                if !gone(&e) {
+                    self.unread(file);
+                }
                 None
             }
         }
     }
 
-    fn list(&mut self, dir: &Path) -> Vec<PathBuf> {
+    fn list(&mut self, dir: &Path) -> Vec<(PathBuf, Option<std::fs::FileType>)> {
         let mut out = Vec::new();
         match std::fs::read_dir(dir) {
             Ok(entries) => {
                 for e in entries {
-                    if !self.more() {
+                    if !self.more(dir) {
                         break;
                     }
                     match e {
-                        Ok(e) => out.push(e.path()),
-                        Err(_) => self.found = true,
+                        Ok(e) => out.push((e.path(), e.file_type().ok())),
+                        Err(_) => self.unread(dir),
                     }
                 }
             }
-            Err(e) => {
-                self.found |= !matches!(
-                    e.kind(),
-                    std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
-                );
-            }
+            Err(e) if gone(&e) => {}
+            Err(_) => self.unread(dir),
         }
         out
     }
 
-    fn json(&mut self, file: &Path) -> Option<Value> {
+    /// A settings, hook or manifest file. `could`: whether a broken one with
+    /// this text may hold a hook.
+    fn json(&mut self, file: &Path, could: &dyn Fn(&str) -> bool) -> Option<Value> {
         let text = self.text(file)?;
         if text.trim().is_empty() {
             return None;
         }
-        let v = serde_json::from_str(&text);
-        self.found |= v.is_err();
-        v.ok()
+        let v: Option<Value> = serde_json::from_str(&text).ok();
+        match &v {
+            Some(v) if has_the_hook(v) => self.hook_in(file),
+            None if could(&text) => self.unread(file),
+            _ => {}
+        }
+        v
     }
 
     fn settings(&mut self, file: &Path) {
-        let Some(v) = self.json(file) else { return };
-        self.found |= has_the_hook(&v);
+        let Some(v) = self.json(file, &|_| true) else {
+            return;
+        };
         for (k, on) in v["enabledPlugins"].as_object().into_iter().flatten() {
             // Anything but `false` (a version, a list) turns it on.
             if on == &Value::Bool(false) {
@@ -199,41 +249,53 @@ impl Search {
 
     /// Every hook file, skill, command and agent below `dir`.
     fn below(&mut self, dir: &Path, depth: usize, wanted: &dyn Fn(&Path) -> bool) {
-        let Ok(real) = std::fs::canonicalize(dir) else {
-            return;
-        };
-        if depth > MAX_BELOW || !self.seen.insert(real) {
+        if depth > MAX_BELOW {
             return;
         }
-        for p in self.list(dir) {
-            if self.found {
+        for (p, kind) in self.list(dir) {
+            if self.found.is_some() {
                 return;
             }
+            let link = kind.is_none_or(|k| k.is_symlink());
+            let folder = if link {
+                p.is_dir()
+            } else {
+                kind.is_some_and(|k| k.is_dir())
+            };
             let name = p.file_name().unwrap_or_default().to_string_lossy();
-            if std::fs::metadata(&p).is_ok_and(|m| m.is_dir()) {
-                if !matches!(&*name, "node_modules" | ".git") {
+            if folder {
+                let data = name == "data" && dir.file_name().is_some_and(|d| d == "plugins");
+                let again =
+                    link && !std::fs::canonicalize(&p).is_ok_and(|real| self.seen.insert(real));
+                if !NOT_READ.contains(&&*name) && !data && !again {
                     self.below(&p, depth + 1, wanted);
                 }
-            } else if !wanted(&p) {
                 continue;
-            } else if name.ends_with(".md") {
+            }
+            if !(name.ends_with(".md") || name == "hooks.json" || name == "plugin.json")
+                || !wanted(&p)
+            {
+                continue;
+            }
+            if name.ends_with(".md") {
                 let text = self.text(&p).unwrap_or_default();
-                self.found |= frontmatter(&text).contains(HOOK);
-            } else if name == "hooks.json" || name == "plugin.json" {
-                if let Some(v) = self.json(&p) {
-                    self.found |= has_the_hook(&v);
-                    // A manifest names other hook files, from the plugin's
-                    // own folder.
-                    let more = match &v["hooks"] {
-                        Value::Array(a) => a.clone(),
-                        other => vec![other.clone()],
-                    };
-                    let root = p.parent().and_then(Path::parent).unwrap_or(dir);
-                    for f in more.iter().filter_map(Value::as_str) {
-                        let other = self.json(&root.join(f));
-                        self.found |= other.is_some_and(|v| has_the_hook(&v));
-                    }
+                if frontmatter(&text).contains(HOOK) {
+                    self.hook_in(&p);
                 }
+                continue;
+            }
+            let hooks = |t: &str| t.contains("hooks") || t.contains(HOOK);
+            let Some(v) = self.json(&p, &hooks) else {
+                continue;
+            };
+            // A manifest names other hook files, from the plugin's own folder.
+            let more = match &v["hooks"] {
+                Value::Array(a) => a.clone(),
+                other => vec![other.clone()],
+            };
+            let root = p.parent().and_then(Path::parent).unwrap_or(dir);
+            for f in more.iter().filter_map(Value::as_str) {
+                self.json(&root.join(f), &|_| true);
             }
         }
     }
@@ -249,7 +311,10 @@ impl Search {
             })
         };
         let (on, off) = (self.on.clone(), self.off.clone());
-        for p in self.list(dir) {
+        for (p, _) in self.list(dir) {
+            if p.file_name().is_some_and(|n| n == "data") {
+                continue;
+            }
             if p.file_name().is_some_and(|n| n == "marketplaces") {
                 let from: BTreeSet<&str> = on.iter().filter_map(|k| k.split('@').nth(1)).collect();
                 for m in from {
@@ -272,6 +337,13 @@ impl Search {
             }
         }
     }
+}
+
+fn gone(e: &std::io::Error) -> bool {
+    matches!(
+        e.kind(),
+        std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
+    )
 }
 
 /// A `PermissionRequest` entry of a settings, hook or manifest file.
@@ -491,6 +563,30 @@ fn names_a_password(word: &str, next: Option<&str>) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn past_a_bound_the_refusal_says_so() {
+        let dir = std::env::temp_dir().join(format!("derm-reach-{}", uuid::Uuid::new_v4()));
+        for i in 0..20 {
+            std::fs::create_dir_all(dir.join(format!("s{i}"))).unwrap();
+        }
+        let look = |entries: usize, time: Duration| {
+            let mut s = Search::new(entries, time);
+            s.below(&dir, 0, &|_| true);
+            s.found
+        };
+        assert_eq!(look(100, MAX_TIME), None);
+        for why in [look(10, MAX_TIME), look(100, Duration::ZERO)] {
+            assert!(why.unwrap().contains("stopped at"));
+        }
+        // A link that leads back is read once.
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(&dir, dir.join("s0/back")).unwrap();
+            assert_eq!(look(200, MAX_TIME), None);
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 
     #[test]
     fn a_password_is_masked_or_the_command_left_out() {

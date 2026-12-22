@@ -84,7 +84,17 @@ pub fn evaluate_open(policy: &PolicyFile, call: &Call, ctx: &OpenCtx) -> OpenDec
     };
     let before = bound::is_hit();
     bound::clear();
-    let decision = policy::evaluate_in(policy, call, Some(&run));
+    // derm by a path is derm, and its help is only printed.
+    let shell = {
+        let name = policy::normalize_tool_name_for(&call.tool, &policy.servers, &call.harness);
+        SHELL_TOOLS.contains(&name.as_str())
+    };
+    let named = shell.then(|| ours::as_named(&call.input_text)).flatten();
+    let own = named.map(|input_text| Call {
+        input_text,
+        ..call.clone()
+    });
+    let decision = policy::evaluate_in(policy, own.as_ref().unwrap_or(call), Some(&run));
     if before {
         bound::hit();
     }

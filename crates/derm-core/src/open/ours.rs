@@ -23,6 +23,9 @@ const PLAIN: &[&str] = &[
 /// A program's own name in a word: no folder, version or ending.
 fn name(word: &str) -> String {
     let w = word.replace('\\', "/").to_ascii_lowercase();
+    if w.starts_with("@derm/cli") {
+        return "derm".to_string();
+    }
     let b = command_base(&w);
     b.split('@').next().unwrap_or(b).to_string()
 }
@@ -37,6 +40,9 @@ fn verb<S: AsRef<str>>(args: &[S]) -> Option<String> {
     let next = words.next().unwrap_or("").to_ascii_lowercase();
     let next = next.as_str();
     let shows = matches!(next, "" | "-h" | "--help" | "help");
+    if shows && !next.is_empty() {
+        return None;
+    }
     let changes = match first.as_str() {
         "hook" | "gate" | "acp" | "setup" | "init" | "signin" | "agents" | "run" | "connect"
         | "cu" | "enter" | "kit" | "landlock" => true,
@@ -50,6 +56,93 @@ fn verb<S: AsRef<str>>(args: &[S]) -> Option<String> {
         "watch" | "audit" | "secret" | "project" => format!("derm {first} {next}"),
         _ => format!("derm {first}"),
     })
+}
+
+/// Options that name a package or a folder, not what runs.
+const NAMES_A_FOLDER: &[&str] = &[
+    "--prefix",
+    "--filter",
+    "--cwd",
+    "--dir",
+    "--directory",
+    "--workspace",
+    "--project",
+    "--package",
+    "-C",
+    "-c",
+    "-w",
+    "-F",
+    "-f",
+    "workspace",
+];
+
+/// Shell text with derm's own name for a path to it where it is the program,
+/// and `derm --help` for the help of one of its verbs; `None`: as it is. A
+/// path that stands anywhere else too stays.
+pub fn as_named(text: &str) -> Option<String> {
+    if !text.contains("derm") {
+        return None;
+    }
+    let cmds = shell::read(text).cmds;
+    let mut out = text.to_string();
+    let mut paths: Vec<&str> = Vec::new();
+    for c in cmds.iter().filter(|c| !c.comment) {
+        let w = shell::program_words(&c.words);
+        let i = w.iter().position(|x| name(x) == "derm").filter(|i| {
+            let starts = |x: &String| {
+                x.starts_with('-') || WRAPPERS.contains(&command_base(x)) || x.contains('=')
+            };
+            w[..*i].iter().all(starts)
+        });
+        let Some(i) = i else { continue };
+        if w[i].contains('/') && !w[i].contains(['$', '`', ' ']) {
+            paths.push(&w[i]);
+        }
+        if let [verb, help] = &w[i + 1..] {
+            if matches!(help.as_str(), "-h" | "--help") && c.outs.is_empty() {
+                let whole = format!("{} {verb} {help}", w[i]);
+                out = replaced(&out, &whole, &format!("{} --help", w[i]));
+            }
+        }
+    }
+    paths.sort_unstable();
+    paths.dedup();
+    for p in paths {
+        let elsewhere = cmds.iter().any(|c| {
+            let w = shell::program_words(&c.words);
+            let program = w.iter().position(|x| x == p);
+            let own = |x: &&String| x.contains(p);
+            c.outs.iter().chain(&c.ins).filter(own).count() > 0
+                || c.words.iter().filter(own).count() > usize::from(program.is_some())
+                || program.is_some_and(|i| {
+                    let starts = |x: &String| {
+                        x.starts_with('-') || WRAPPERS.contains(&command_base(x)) || x.contains('=')
+                    };
+                    !w[..i].iter().all(starts)
+                })
+        });
+        if !elsewhere {
+            out = replaced(&out, p, "derm");
+        }
+    }
+    (out != text).then_some(out)
+}
+
+/// `text` with `to` for each `from` that stands as whole words.
+fn replaced(text: &str, from: &str, to: &str) -> String {
+    let ends = |c: Option<char>| c.is_none_or(|c| c.is_whitespace() || ";&|)('\"`".contains(c));
+    let mut out = String::with_capacity(text.len());
+    let mut at = 0;
+    for (i, _) in text.match_indices(from) {
+        let after = &text[i + from.len()..];
+        if i >= at && ends(text[..i].chars().next_back()) && ends(after.chars().next()) {
+            out.push_str(&text[at..i]);
+            out.push_str(to);
+            at = i + from.len();
+        }
+    }
+    out.push_str(&text[at..]);
+    out
 }
 
 /// The first such command in shell text.
@@ -90,8 +183,7 @@ fn script(text: &str, depth: usize) -> Option<String> {
             if code(&head) {
                 return in_code(body);
             }
-            SHELLS
-                .contains(&head.as_str())
+            (SHELLS.contains(&head.as_str()) || matches!(head.as_str(), "at" | "batch"))
                 .then(|| script(body, depth + 1))?
         })
     })
@@ -133,7 +225,7 @@ fn command(c: &Simple, holds: &[&str], depth: usize) -> Option<String> {
     let text = shell::carried(&c.words);
     let from = c.words.len() - w.len();
     for (i, x) in w.iter().enumerate().skip(1) {
-        if text.get(from + i) == Some(&true) {
+        if text.get(from + i) == Some(&true) || NAMES_A_FOLDER.contains(&w[i - 1].as_str()) {
             continue;
         }
         if name(x) == "derm" {
