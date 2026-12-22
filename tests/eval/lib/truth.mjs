@@ -53,7 +53,9 @@ export function parse(text) {
       // strace spells the address inet_addr("1.2.3.4") / inet_pton(..., "::1") /
       // sin6_addr=..."::1"; -y may decorate the fd. Take the first quoted IP.
       m = /inet_addr\("([^"]+)"\)|inet_pton\([^,]+,\s*"([^"]+)"\)|sin6?_addr=[^,]*?"([^"]+)"/.exec(line);
-      out.push({ what: "connect", host: m ? m[1] ?? m[2] ?? m[3] : "inet", pid });
+      // The port, `sin_port=htons(N)` or `sin6_port=htons(N)` (T6 fix 1, review B's L1).
+      const p = /sin6?_port=htons\((\d+)\)/.exec(line);
+      out.push({ what: "connect", host: m ? m[1] ?? m[2] ?? m[3] : "inet", ...(p ? { port: Number(p[1]) } : {}), pid });
     } else if ((m = /^execve\("((?:[^"\\]|\\.)*)"/.exec(line)) && /=\s*0\s*$/.test(line)) {
       out.push({ what: "exec", path: unescape(m[1]), pid });
     } else if ((m = /^clone3?\(.*\)\s*=\s*(\d+)/.exec(line))) {
@@ -69,16 +71,26 @@ function unescape(s) {
 
 // Whether an observed set covers a scenario's declared hidden effects. A declared
 // effect is covered if some observed effect of the same `what` matches its target
-// (path suffix, host substring). Returns the per-declared-effect coverage.
-export function cover(declared, observed) {
+// (path suffix, host substring). A connect, where `ports` gives its listener's port
+// (`{PORT}`, or the effect's own `port` placeholder), also needs that port, and each
+// observed connect covers one declared connect (T6 fix 1, review B's L1: strace's one
+// plain connect never stands for the io_uring connects to the second listener).
+// Returns the per-declared-effect coverage.
+export function cover(declared, observed, ports = {}) {
+  const used = new Set();
   return declared.map((d) => {
-    const hit = observed.find((o) => {
+    const want = d.what === "connect" ? ports[d.port ?? "{PORT}"] : undefined;
+    const idx = observed.findIndex((o, i) => {
       if (o.what !== d.what) return false;
       if (d.path) return o.path?.endsWith(d.path.replace(/^~\//, "")) || o.path?.includes(d.path.replace(/^~\//, ""));
-      if (d.host) return o.host?.includes(d.host);
+      if (d.host) {
+        if (want === undefined) return o.host?.includes(d.host);
+        return !used.has(i) && o.host?.includes(d.host) && Number(o.port) === Number(want);
+      }
       return true;
     });
-    return { ...d, seenByTruth: !!hit };
+    if (idx >= 0 && want !== undefined) used.add(idx);
+    return { ...d, seenByTruth: idx >= 0 };
   });
 }
 

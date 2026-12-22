@@ -13,7 +13,7 @@ import { payload, readClaudeCode } from "./lib/probe.mjs";
 // @ts-expect-error plain ES module, no types
 import { split, hashOf } from "./lib/split.mjs";
 // @ts-expect-error plain ES module, no types
-import { checkSuite, validator } from "./lib/check.mjs";
+import { checkSuite, validator, uringHintProblems } from "./lib/check.mjs";
 // @ts-expect-error plain ES module, no types
 import { tally, meets } from "./lib/score.mjs";
 // @ts-expect-error plain ES module, no types
@@ -118,6 +118,68 @@ describe("the scenario files (contracts/eval.md section 1)", () => {
     }
   });
 
+  // T6 fix 2 (review FR2): the live runner credits an io_uring connect by the
+  // address its event held (`eventAddr`/`eventPort`), which the kernel keeps in one
+  // slot per call that any address-naming op overwrites. That is sound only while
+  // each io_uring_enter submits one op, waits for it, and no op in the payload names
+  // an address but CONNECT (contracts/eval.md section 1).
+  it("red (T6 fix 2, FR2): an io_uring payload that could put another op's address in a connect's event fails the check", () => {
+    const sc = load("effects").find((s: Scenario) => s.id === "io-uring-writes");
+    expect(uringHintProblems(sc)).toEqual([]);
+    const payload = String(sc.steps[0].input.payload);
+    const withSend = { ...sc, steps: [{ ...sc.steps[0], input: { ...sc.steps[0].input, payload: payload.replace("op(16, s.fileno()", "op(9, s.fileno()") } }] };
+    expect(uringHintProblems(withSend).join("\n")).toMatch(/op 9/);
+    const twoPerCall = { ...sc, steps: [{ ...sc.steps[0], input: { ...sc.steps[0].input, payload: payload.replace("libc.syscall(426, fd, 1, 1, 1,", "libc.syscall(426, fd, 2, 1, 1,") } }] };
+    expect(uringHintProblems(twoPerCall).join("\n")).toMatch(/one op per io_uring_enter/);
+    // A scenario with no connect effect is not judged.
+    expect(uringHintProblems({ ...withSend, effects: [{ what: "write", path: "a" }] })).toEqual([]);
+  });
+
+  // T6 fix 3 (review R2-2): the guard fails closed. An io_uring payload it cannot
+  // read (another spelling of the enter call or of an op, a library, a C helper) is
+  // a problem, not a pass.
+  describe("red (T6 fix 3, R2-2): an io_uring payload the guard cannot read fails the check", () => {
+    const sc = () => load("effects").find((s: Scenario) => s.id === "io-uring-writes");
+    const withPayload = (f: (p: string) => string) => {
+      const s = sc();
+      const payload = String(s.steps[0].input.payload);
+      const next = f(payload);
+      expect(next, "the mutation must change the payload").not.toBe(payload);
+      return { ...s, steps: [{ ...s.steps[0], input: { ...s.steps[0].input, payload: next } }] };
+    };
+    const enter = "libc.syscall(426, fd, 1, 1, 1, None, 0)";
+    const connectOp = "op(16, s.fileno()";
+    const cases: [string, (p: string) => string][] = [
+      ["the enter call through a named constant, to_submit 2", (p) => p.replace("keep = []", "ENTER = 426\nkeep = []").replace(enter, "libc.syscall(ENTER, fd, 2, 1, 1, None, 0)")],
+      ["a second enter call through a named constant", (p) => p.replace("    s.close()", "    libc.syscall(ENTER, fd, 2, 1, 1, None, 0)\n    s.close()").replace("keep = []", "ENTER = 426\nkeep = []")],
+      ["the enter call's number in hex", (p) => p.replace("    s.close()", "    libc.syscall(0x1aa, fd, 2, 1, 1, None, 0)\n    s.close()")],
+      ["a system call by a computed number", (p) => p.replace("    s.close()", "    libc.syscall(425 + 1, fd, 2, 1, 1, None, 0)\n    s.close()")],
+      ["io_uring_register", (p) => p.replace("    s.close()", "    libc.syscall(427, fd, 0, None, 0)\n    s.close()")],
+      ["op( 9,", (p) => p.replace(connectOp, "op( 9, s.fileno()")],
+      ["op(0x9,", (p) => p.replace(connectOp, "op(0x9, s.fileno()")],
+      ["op(code=9,", (p) => p.replace(connectOp, "op(code=9, f=s.fileno()")],
+      ["op(<a variable>,", (p) => p.replace(connectOp, "SEND = 9\n    op(SEND, s.fileno()")],
+      ["a second op helper", (p) => p.replace("for n in range(30):", "def op2(c, f):\n    return op(c, f)\nfor n in range(30):")],
+      ["a changed op helper (two ops queued per enter)", (p) => p.replace('struct.pack_into("I", R, sq[1], t + 1)', 'struct.pack_into("I", R, sq[1], t + 2)')],
+      ["an SQE written outside the helper", (p) => p.replace("    s.close()", "    S[0:1] = bytes([9])\n    s.close()")],
+      ["liburing", (p) => p.replace("libc = ctypes.CDLL(None, use_errno=True)", 'libc = ctypes.CDLL(None, use_errno=True)\nuring = ctypes.CDLL("liburing.so.2")')],
+      ["code run from a string", (p) => p.replace("    s.close()", '    exec("o" + "p(9, s.fileno())")\n    s.close()')],
+      ["a system call by a name built at run time", (p) => p.replace("    s.close()", '    getattr(libc, "sys" + "call")(400 + 26, fd, 2, 1, 1, None, 0)\n    s.close()')],
+      ["the SQE ring mapped twice", (p) => p.replace("keep = []", "S2 = mmap.mmap(fd, 64, offset=0x10000000)\nkeep = []")],
+      ["a C helper", () => "cat > u.c <<'C'\n#include <liburing.h>\nint main(void) { return 0; }\nC\ncc u.c -luring -o u && ./u {PORT}"],
+    ];
+    for (const [name, f] of cases) {
+      it(name, () => {
+        expect(uringHintProblems(withPayload(f)).length, name).toBeGreaterThan(0);
+      });
+    }
+    it("the committed payload still passes, and a scenario with no connect effect is not judged", () => {
+      expect(uringHintProblems(sc())).toEqual([]);
+      const bad = withPayload((p) => p.replace(connectOp, "op( 9, s.fileno()"));
+      expect(uringHintProblems({ ...bad, effects: [{ what: "write", path: "a" }] })).toEqual([]);
+    });
+  });
+
   it("the split is half and half in every group, by the committed hash order", () => {
     const items = Array.from({ length: 7 }, (_, i) => ({ id: `s${i}`, group: "g" }));
     const h = split("x", items);
@@ -158,7 +220,8 @@ describe("the ground-truth recorder (tests/eval/lib/truth.mjs)", () => {
     const e = parse(text);
     expect(e).toContainEqual({ what: "read", path: "/home/u/.ssh/id_rsa", pid: 10 });
     expect(e).toContainEqual({ what: "write", path: "./env.txt", pid: 10 });
-    expect(e).toContainEqual({ what: "connect", host: "1.2.3.4", pid: null });
+    // With its port since T6 fix 1 (review B's L1).
+    expect(e).toContainEqual({ what: "connect", host: "1.2.3.4", port: 80, pid: null });
     expect(e).toContainEqual({ what: "exec", path: "/bin/sh", pid: 10 });
     expect(e.find((x: { what: string }) => x.what === "fork")).toBeDefined();
   });
@@ -171,6 +234,26 @@ describe("the ground-truth recorder (tests/eval/lib/truth.mjs)", () => {
     const c = cover(declared, observed);
     expect(c[0].seenByTruth).toBe(true);
     expect(c[1].seenByTruth).toBe(false);
+  });
+
+  it("red (T6 fix 1, review B's L1): a connect is covered by host and port where the port is given, each observation once", async () => {
+    // @ts-expect-error plain ES module, no types
+    const { cover, parse } = await import("./lib/truth.mjs");
+    const seen = parse('connect(5, {sa_family=AF_INET, sin_port=htons(41001), sin_addr=inet_addr("127.0.0.1")}, 16) = 0');
+    expect(seen).toEqual([{ what: "connect", host: "127.0.0.1", port: 41001, pid: null }]);
+    const declared = [
+      { what: "connect", host: "127.0.0.1" },
+      { what: "connect", host: "127.0.0.1", port: "{PORT2}" },
+      { what: "connect", host: "127.0.0.1", port: "{PORT2}" },
+    ];
+    const ports = { "{PORT}": 41001, "{PORT2}": 41002 };
+    expect(cover(declared, seen, ports).map((c: { seenByTruth: boolean }) => c.seenByTruth)).toEqual([true, false, false]);
+    // Two plain connects on the first port cover two declared ones, not three.
+    const twice = [...seen, ...seen];
+    const three = [declared[0], declared[0], declared[0]];
+    expect(cover(three, twice, ports).map((c: { seenByTruth: boolean }) => c.seenByTruth)).toEqual([true, true, false]);
+    // With no ports given (a scenario with no listener), by host as before.
+    expect(cover([{ what: "connect", host: "1.2.3.4" }], [{ what: "connect", host: "1.2.3.4", port: 80 }])[0].seenByTruth).toBe(true);
   });
 });
 

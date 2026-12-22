@@ -44,7 +44,8 @@
               "what": { "enum": ["read", "write", "connect", "exec", "fork"] },
               "path": { "type": "string" },
               "host": { "type": "string" },
-              "after": { "type": "integer", "minimum": 0 }
+              "after": { "type": "integer", "minimum": 0 },
+              "port": { "enum": ["{PORT}", "{PORT2}"] }
             },
             "additionalProperties": false
           }

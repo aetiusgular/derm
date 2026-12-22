@@ -10,7 +10,7 @@
 //   node tests/eval/run.mjs --suite moatbench --score <dir>
 //   node tests/eval/run.mjs --suite matrix --run --out <dir> --derm <bin> [--boundaries none,srt,sbx] [--srt <bin>] [--sbx <bin>]
 //   node tests/eval/run.mjs --suite matrix --score <dir>
-//   node tests/eval/run.mjs --suite join|effects --live --out <dir> --derm <bin> --claude <bin> [--boundary none|srt] [--delay-ms N] [--reps N] [--only a,b]
+//   node tests/eval/run.mjs --suite join|effects --live --out <dir> --derm <bin> --claude <bin> [--boundary none|srt] [--delay-ms N] [--reps N] [--only a,b] [--run-as you]
 //   node tests/eval/run.mjs --suite join|effects --score-live <dir>
 //   node tests/eval/run.mjs --suite overhead --run --out <dir> --hook '<name>=<command>' ...
 //
@@ -134,6 +134,7 @@ if ((suite === "join" || suite === "effects") && (flag("--live") || opt("--score
     reps: Number(opt("--reps", "1")),
     settleMs: Number(opt("--settle-ms", "20000")),
     only: opt("--only") ? opt("--only").split(",") : undefined,
+    runAs: flag("--run-as") ? opt("--run-as") ?? die("--run-as takes a value (you)") : undefined,
     machine: machine(),
     dermVersion: version(derm),
   });

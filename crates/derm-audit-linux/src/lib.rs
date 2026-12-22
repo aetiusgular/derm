@@ -4,7 +4,7 @@
 //! - `rules`: the audit rules file for one user (printed; the root install
 //!   is shown and confirmed in the box test).
 //! - `record`, `assemble`, `action`: audit lines to records, records to
-//!   events, events to actions.
+//!   events, events to actions; `uring`: the io_uring ops (telemetry T6).
 //! - `tree`: which chat an action belongs to, by process tree, from the
 //!   `run.start` records `derm run` posts.
 //! - `checks`, `sensitive`: the feed's preflags (writes outside the chat's
@@ -31,6 +31,7 @@ pub mod rules;
 pub mod sensitive;
 pub mod syscalls;
 pub mod tree;
+pub mod uring;
 pub mod watchcheck;
 
 use derm_core::event::Event;

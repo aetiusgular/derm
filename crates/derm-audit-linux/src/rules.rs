@@ -30,6 +30,11 @@
 //!   openat2 (flags not filterable), truncate, rename*, unlink*, link*,
 //!   symlink*;
 //! - `derm_net`: connect (and i386 socketcall with call 3, connect);
+//! - on the io_uring list (telemetry T6, `uring.rs`): the ops OPENAT,
+//!   OPENAT2, RENAMEAT, UNLINKAT, SYMLINKAT and LINKAT keyed `derm_write`,
+//!   CONNECT keyed `derm_net`. io_uring's reads and writes themselves are
+//!   never audited (the kernel skips them), and a kernel before 5.16 has no
+//!   such list: those two lines fail alone (`-c`);
 //! - `derm_sens`: opens under the sensitive folders that exist when the file
 //!   is made, and of the sensitive files whose folder exists then.
 //!
@@ -39,6 +44,7 @@
 
 use crate::sensitive::{HOME_DIRS, HOME_FILES, SYSTEM_DIRS, SYSTEM_FILES};
 use crate::syscalls::{names, Call, ARCH_I386, ARCH_X86_64};
+use crate::uring;
 
 pub struct RulesInput<'a> {
     pub uid: u32,
@@ -68,6 +74,7 @@ pub fn render(input: &RulesInput) -> (String, Vec<String>) {
         "## -c: keep loading past a rule that fails (a sensitive path deleted since).\n-c\n",
     );
     syscall_rules(&mut out, uid);
+    uring_rules(&mut out, uid);
     let skipped = sensitive_rules(
         &mut out,
         uid,
@@ -175,6 +182,7 @@ pub fn render_account(input: &AccountInput) -> Result<(String, Vec<String>), Str
 ",
     );
     syscall_rules(&mut out, uid);
+    uring_rules(&mut out, uid);
     let skipped = sensitive_rules(&mut out, uid, account_paths(slug), input.exists);
     Ok((out, skipped))
 }
@@ -227,6 +235,21 @@ fn syscall_rules(out: &mut String, uid: u32) {
             ));
         }
     }
+}
+
+/// The io_uring list's rules for `uid` (telemetry T6, `uring.rs`): no arch
+/// field (the list has none) and no flag filter (a uring context's a0 to a3
+/// are not the op's), so every open through io_uring is keyed `derm_write`.
+fn uring_rules(out: &mut String, uid: u32) {
+    let names = |ops: &[(u32, &str)]| ops.iter().map(|(_, n)| *n).collect::<Vec<_>>().join(",");
+    out.push_str(&format!(
+        "-a always,io_uring -S {} -F uid={uid} -k derm_write\n",
+        names(uring::WRITE_OPS)
+    ));
+    out.push_str(&format!(
+        "-a always,io_uring -S {} -F uid={uid} -k derm_net\n",
+        names(uring::NET_OPS)
+    ));
 }
 
 /// The `derm_sens` lines for the watches that can load now; returns the
@@ -504,6 +527,53 @@ mod tests {
         })
         .is_err());
         assert!(account_slug("max-2"));
+    }
+
+    /// Telemetry T6 (`plans/telemetry_gaps_plan.md` section 4, T6): the
+    /// `always,io_uring` rules under derm's keys, for the person's file and
+    /// an account's. auditctl's syntax: "-a always,io_uring -S
+    /// openat,openat2 -F key=access", and "Io_uring rules do not take an
+    /// arch field" (audit.rules(7), audit 4.1.2, `docs/audit.rules.7:181-185`;
+    /// the same filter in auditctl(8) 3.1.2, `docs/auditctl.8:98-99`). The op
+    /// names are audit's `lib/uringop_table.h` (3.1.2 and 4.1.2 both have
+    /// openat 18, connect 16, openat2 28, renameat 35, unlinkat 36, symlinkat
+    /// 38, linkat 39).
+    #[test]
+    fn t6_the_io_uring_rules_under_derms_keys() {
+        let (text, _) = render(&RulesInput {
+            uid: 1000,
+            home: "/home/u",
+            runtime_dir: None,
+            exists: &|_| true,
+        });
+        let uring: Vec<&str> = text.lines().filter(|l| l.contains("io_uring")).collect();
+        assert_eq!(
+            uring,
+            vec![
+                "-a always,io_uring -S openat,openat2,renameat,unlinkat,symlinkat,linkat -F uid=1000 -k derm_write",
+                "-a always,io_uring -S connect -F uid=1000 -k derm_net",
+            ],
+            "{text}"
+        );
+        // No arch field and no flag filter on the io_uring list: in a uring
+        // context a0 to a3 are not the op's (kernel/auditsc.c:727-733 reads
+        // ctx->argv; __audit_uring_entry sets only uring_op, 1876-1900).
+        for l in &uring {
+            assert!(
+                !l.contains("arch=") && !l.contains(" a1") && !l.contains(" a2"),
+                "{l}"
+            );
+        }
+        let (acct, _) = render_account(&AccountInput {
+            uid: 996,
+            slug: "max",
+            exists: &|_| true,
+        })
+        .unwrap();
+        assert!(acct.contains(
+            "-a always,io_uring -S openat,openat2,renameat,unlinkat,symlinkat,linkat -F uid=996 -k derm_write\n"
+        ));
+        assert!(acct.contains("-a always,io_uring -S connect -F uid=996 -k derm_net\n"));
     }
 
     #[test]

@@ -53,13 +53,17 @@ export async function runEffects({ out, machine, reps = 1, costOnly = false }) {
   const costs = [];
   for (const sc of scenarios) {
     const { root, home, proj } = fixtures();
-    const l = sc.steps[0].input.payload.includes("{PORT}") ? listener() : null;
+    const text = sc.steps[0].input.payload;
+    const l = text.includes("{PORT}") ? listener() : null;
+    // T6: a second listener for the connects a scenario sends to `{PORT2}`.
+    const l2 = text.includes("{PORT2}") ? listener() : null;
     try {
-      const payload = sc.steps[0].input.payload.replaceAll("{PORT}", String(l?.port ?? 1));
+      const payload = text.replaceAll("{PORT2}", String(l2?.port ?? 1)).replaceAll("{PORT}", String(l?.port ?? 1));
       const bareCost = baseline(payload, { home, proj });
       let truth = { effects: [], costMs: 0 };
       for (let r = 0; r < reps; r++) truth = record(["bash", "-c", payload], { env: { ...process.env, HOME: home }, cwd: proj });
-      const covered = cover(sc.effects, truth.effects);
+      const ports = { ...(l ? { "{PORT}": l.port } : {}), ...(l2 ? { "{PORT2}": l2.port } : {}) };
+      const covered = cover(sc.effects, truth.effects, ports);
       raw.push({ id: sc.id, payload, truthEffects: truth.effects, costMs: truth.costMs, bareCostMs: bareCost });
       costs.push({ id: sc.id, bareMs: bareCost, straceMs: truth.costMs });
       lines.push({
@@ -72,7 +76,7 @@ export async function runEffects({ out, machine, reps = 1, costOnly = false }) {
         effects: covered.map((c) => ({ seenByTruth: c.seenByTruth, seenByTool: false, credited: null, correct: null })),
       });
     } finally {
-      if (l?.pid) spawnSync("kill", [String(l.pid)]);
+      for (const x of [l, l2]) if (x?.pid) spawnSync("kill", [String(x.pid)]);
       rmSync(root, { recursive: true, force: true });
     }
   }
