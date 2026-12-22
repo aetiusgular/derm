@@ -789,7 +789,9 @@ class RootAlone(unittest.TestCase):
         return p.returncode, p.stdout + p.stderr
 
     def test_root_folders_and_a_root_program_pass(self):
-        code, out = self.run_it("/usr", "/usr/bin", "/usr/bin/env")
+        # Not /usr/bin/env: a link on Ubuntu 26.04, whose coreutils are uutils'
+        # (package coreutils-from-uutils), and root_alone refuses links.
+        code, out = self.run_it("/usr", "/usr/bin", "/bin/bash")
         self.assertEqual(code, 0, out)
 
     def test_what_is_not_roots_alone_is_refused_and_named(self):
