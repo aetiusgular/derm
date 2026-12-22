@@ -37,7 +37,7 @@
 # Two ways to start it, told apart by the kernel's audit user alone (id -A):
 #   - by mac-run over SSH: sshd made the session, its audit user is
 #     derm-runner's (OpenSSH audit-bsm.c, bsm_audit_session_setup), and the
-#     step runs as it always has;
+#     step runs in it, as it always has;
 #   - by hand, with sudo, from a Terminal at the Mac (Tony's option D, 22 Dec
 #     2026: macOS lets root make and delete accounts there, and not over SSH,
 #     g2a_m0700_research.md). The audit user is then the person at the Mac,
@@ -46,6 +46,7 @@
 #     makes, and before anything starts the step checks what mac-run would
 #     (the free-space floor) and that Full Disk Access is there in the new
 #     session. derm's own check is not changed.
+# Either way the work stops before any fetch without Full Disk Access.
 
 # Constants. scripts/auto/mac/test_mac_runner.py rewrites these lines, and
 # only these, in a copy of its own.
@@ -310,8 +311,12 @@ log "derm g2a-bridge, $(date -u '+%Y-%m-%dT%H:%M:%SZ'), $(sw_vers -productVersio
 # derm's root copy asks the same (root_cmd.rs person()); here, before a fetch.
 au=$(audit_user) pu=$(id -u "$PERSON" 2>/dev/null)
 log "audit user: ${au:-unread} ($PERSON is ${pu:-unread})"
-log "Full Disk Access: $(full_disk)"
+fda=$(full_disk)
+log "Full Disk Access: $fda"
 [ -n "$pu" ] && [ "$au" = "$pu" ] || { why="the audit user is ${au:-unread}, not $PERSON's ${pu:-unread}"; exit 1; }
+# However it was started: a run that cannot delete its accounts must not make
+# them (m-20261219-0700 left derm-cim15 that way).
+[ "$fda" = yes ] || { why="no Full Disk Access, so derm could not remove its accounts"; exit 1; }
 read_pin
 read_token
 log "pin: repo $pin_repo, commit $pin_commit, artifact $pin_artifact, $pin_bytes bytes, sha256 $pin_sha"
