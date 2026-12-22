@@ -104,16 +104,133 @@ class Gate(unittest.TestCase):
         shell: bash
         run: |
           set -euo pipefail
+          sudo apt-get update -q
+          sudo apt-get install -y -q bubblewrap
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
           cargo build --workspace
           t=$(cargo test -p derm-cli --test trusted_home --no-run --message-format=json | jq -r 'select(.target.name == "trusted_home" and .executable != null) | .executable')
           cd crates/derm-cli && sudo env "PATH=$PATH" "$t" --ignored
 """  # noqa: E501
+    SEAM = """      - name: model seam (its unit test ran)
+        shell: bash
+        run: |
+          t=run::user::macos::model_seam_core::tests::only_a_loopback_url_is_taken_and_it_replaces_the_tap
+          grep -Fxq "test $t ... ok" test.log \\
+            || { echo "::error::$t did not run and pass in cargo test"; exit 1; }
+"""
+    SEAM_OK = "test run::user::macos::model_seam_core::tests::only_a_loopback_url_is_taken_and_it_replaces_the_tap ... ok"
+    BRIDGE = "python3 scripts/auto/ci/test_bridge_mac.py"
+
+    def candidate(self):
+        """This tree's ci.yml with the steps the launch candidate's adds."""
+        ci = (REPO / ".github/workflows/ci.yml").read_text()
+        for at, new in (
+            ("      - name: macOS workspaces\n", self.SEAM + self.STEP),
+            ("      - run: node tests/cli-contract/lib/procs.selftest.mjs\n", f"      - run: {self.BRIDGE}\n"),
+        ):
+            head, job, rest = ci.partition("\n  node:\n" if "node tests" in at else "\n  rust:\n")
+            self.assertIn(at, rest)
+            ci = head + job + rest.replace(at, new + at, 1)
+        return ci
+
+    def ran(self, ci, out):
+        """gate.main over a ci.yml, each command's output from `out`: its
+        exit code, the commands it ran, and its log."""
+        did = []
+
+        def as_gate(cmd):
+            did.append(cmd)
+            return 0, out(cmd)
+
+        with tempfile.TemporaryDirectory() as d:
+            os.makedirs(d + "/.github/workflows")
+            Path(d, ".github/workflows/ci.yml").write_text(ci)
+            with (
+                mock.patch.object(gate, "prepare", return_value=None),
+                mock.patch.object(gate, "as_gate", as_gate),
+                mock.patch("builtins.print") as p,
+            ):
+                rc = gate.main("gate", d)
+        return rc, did, "\n".join(str(c.args[0]) for c in p.call_args_list)
+
+    @staticmethod
+    def green(cmd):
+        return "test result: ok. 1 passed; 0 failed;\n Tests  1 passed\nRan 1 test in 1s\n\nOK\n"
+
+    def test_the_candidates_new_steps_are_known_and_held_to_their_text_and_job(self):
+        ci, plan = self.candidate(), gate.RUST + gate.NODE
+        self.assertEqual(gate.drift(ci, ["rust", "node"], plan), [])
+        # Any other text of either block is drift, the older root step's too.
+        for a, b in (
+            ("          sudo apt-get install -y -q bubblewrap\n", ""),
+            ("... ok\" test.log", "\" test.log"),
+            ("model_seam_core::tests::only", "model_seam_core::tests::another"),
+        ):
+            self.assertIn(a, ci)
+            self.assertEqual(len(gate.drift(ci.replace(a, b), ["rust", "node"], plan)), 1, a)
+        at = "      - run: npx tsc --noEmit\n"
+        moved = gate.drift(ci.replace(at, self.SEAM + at), ["rust", "node"], plan)
+        self.assertEqual([x.split(" [")[0] for x in moved], ["node: model seam (its unit test ran)"])
+        # It is known by the command whose output it reads: no such command, drift.
+        fewer = [x for x in plan if x[1] != "cargo test --workspace --no-fail-fast"]
+        self.assertEqual(
+            [x.split(" [")[0] for x in gate.drift(ci, ["rust", "node"], fewer)], ["rust: model seam (its unit test ran)"]
+        )
+
+    def test_the_model_seams_test_must_have_run_and_passed_as_ci_ymls_own_step_says(self):
+        ci, whole = self.candidate(), "cargo test --workspace --no-fail-fast"
+        ok = self.SEAM_OK
+        script = "".join(x[10:] for x in self.SEAM.splitlines(True)[3:])
+        for line, want in (
+            (ok, True),
+            ("", False),
+            (ok.replace("... ok", "... FAILED"), False),
+            (ok.replace("... ok", "... ignored, needs a Mac"), False),
+            (ok.replace("test run::", "test other::run::"), False),
+            (ok + " ", False),
+            ("x " + ok, False),
+            ("x\r" + ok, False),
+            (ok.replace("_the_tap", "_the_tap_2"), False),
+        ):
+            with self.subTest(line):
+                log = f"test a ... ok\n{line}\n{self.green(whole)}"
+                with tempfile.TemporaryDirectory() as d:
+                    Path(d, "test.log").write_bytes(log.encode())
+                    own = subprocess.run(["bash", "-c", script], cwd=d, stdout=subprocess.DEVNULL).returncode
+                self.assertEqual(own == 0, want)
+                rc, _, text = self.ran(ci, lambda c, log=log: log if c == whole else self.green(c))
+                self.assertEqual(rc == 0, want, text)
+                self.assertEqual("did not run and pass" in text, not want)
+        # In another command's output it does not count.
+        rc, _, _ = self.ran(ci, lambda c: self.green(c) + ("" if c == whole else ok + "\n"))
+        self.assertEqual(rc, 1)
+
+    def test_the_bridge_helpers_tests_run_and_zero_of_them_fails(self):
+        seam = self.SEAM_OK + "\n"
+        rc, did, text = self.ran(self.candidate(), lambda c: seam + self.green(c))
+        self.assertEqual((rc, did.count(self.BRIDGE)), (0, 1), text)
+        rc, _, text = self.ran(
+            self.candidate(), lambda c: "Ran 0 tests in 0.0s\n\nOK\n" if c == self.BRIDGE else seam + self.green(c)
+        )
+        self.assertEqual(rc, 1)
+        self.assertIn(f"FAIL {self.BRIDGE}: exit 0, 0 passed, 0 failed: NO TEST RAN", text)
+
+    def test_a_commit_from_before_the_new_steps_is_judged_by_its_own_ci_yml(self):
+        # main has neither the bridge's tests nor the seam's: neither is asked
+        # of it, and the log says what was left out.
+        at = "      - name: macOS workspaces\n"
+        main = (REPO / ".github/workflows/ci.yml").read_text().replace(at, self.STEP + at)
+        rc, did, text = self.ran(main, self.green)
+        self.assertEqual(rc, 0, text)
+        self.assertNotIn(self.BRIDGE, did)
+        self.assertIn(f"not in this commit's ci.yml, so not run: {self.BRIDGE}", text)
+        self.assertEqual(len(did), len(gate.RUST + gate.NODE) - 1)
 
     def test_c36r2_a_step_that_is_not_run_here_is_drift_in_another_job(self):
         ci = (REPO / ".github/workflows/ci.yml").read_text()
         for at, want in (
             ("      - name: macOS workspaces\n", []),
-            ("      - run: npx tsc --noEmit\n", ["node: trusted home (root) [85c3b6380e96]"]),
+            ("      - run: npx tsc --noEmit\n", ["node: trusted home (root) [2033364d8742]"]),
         ):
             self.assertIn(at, ci)
             text = ci.replace(at, self.STEP + at)
@@ -131,7 +248,7 @@ class Gate(unittest.TestCase):
         )
         exists, isdir = os.path.exists, os.path.isdir
         for step in ("gate", "gate-suite"):
-            for text in (ci, ci.replace(at, self.STEP + at)):
+            for text in (ci, ci.replace(at, self.STEP + at), self.candidate()):
                 ran, wrong = [], []
 
                 def start(argv, *a, ran=ran, wrong=wrong, **kw):
@@ -147,6 +264,7 @@ class Gate(unittest.TestCase):
                     out = (
                         "test result: ok. 1 passed; 0 failed;\n Tests  1 passed\nRan 1 test in 1s\nversion: 0.11.0\n"
                     )
+                    out += self.SEAM_OK + "\n"
                     out += f'"executable":"{gate.TREE}/target/debug/deps/trusted_home-0a"'
                     out = "gate" if "id -Gn" in script else "v" + gate.NODE_VERSION + "\n" + out
                     return subprocess.CompletedProcess(argv, 0, out.encode())
