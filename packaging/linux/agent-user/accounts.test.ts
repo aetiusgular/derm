@@ -330,6 +330,8 @@ describe.skipIf(process.platform !== "linux")("agent accounts (Linux)", () => {
     expect(out).toContain("only 1 of this account's 3 audit rules are loaded");
     expect(out).toContain("Invalid argument");
     expect(out).toMatch(/2 of the missing rules are for io_uring.*Linux 5\.16 or later \(this is 5\.15\.0-105-generic\).*auditctl/);
+    // What the two rules hold (derm-audit-linux uring.rs WRITE_OPS, NET_OPS).
+    expect(out).toContain("file opens, renames, deletes, links and connects this account makes through io_uring are not recorded");
     expect(out).not.toContain("fix those lines' files");
     // Another rule is missing too: its file is still named.
     out = run([]);
