@@ -657,12 +657,14 @@ impl Destroys {
         let mut fed = fed;
         for _ in 0..16 {
             let first = w.first()?;
-            let head = command_base(first).to_ascii_lowercase();
+            let head = packaged(first);
             let args = &w[1..];
-            if matches!(head.as_str(), "npx" | "bunx" | "pnpx") {
-                let n = args.iter().position(|a| !a.starts_with('-'))?;
-                w = &args[n..];
+            if let Some(n) = launched(&head, args) {
+                w = args.get(n..)?;
                 continue;
+            }
+            if matches!(head.as_str(), "cmd" | "cmd.exe") {
+                return self.in_cmd(args, s);
             }
             if head == "eval" {
                 return self.script(&args.join(" "), &s.at, depth + 1);
@@ -1048,12 +1050,9 @@ impl Destroys {
         let mut given: Option<(Vec<String>, bool)> = None;
         for part in text.split(['|', '{', '}', '(', ')', '&']) {
             let part = part.replace('\\', "/").replace('`', "");
-            let words: Vec<String> = shell::script(&part)
-                .0
-                .cmds
-                .into_iter()
-                .flat_map(|c| [c.words, c.outs].concat())
-                .collect();
+            let cmds = shell::script(&part).0.cmds;
+            let outs: Vec<String> = cmds.iter().flat_map(|c| c.outs.clone()).collect();
+            let words: Vec<String> = cmds.into_iter().flat_map(|c| c.words).collect();
             let Some(head) = words.first().map(|w| w.to_ascii_lowercase()) else {
                 continue;
             };
@@ -1109,7 +1108,13 @@ impl Destroys {
                     self.all(&[w.as_str()], kind, &head, s, None)
                 })
             };
+            let outs: Vec<String> = outs.iter().map(|w| named(w)).collect();
+            let into = judge(&outs, Kind::Write);
+            if into.is_some() {
+                return into;
+            }
             let why = match head.as_str() {
+                "cmd" | "cmd.exe" => self.in_cmd(&words[1..], s),
                 "cd" | "sl" | "set-location" | "push-location" => {
                     let to = paths.last().cloned().unwrap_or_default();
                     self.moves(&["cd".to_string(), to], s, None);
@@ -1195,6 +1200,79 @@ impl Destroys {
         None
     }
 
+    /// `cmd /c rd /s /q <folder>`: what cmd.exe's own verbs remove.
+    fn in_cmd(&self, args: &[String], s: &Scope) -> Why {
+        let mut parts: Vec<Vec<String>> = vec![Vec::new()];
+        for a in args {
+            let a = a.replace('\\', "/").to_ascii_lowercase();
+            // One path with a blank in it, its quotes gone, or the whole line.
+            let path = is_a_drive(&a) || a.starts_with(['/', '~', '%']);
+            if path && !a.contains('"') {
+                parts.last_mut()?.push(a);
+                continue;
+            }
+            let (mut word, mut quoted) = (String::new(), false);
+            for c in a.chars().chain([' ']) {
+                match c {
+                    '"' => quoted = !quoted,
+                    '&' | '|' | ' ' if !quoted => {
+                        if !word.is_empty() {
+                            parts.last_mut()?.push(std::mem::take(&mut word));
+                        }
+                        if c != ' ' {
+                            parts.push(Vec::new());
+                        }
+                    }
+                    c => word.push(c),
+                }
+            }
+            parts.last_mut()?.extend((!word.is_empty()).then_some(word));
+        }
+        for part in &parts {
+            let words: Vec<&str> = part
+                .iter()
+                .map(|w| w.trim_matches('\''))
+                .skip_while(|w| matches!(w.trim_start_matches('/'), "c" | "k" | "s" | "d" | "q"))
+                .collect();
+            let Some((head, rest)) = words.split_first() else {
+                continue;
+            };
+            let whole = rest.contains(&"/s");
+            let kind = match *head {
+                "rd" | "rmdir" | "del" | "erase" if whole => Kind::Remove,
+                "rd" | "rmdir" | "del" | "erase" => Kind::Change,
+                "format" => return changes("a disk device", "format"),
+                _ => continue,
+            };
+            // A path from the root (`/windows`) has more than an option's one
+            // letter.
+            let paths = rest.iter().filter(|w| {
+                let option = w.strip_prefix('/');
+                !option.is_some_and(|o| o.len() == 1 || o.starts_with("a:"))
+            });
+            for p in paths {
+                let p = p
+                    .replace("%userprofile%", "~")
+                    .replace("%homedrive%%homepath%", "~")
+                    .replace("%temp%", "/tmp")
+                    .replace("%tmp%", "/tmp")
+                    .replace("%cd%", ".");
+                let why = if is_a_drive(&p) {
+                    windows(&p, kind).and_then(|what| changes(what, head))
+                } else if p.as_bytes().get(1) == Some(&b':') || (p.contains('%') && whole) {
+                    // `C:Users`: a shell took the separators away.
+                    changes("a path derm cannot read", head)
+                } else {
+                    self.all(&[p.as_str()], kind, head, s, None)
+                };
+                if why.is_some() {
+                    return why;
+                }
+            }
+        }
+        None
+    }
+
     /// What a file or MCP tool destroys: by its own name (`raw`), and by the
     /// paths it writes.
     pub fn in_tool(&self, raw: &str, ctx: &OpenCtx) -> Why {
@@ -1210,10 +1288,36 @@ impl Destroys {
             "instance",
             "namespace",
             "collection",
+            "function",
+            "app",
+            "application",
+            "server",
+            "service",
+            "volume",
+            "site",
+            "stack",
+            "environment",
         ];
+        let group = words
+            .windows(2)
+            .any(|w| w[0] == "resource" && w[1] == "group");
+        // `terraform__destroy`: the server says what goes.
+        let destroying =
+            |w: &String| ["delete", "destroy", "drop", "purge", "terminate"].contains(&w.as_str());
+        let server = name_words(raw.strip_suffix(tool).unwrap_or(""));
+        let kept = |w: &String| {
+            let w = w.as_str();
+            SERVICES.contains(&w) || stores.contains(&w) || more.contains(&w)
+        };
+        if words.iter().all(destroying) && !words.is_empty() && server.iter().any(kept) {
+            return destroys("what a server keeps", &words.join("_"));
+        }
+        if words.iter().any(destroying) && group {
+            return destroys("what a server keeps", &words.join("_"));
+        }
         if (has(&["delete", "destroy", "drop", "purge", "terminate"])
             && (has(&stores) || has(&more)))
-            || (has(&["remove"]) && has(&stores))
+            || (has(&["remove"]) && (has(&stores) || has(&["volume", "stack"]) || group))
         {
             return destroys("what a server keeps", &words.join("_"));
         }
@@ -1579,11 +1683,52 @@ fn program(words: &[String]) -> String {
 const HEADS: &[&str] = &[
     "rm", "rmdir", "unlink", "shred", "chmod", "chown", "chgrp", "truncate", "tee", "dd", "cp",
     "ln", "install", "mv", "rsync", "tar", "gtar", "bsdtar", "unzip", "find", "rimraf", "npx",
-    "sed", "gsed", "bunx", "pnpx",
+    "sed", "gsed", "bunx", "pnpx", "pnpm", "yarn", "npm", "bun", "cmd",
 ];
 
+/// Where the program starts in what `npx` and the like are given; `None` for
+/// any other program, and for their own verbs (`npm install`).
+fn launched(head: &str, args: &[String]) -> Option<usize> {
+    let mut i = match (head, args.first().map(String::as_str)) {
+        ("npx" | "bunx" | "pnpx", _) => 0,
+        ("pnpm" | "yarn", Some("dlx" | "exec")) | ("npm", Some("exec" | "x")) => 1,
+        ("bun", Some("x")) => 1,
+        // They run a package's own program by its name too.
+        ("pnpm" | "yarn", Some(a)) if SERVICES.contains(&packaged(a).as_str()) => 0,
+        _ => return None,
+    };
+    while let Some(a) = args.get(i).filter(|a| a.starts_with('-')) {
+        // `-p <package>` names what is fetched, not what runs.
+        i += match a.as_str() {
+            "-p" | "--package" | "-w" | "--workspace" | "--registry" => 2,
+            _ => 1,
+        };
+    }
+    Some(i)
+}
+
+/// The program a word names: its own name with no version, and a package's by
+/// the program it brings (each package's `bin`).
+fn packaged(word: &str) -> String {
+    let low = word.to_ascii_lowercase();
+    let whole = low
+        .rfind('@')
+        .filter(|i| *i > 0)
+        .map_or(low.as_str(), |i| &low[..i]);
+    let known = match whole {
+        "firebase-tools" => "firebase",
+        "aws-cdk" => "cdk",
+        "netlify-cli" => "netlify",
+        "@railway/cli" => "railway",
+        "@aws-amplify/cli" => "amplify",
+        "@cloudflare/wrangler" => "wrangler",
+        w => command_base(w),
+    };
+    known.to_string()
+}
+
 /// An interpreter whose code may stand on the line.
-fn code(head: &str) -> bool {
+pub(super) fn code(head: &str) -> bool {
     head.starts_with("python")
         || matches!(
             head,
@@ -1645,6 +1790,7 @@ const SERVICES: &[&str] = &[
     "terragrunt",
     "serverless",
     "sls",
+    "sst",
     "wrangler",
     "supabase",
     "firebase",
@@ -1654,6 +1800,14 @@ const SERVICES: &[&str] = &[
     "railway",
     "kubectl",
     "helm",
+    "eksctl",
+    "sam",
+    "eb",
+    "amplify",
+    "turso",
+    "neonctl",
+    "neon",
+    "pscale",
 ];
 const DESTROYS: &[&str] = &[
     "delete",
@@ -1667,12 +1821,118 @@ const DESTROYS: &[&str] = &[
 ];
 /// Verbs that destroy nothing: what stands after one is a name or a value.
 const HARMLESS: &[&str] = &[
-    "list", "ls", "describe", "get", "view", "show", "log", "logs", "tail", "status", "info",
-    "checkout", "create", "new", "apply", "deploy", "publish", "search", "diff", "exec", "ssh",
-    "scp", "cp", "sync", "mv", "rollout", "edit", "update", "set", "add", "plan", "preview",
-    "init", "open", "browse", "restart", "start", "stop", "scale", "download", "upload", "watch",
-    "clone", "fork", "comment", "review", "merge", "close", "reopen", "api", "invoke", "wait",
-    "dev", "login", "whoami", "validate", "fmt", "output", "import", "test", "head", "cat",
+    "list",
+    "ls",
+    "describe",
+    "get",
+    "view",
+    "show",
+    "log",
+    "logs",
+    "tail",
+    "status",
+    "info",
+    "checkout",
+    "create",
+    "new",
+    "apply",
+    "deploy",
+    "publish",
+    "search",
+    "diff",
+    "exec",
+    "ssh",
+    "scp",
+    "cp",
+    "sync",
+    "mv",
+    "rollout",
+    "edit",
+    "update",
+    "set",
+    "add",
+    "plan",
+    "preview",
+    "init",
+    "open",
+    "browse",
+    "restart",
+    "start",
+    "stop",
+    "scale",
+    "download",
+    "upload",
+    "watch",
+    "clone",
+    "fork",
+    "comment",
+    "review",
+    "merge",
+    "close",
+    "reopen",
+    "api",
+    "invoke",
+    "wait",
+    "dev",
+    "login",
+    "whoami",
+    "validate",
+    "fmt",
+    "output",
+    "import",
+    "test",
+    "head",
+    "cat",
+    "serve",
+    "synth",
+    "synthesize",
+    "upgrade",
+    "install",
+    "template",
+    "build",
+    "local",
+    "push",
+    "pull",
+];
+/// Tools whose first word names a service or a kind of thing, never a verb.
+const GROUPED: &[&str] = &["aws", "gcloud", "az"];
+/// Options of these tools that always take the next word.
+const VALUED: &[&str] = &[
+    "-n",
+    "--namespace",
+    "--context",
+    "--cluster",
+    "--kubeconfig",
+    "--region",
+    "--profile",
+    "--project",
+    "-R",
+    "--repo",
+    "--config",
+    "--app",
+    "--org",
+    "--output",
+    "--stack",
+    "--stack-name",
+    "--name",
+    "--subscription",
+    "-g",
+    "--resource-group",
+    "--account",
+    "--team",
+    "--scope",
+    "--token",
+    "--user",
+    "--env",
+    "--environment",
+    "--endpoint-url",
+    "--query",
+    "--filter",
+    "--format",
+    "-l",
+    "--selector",
+    "--cwd",
+    "--site",
 ];
 /// A tool's settings on this machine, which hold nothing of a server's.
 const LOCAL: &[(&str, &str)] = &[
@@ -1717,7 +1977,10 @@ fn service_verb(program: &str, args: &[String]) -> Option<String> {
         let a = args[i].as_str();
         i += 1;
         if a.starts_with('-') {
-            let value = args.get(i).filter(|v| !v.starts_with('-') && !bad(v));
+            let valued = VALUED.contains(&a);
+            let value = args
+                .get(i)
+                .filter(|v| !v.starts_with('-') && (valued || !bad(v)));
             i += usize::from(!a.contains('=') && !alone(a) && value.is_some());
             continue;
         }
@@ -1734,11 +1997,12 @@ fn service_verb(program: &str, args: &[String]) -> Option<String> {
         let first = path.len() == 1;
         // `heroku run <command>`; `gh run` and `gcloud run` are things.
         let runs = a == "run" && (!first || matches!(program, "heroku" | "railway"));
-        let words = split(a);
+        // `functions:invoke`: the verb is after the colon.
+        let words = split(a.rsplit(':').next().unwrap_or(a));
         let verb = words.first().map(String::as_str).unwrap_or("");
-        // aws has a service named `logs`; its verbs are second.
-        let harmless =
-            (HARMLESS.contains(&verb) || HARMLESS.contains(&a)) && !(program == "aws" && first);
+        // aws has a service named `logs`, gcloud one named `deploy`.
+        let harmless = (HARMLESS.contains(&verb) || HARMLESS.contains(&a))
+            && !(GROUPED.contains(&program) && first);
         // `netlify api deleteSite`.
         let names = program == "netlify" && a == "api";
         if (runs || harmless) && !names || (program == "aws" && path.len() == 2) {
@@ -1757,12 +2021,16 @@ fn service_verb(program: &str, args: &[String]) -> Option<String> {
 /// PostgreSQL (`dropdb`), git (git-push). Every other tool of [`SERVICES`] is
 /// held to its words ([`service_verb`]), not to its reference.
 fn verb(w: &[String]) -> Why {
-    let head = command_base(w.first()?).to_ascii_lowercase();
+    let head = packaged(w.first()?);
     let args = &w[1..];
+    // `helm -n prod uninstall web`: an option's value is no verb.
+    let service = SERVICES.contains(&head.as_str());
+    let value = |i: usize| service && i > 0 && VALUED.contains(&args[i - 1].as_str());
     let plain: Vec<&str> = args
         .iter()
-        .map(String::as_str)
-        .filter(|a| !a.starts_with('-'))
+        .enumerate()
+        .filter(|(i, a)| !a.starts_with('-') && !value(*i))
+        .map(|(_, a)| a.as_str())
         .collect();
     // Help and a version are only printed, a dry run only told.
     let told = |a: &String| {

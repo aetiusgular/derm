@@ -238,6 +238,7 @@ pub fn run(ctx: &mut Ctx) -> u8 {
     // 1. The policy.
     let policy_path = ctx.home.join(".derm").join("policy.json");
     let chosen = ask_policy(ctx, &policy_path);
+    let own_prompts = chosen.is_none() && ask_own_prompts(ctx);
 
     // 2 to 7. The settings file.
     let settings_path = settings::path_for(&ctx.home);
@@ -277,9 +278,10 @@ pub fn run(ctx: &mut Ctx) -> u8 {
                     p.name
                 ));
             }
-            // The open mode belongs to the open preset: its file goes first,
-            // so no other policy is ever read with it, and comes back last.
-            Ok(()) => match crate::gate::policy::end_open_mode(&ctx.home)
+            // The open mode belongs to the open preset: its files go first,
+            // so no other policy is ever read with them, and the mode's comes
+            // back last.
+            Ok(()) => match end_the_mode(ctx, opened)
                 .and_then(|()| files::write_private(&policy_path, &text, &backups))
             {
                 Ok(b) => ctx.changed.push(format!(
@@ -307,13 +309,17 @@ pub fn run(ctx: &mut Ctx) -> u8 {
                     ));
                 }
             }
-            match begin_own_prompts(&ctx.home) {
-                Ok(line) => ctx.changed.extend(line),
-                Err(e) => {
-                    problems += 1;
-                    ctx.ask.say(&format!("Not written: {e}"));
-                }
+            if let Err(e) = begin_own_prompts(&ctx.home).map(|l| ctx.changed.extend(l)) {
+                problems += 1;
+                ctx.ask.say(&format!("Not written: {e}"));
             }
+        }
+    } else if own_prompts {
+        if let Err(e) =
+            crate::gate::policy::begin_own_prompts(&ctx.home).map(|l| ctx.changed.extend(l))
+        {
+            problems += 1;
+            ctx.ask.say(&format!("Not written: {e}"));
         }
     }
     let new_text = settings::text(&doc);
@@ -423,6 +429,30 @@ fn say_found(ctx: &mut Ctx, installed: &[String]) {
         ));
     }
     ctx.ask.say(&lines.join("\n"));
+}
+
+/// Ends the open mode before a policy is written, and for another preset
+/// takes the `asks.json` that came with it along.
+fn end_the_mode(ctx: &mut Ctx, open: bool) -> Result<(), String> {
+    if open {
+        return crate::gate::policy::end_open_mode(&ctx.home);
+    }
+    let said = crate::gate::policy::leave_open_mode(&ctx.home)?;
+    ctx.changed.extend(said);
+    Ok(())
+}
+
+/// In the open mode with no `asks.json`, as `derm init` leaves it: whether
+/// asks go to the agent's own prompt.
+fn ask_own_prompts(ctx: &mut Ctx) -> bool {
+    use crate::gate::policy::{is_open, no_asks_file};
+    if ctx.dry_run || !is_open(&ctx.home) || !no_asks_file(&ctx.home) {
+        return false;
+    }
+    ctx.ask.choose(
+        "Your open preset refuses what it asks about when no approver is open. Ask in the agent's own prompt instead, where a person sees it?",
+        &["yes", "no"],
+    ) == "yes"
 }
 
 fn ask_policy(ctx: &mut Ctx, path: &Path) -> Option<presets::Preset> {

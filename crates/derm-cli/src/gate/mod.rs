@@ -33,6 +33,7 @@ pub mod locallog;
 pub mod open;
 pub mod patch_paths;
 pub mod policy;
+pub mod reach;
 pub mod real;
 pub mod serve;
 pub mod taint;

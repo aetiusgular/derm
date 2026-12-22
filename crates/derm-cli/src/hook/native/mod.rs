@@ -432,7 +432,7 @@ pub fn handle_pre(d: &Dialect, input: &Input, io: &dyn Io) -> Result<Reply, Stri
         .into(),
     );
     detail.insert("policyAction".into(), action_word(out.answer.action).into());
-    let kept = crate::gate::open::for_the_record(&out.reason);
+    let kept = crate::gate::reach::for_the_record(&out.reason);
     detail.insert("reason".into(), kept.into());
     if let Some(p) = out.answer.permission {
         detail.insert("permission".into(), p.id().into());

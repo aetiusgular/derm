@@ -126,111 +126,13 @@ fn decide(
     let mut answer =
         super::taint::open::adjust(answer, call, env, &recorded, in_time).named_first();
     answer.reason = recorded.after(answer.reason);
-    answer.own_prompt &= shows_an_ask(&call.harness);
+    answer.own_prompt &= super::reach::shows_an_ask(&call.harness);
     let asked = answer.action == Action::Ask;
     let mut answer = core::deny_ask_in_full_access(answer, call, env);
     if asked && answer.action == Action::Deny {
-        answer.reason += &by_hand(&answer.normalized_tool, &call.tool_input);
+        answer.reason += &super::reach::by_hand(&answer.normalized_tool, &call.tool_input);
     }
     answer
-}
-
-/// What Claude Code tells its hooks: `1` in a terminal, `0` under `-p` and an
-/// SDK host. It is in no page of its docs, so it only ever takes the prompt
-/// away.
-const ATTENDED: &str = "CLAUDE_CODE_SESSION_ATTENDED";
-/// The most of a settings file that is read for its hooks.
-const MAX_SETTINGS: u64 = 4 << 20;
-
-/// The harnesses whose own prompt was read to reach a person. In any other an
-/// unanswered ask is a deny, whatever `asks.json` says. Pi's plugin shows its
-/// card in the terminal UI alone (`packages/derm-pi/extensions/gate.ts`).
-pub fn shows_an_ask(harness: &str) -> bool {
-    matches!(
-        harness,
-        "claude-code" | "qwen-code" | "gemini" | "pi" | "oh-my-pi"
-    )
-}
-
-/// Whether this call's ask, with no approver, reaches a person at the
-/// harness's own prompt.
-pub fn reaches_a_person(call: &GateCall, env: &Env) -> bool {
-    shows_an_ask(&call.harness)
-        && (call.harness != "claude-code"
-            || (env.raw(ATTENDED) == Some("1") && !a_hook_answers(call, env)))
-}
-
-/// Whether a settings file of Claude Code's has a `PermissionRequest` hook,
-/// which answers its prompt in the person's place. Looked for in the config
-/// folder, the managed settings, and the chat's folder and those above it.
-fn a_hook_answers(call: &GateCall, env: &Env) -> bool {
-    let mut files: Vec<PathBuf> = env
-        .homes()
-        .iter()
-        .map(|h| h.join(".claude"))
-        .chain(env.get("CLAUDE_CONFIG_DIR").map(PathBuf::from))
-        .map(|d| d.join("settings.json"))
-        .collect();
-    for managed in [
-        "/etc/claude-code",
-        "/Library/Application Support/ClaudeCode",
-    ] {
-        files.push(Path::new(managed).join("managed-settings.json"));
-        let parts = std::fs::read_dir(Path::new(managed).join("managed-settings.d"));
-        files.extend(parts.into_iter().flatten().flatten().map(|e| e.path()));
-    }
-    let project = env.get("CLAUDE_PROJECT_DIR").map(PathBuf::from);
-    let folders = call.cwd.iter().chain(&call.folders).chain(&project);
-    for d in folders.flat_map(|p| p.ancestors()) {
-        files.push(d.join(".claude/settings.json"));
-        files.push(d.join(".claude/settings.local.json"));
-    }
-    files.sort();
-    files.dedup();
-    files.iter().any(|f| has_the_hook(f))
-}
-
-fn has_the_hook(file: &Path) -> bool {
-    use std::io::Read;
-    const HOOK: &str = "PermissionRequest";
-    // A pipe of that name would hold the gate.
-    if !std::fs::metadata(file).is_ok_and(|m| m.is_file()) {
-        return false;
-    }
-    let mut text = String::new();
-    let read =
-        std::fs::File::open(file).and_then(|f| f.take(MAX_SETTINGS).read_to_string(&mut text));
-    match (read, serde_json::from_str::<Value>(&text)) {
-        (Err(_), _) => false,
-        (_, Ok(v)) => v["hooks"][HOOK].as_array().is_some_and(|h| !h.is_empty()),
-        (_, Err(_)) => text.contains(HOOK),
-    }
-}
-
-/// Starts the command in a refusal. The records leave it out
-/// ([`for_the_record`]): they hold no call's text.
-const BY_HAND: &str = "; to run it yourself: ";
-/// The most of a command a refusal repeats, in characters.
-const MAX_SHOWN: usize = 2000;
-
-/// The end of a refused ask: the command, for the person to run by hand. A
-/// secret in it is left out, and a tool that is no shell has none.
-pub fn by_hand(normalized: &str, input: &Value) -> String {
-    let command = input.get("command").and_then(Value::as_str);
-    let Some(command) = command.filter(|_| core::is_shell_tool(normalized)) else {
-        return String::new();
-    };
-    let shown = derm_core::redact::hook::redact_text(command).text;
-    let mut cut: String = shown.chars().take(MAX_SHOWN).collect();
-    if cut.len() < shown.len() {
-        cut.push('…');
-    }
-    format!("{BY_HAND}{cut}")
-}
-
-/// `reason` as a record keeps it.
-pub fn for_the_record(reason: &str) -> &str {
-    reason.split_once(BY_HAND).map_or(reason, |(r, _)| r)
 }
 
 /// Every step but the taint state's.
@@ -401,6 +303,9 @@ fn code_key(k: &str) -> bool {
 /// a blank in it counts where it starts as a path does, or holds a separator
 /// under a key that is not a text's.
 fn could_be_a_path(key: &str, value: &str) -> bool {
+    if message_key(key) && !path_key(key) && !code_key(key) {
+        return false;
+    }
     if path_key(key) || code_key(key) || !value.contains(char::is_whitespace) {
         return true;
     }
@@ -412,6 +317,16 @@ fn could_be_a_path(key: &str, value: &str) -> bool {
         && value.len() <= MAX_PATH
         && (starts.iter().any(|s| value.starts_with(s))
             || (!prose(value) && value.contains(['/', '\\'])))
+}
+
+/// A field that holds words for a person, whatever they look like.
+fn message_key(k: &str) -> bool {
+    key_words(k).iter().any(|w| {
+        matches!(
+            w.as_str(),
+            "body" | "subject" | "title" | "message" | "comment" | "description" | "summary"
+        )
+    })
 }
 
 /// The paths a tool that is no shell names, to read or to write; for one

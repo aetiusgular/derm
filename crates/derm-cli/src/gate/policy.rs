@@ -346,9 +346,37 @@ fn mode_is_open(home: &Path, owner_ok: &dyn Fn(u32) -> bool) -> bool {
             .is_some()
 }
 
+/// The `asks.json` derm writes with the open mode, byte for byte.
+const OWN_ASKS: &str = "{\"version\":1,\"askFallback\":\"harness\"}\n";
+
+/// Whether `~/.derm/asks.json` is the one derm wrote with the open mode, and
+/// no choice of the person's own.
+pub(crate) fn asks_are_derms(home: &Path) -> bool {
+    let asks = home.join(".derm").join("asks.json");
+    std::fs::symlink_metadata(&asks)
+        .is_ok_and(|m| m.file_type().is_file() && m.len() == OWN_ASKS.len() as u64)
+        && std::fs::read(&asks).is_ok_and(|t| t == OWN_ASKS.as_bytes())
+}
+
 /// Ends the open mode before another preset's policy is written: the policy
-/// file cannot show which preset it came from. An error when the file is
-/// still there, and then no policy may be written.
+/// file cannot show which preset it came from. derm's own `asks.json` goes
+/// first, so no other preset is ever read with it; the line that says so. An
+/// error when a file is still there, and then no policy may be written.
+pub(crate) fn leave_open_mode(home: &Path) -> Result<Option<String>, String> {
+    let mut said = None;
+    let on = std::fs::symlink_metadata(mode_file(home)).is_ok_and(|m| m.file_type().is_file());
+    if on && asks_are_derms(home) {
+        let asks = home.join(".derm").join("asks.json");
+        std::fs::remove_file(&asks).map_err(|e| format!("{}: {e}", asks.display()))?;
+        said = Some(format!(
+            "{}: removed, as it came with the open mode: an ask with no approver open is refused again",
+            asks.display()
+        ));
+    }
+    end_open_mode(home).map(|()| said)
+}
+
+/// Removes the mode file, so that the policy written next is not read with it.
 pub(crate) fn end_open_mode(home: &Path) -> Result<(), String> {
     let file = mode_file(home);
     match std::fs::remove_file(&file) {
@@ -365,7 +393,7 @@ pub(crate) fn end_open_mode(home: &Path) -> Result<(), String> {
 /// wrote, as one line.
 pub(crate) fn begin_open_mode(home: &Path) -> Result<String, String> {
     let mode = mode_file(home);
-    put_new(&mode, r#"{"version":1,"mode":"open"}"#)?;
+    put_new(&mode, "{\"version\":1,\"mode\":\"open\"}\n")?;
     Ok(format!("{}: the open mode", mode.display()))
 }
 
@@ -374,10 +402,10 @@ pub(crate) fn begin_open_mode(home: &Path) -> Result<String, String> {
 /// already. What it wrote, as one line.
 pub(crate) fn begin_own_prompts(home: &Path) -> Result<Option<String>, String> {
     let asks = home.join(".derm").join("asks.json");
-    if !gone(&asks) {
+    if !no_asks_file(home) {
         return Ok(None);
     }
-    put_new(&asks, r#"{"version":1,"askFallback":"harness"}"#)?;
+    put_new(&asks, OWN_ASKS)?;
     Ok(Some(format!(
         "{}: an ask with no approver open goes to the agent's own prompt, where a person sees it",
         asks.display()
@@ -393,10 +421,15 @@ fn put_new(path: &Path, text: &str) -> Result<(), String> {
     std::os::unix::fs::OpenOptionsExt::mode(&mut o, 0o600);
     o.open(path)
         .and_then(|mut f| {
-            f.write_all(format!("{text}\n").as_bytes())?;
+            f.write_all(text.as_bytes())?;
             f.sync_all()
         })
         .map_err(|e| format!("{}: {e}", path.display()))
+}
+
+/// Nothing at `~/.derm/asks.json`.
+pub(crate) fn no_asks_file(home: &Path) -> bool {
+    gone(&home.join(".derm").join("asks.json"))
 }
 
 /// Whether a gate started here for the person at `home` is in the open mode.

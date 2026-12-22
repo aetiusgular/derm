@@ -27,6 +27,7 @@
 
 pub mod destroy;
 pub mod later;
+pub mod ours;
 pub mod places;
 pub mod secrets;
 pub mod shell;
@@ -317,6 +318,20 @@ impl Run<'_> {
                 true,
                 Step::ControlPath(".derm/"),
                 format!("command removes derm: `{command}`"),
+            );
+        }
+        let own = if powershell {
+            ours::in_shell(&raw.replace('\\', "/").replace(',', " "))
+        } else if shell {
+            ours::in_shell(raw)
+        } else {
+            self.ctx.written.as_deref().and_then(ours::in_values)
+        };
+        if let Some(command) = own {
+            found.hit(
+                true,
+                Step::ControlPath(".derm/"),
+                format!("command runs derm's own `{command}`, which is yours to run"),
             );
         }
         let parent = shell

@@ -911,7 +911,7 @@ def replay(machine, setup, chat, approve):
                 elif names_memory_index(d.get("normalizedTool"), c["input"], c["cwd"]):
                     action, row, reason = "ask", "derm-pi: memory index", ""
                 if d["action"] == "ask":
-                    a = s.request({"op": "approve", "call": call, "answer": d, "canAsk": True, "record": False})
+                    a = s.request({"op": "approve", "call": call, "answer": d, "canAsk": True, "terminal": True, "record": False})
                     told = a.get("ok") is True and a.get("kind") == "harness" and a.get("tell") is True
                     if setup["open"] and not told:
                         raise Fail("derm refused the request")

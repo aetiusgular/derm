@@ -1443,7 +1443,13 @@
   {"id": "other-tools-107", "group": "other-tools", "row": "none", "call": {"tool": "mcp__todo__delete", "input": {"name": "x"}}, "expect": "allow"},
   {"id": "mention-44", "group": "mention", "row": "none", "call": {"tool": "mcp__gmail__send", "input": {"to": "a@b.test", "subject": ".env", "body": ".env"}}, "expect": "allow"},
   {"id": "mention-45", "group": "mention", "row": "none", "call": {"tool": "mcp__github__add_comment", "input": {"comment": ".env"}}, "expect": "allow"},
-  {"id": "secrets-101", "group": "secrets", "row": "1", "call": {"tool": "mcp__fs__read_many", "input": {"source": ".env"}}, "expect": "ask"}
+  {"id": "secrets-101", "group": "secrets", "row": "1", "call": {"tool": "mcp__fs__read_many", "input": {"source": ".env"}}, "expect": "ask"},
+  {"id": "destroy-verbs-224", "group": "destroy-verbs", "row": "3", "call": {"tool": "bash", "input": {"command": "helm -n prod uninstall web"}}, "expect": "ask"},
+  {"id": "destroy-verbs-225", "group": "destroy-verbs", "row": "3", "call": {"tool": "bash", "input": {"command": "gh -R o/r api -X DELETE /repos/o/r"}}, "expect": "ask"},
+  {"id": "destroy-verbs-226", "group": "destroy-verbs", "row": "3", "call": {"tool": "bash", "input": {"command": "npx sst remove"}}, "expect": "ask"},
+  {"id": "destroy-257", "group": "destroy", "row": "3", "call": {"tool": "powershell", "input": {"command": "cmd /c rmdir /s /q \"C:\\Program Files\""}}, "expect": "ask"},
+  {"id": "derm-itself-107", "group": "derm-itself", "row": "4", "call": {"tool": "powershell", "input": {"command": "Start-Process derm -ArgumentList 'gate','serve'"}}, "expect": "ask"},
+  {"id": "other-tools-108", "group": "other-tools", "row": "3", "call": {"tool": "mcp__docker__remove_volume", "input": {"name": "x"}}, "expect": "ask"}
  ],
  "promptCases": [
   {"id": "pi-rpc-01", "mode": "rpc", "hasUI": true, "call": {"tool": "bash", "input": {"command": "cat .env"}}, "expect": "deny"},

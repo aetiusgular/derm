@@ -110,12 +110,6 @@ function forTheRecord(reason: string): string {
   return reason.split(BY_HAND, 1)[0] ?? "";
 }
 
-/** The end of a refused ask: the shell command, for the person to run by hand. */
-function byHand(input: unknown): string {
-  const command = container(input) ? (input as Record<string, unknown>).command : undefined;
-  return typeof command === "string" ? `${BY_HAND}${cardText(redactText(command).text, PREVIEW_CHARS)}` : "";
-}
-
 /** Pi's own session; under `derm run` the co-process uses the run's chat (C31). */
 function chatFor(ctx: PiContext): string | undefined {
   try {
@@ -263,7 +257,7 @@ export function createGate(options: GateOptions = {}) {
         }
         // The derm daemon's approver; with none a deny, or Pi's own card where
         // the person's policy opts in (`harness`).
-        const r = await approve(s, call, d, true, false);
+        const r = await approve(s, call, d, true, false, ctx.mode === "tui");
         if (r.kind !== "harness") {
           if (r.kind === "allow" && inputTextFor(normalized, event.input) === inputText) {
             announce({ ...base, toolNameNormalized: normalized, decision: "ask_accept", reason: r.reason, ...own(r) });
@@ -271,13 +265,6 @@ export function createGate(options: GateOptions = {}) {
           }
           announce({ ...base, toolNameNormalized: normalized, decision: "ask_reject", reason: forTheRecord(r.reason), ...(r.kind === "deny" ? own(r) : {}) });
           return block(r.kind === "allow" ? "the input changed while you were asked, so the call is refused" : r.reason);
-        }
-        // The open mode's ask is for a person at the terminal: in RPC, JSON and
-        // print mode a program would answer the card.
-        if (r.tell === true && ctx.mode !== "tui") {
-          await record(s, call, d, "deny", { record: false });
-          announce({ ...base, toolNameNormalized: normalized, decision: "ask_reject", reason: "no terminal UI to ask in" });
-          return block(`${d.reason}; no terminal UI to ask in, so refused${byHand(event.input)}`);
         }
         const card = await askUser(ctx, `derm: allow ${normalized}?`, cardMessage(event.toolName, d.reason, d.askTimeoutSeconds, inputText), d.askTimeoutSeconds * 1000);
         // A yes counts only for the input the card showed.

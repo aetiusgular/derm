@@ -757,8 +757,9 @@ export async function decide(s: GateServe, call: Call, record = true): Promise<A
 export type AskKind = { kind: "allow" | "deny" | "harness"; reason: string; recorded?: boolean; tell?: boolean };
 
 /** `approve`: an ask through the daemon's approver; anything unreadable is a deny. */
-export async function approve(s: GateServe, call: Call, answer: Answer, canAsk: boolean, record = true): Promise<AskKind> {
-  const r = await s.request("approve", { call, answer, canAsk, ...(record ? {} : { record: false }) }, (answer.askTimeoutSeconds + 6) * 1000);
+export async function approve(s: GateServe, call: Call, answer: Answer, canAsk: boolean, record = true, terminal = false): Promise<AskKind> {
+  // `terminal`: the prompt is one a person sees; the open mode takes no other.
+  const r = await s.request("approve", { call, answer, canAsk, ...(terminal ? { terminal } : {}), ...(record ? {} : { record: false }) }, (answer.askTimeoutSeconds + 6) * 1000);
   if (r.ok !== true) return { kind: "deny", reason: `derm gate serve refused the ask: ${String(r.error ?? "no reason")}` };
   // An older derm says `harness` for every unanswered ask; without
   // `ownPrompt` it is not the person's choice.

@@ -159,7 +159,7 @@ fn pre(input: &Input, io: &dyn Io) -> Result<Reply, String> {
     detail.insert("tool".into(), answer.normalized_tool.clone().into());
     detail.insert("decision".into(), action_word(decision).into());
     detail.insert("policyAction".into(), action_word(answer.action).into());
-    let kept = crate::gate::open::for_the_record(&reason);
+    let kept = crate::gate::reach::for_the_record(&reason);
     detail.insert("reason".into(), kept.into());
     if let Some(p) = answer.permission {
         detail.insert("permission".into(), p.id().into());

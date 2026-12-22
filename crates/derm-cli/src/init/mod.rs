@@ -735,7 +735,7 @@ pub fn run(ctx: &mut Ctx) -> u8 {
                 s(a, "name"),
                 ask_word(
                     a,
-                    own_prompt && (!open || crate::gate::open::shows_an_ask(&id))
+                    own_prompt && (!open || crate::gate::reach::shows_an_ask(&id))
                 )
             ));
             // Note AZ, S1: these decide outside derm's Rust gate, so their
@@ -866,15 +866,20 @@ fn light_tier(
 
     let mut changed: Vec<String> = Vec::new();
     let mut problems = 0u8;
+    let mut to_be_asked = false;
     if let Some(p) = preset {
-        match crate::gate::policy::end_open_mode(&ctx.home)
+        match crate::gate::policy::leave_open_mode(&ctx.home)
+            .map(|said| changed.extend(said))
             .and_then(|()| write_new_private(policy_path, &p.text))
         {
             Ok(()) => {
                 changed.push(format!("{}: the {} preset", policy_path.display(), p.name));
                 if p.opens() {
                     match crate::gate::policy::begin_open_mode(&ctx.home) {
-                        Ok(line) => changed.push(line),
+                        Ok(line) => {
+                            changed.push(line);
+                            to_be_asked = crate::gate::policy::no_asks_file(&ctx.home);
+                        }
                         Err(e) => {
                             problems += 1;
                             ctx.io.say(&format!(
@@ -906,6 +911,9 @@ fn light_tier(
     } else {
         let lines: Vec<String> = changed.iter().map(|c| format!("  {c}")).collect();
         ctx.io.say(&format!("\nWritten:\n{}", lines.join("\n")));
+    }
+    if to_be_asked {
+        ctx.io.say("\nWhat the open preset asks about is refused while no approver is open: run `derm setup` to be asked in the agent's own prompt.");
     }
     if problems > 0 {
         1

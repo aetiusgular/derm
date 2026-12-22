@@ -724,7 +724,7 @@ pub enum AskResolution {
 /// Only where the agent has a prompt of its own (`harness_can_ask`) and the
 /// person opted in ([`GateAnswer::own_prompt`]) does an ask with no
 /// approver or no daemon go to that prompt. In the open mode only where that
-/// prompt reaches a person ([`super::open::reaches_a_person`]), and a refusal
+/// prompt reaches a person ([`super::reach::reaches_a_person`]), and a refusal
 /// there ends in the command, to run by hand.
 /// This holds in a chat that runs as an agent account
 /// ([`super::daemon::account_chat`]) too, where the reason says where the
@@ -743,7 +743,7 @@ pub fn resolve_ask(
     let here = std::env::current_dir().unwrap_or_default();
     let in_open = super::policy::load_for_hook(env, &here).0.open;
     let hand = if in_open {
-        super::open::by_hand(&answer.normalized_tool, &call.tool_input)
+        super::reach::by_hand(&answer.normalized_tool, &call.tool_input)
     } else {
         String::new()
     };
@@ -787,7 +787,7 @@ pub fn resolve_ask(
     };
     let prompt = harness_can_ask
         && answer.own_prompt
-        && (!in_open || super::open::reaches_a_person(call, env));
+        && (!in_open || super::reach::reaches_a_person(call, env));
     // What the person does next, on every harness.
     let (start, open, late) = if super::daemon::account_chat() {
         (ANSWER_IN_DERM, ANSWER_IN_DERM, ANSWER_IN_DERM)

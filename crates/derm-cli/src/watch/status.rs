@@ -56,7 +56,7 @@ pub fn main(args: &Args) -> u8 {
         // In the open mode only some prompts are sent an ask.
         for r in &mut rows {
             let id = r.get("id").and_then(Value::as_str).unwrap_or("");
-            if r["ask"] == "own-prompt" && !crate::gate::open::shows_an_ask(id) {
+            if r["ask"] == "own-prompt" && !crate::gate::reach::shows_an_ask(id) {
                 r["ask"] = "approver-or-deny".into();
             }
         }

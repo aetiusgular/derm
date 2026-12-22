@@ -638,7 +638,10 @@ fn approval_event(
     let reason = extra
         .and_then(|e| e.reason.clone())
         .unwrap_or_else(|| answer.reason.clone());
-    detail.insert("reason".into(), json!(super::open::for_the_record(&reason)));
+    detail.insert(
+        "reason".into(),
+        json!(super::reach::for_the_record(&reason)),
+    );
     // Lane L3's request 2: the kebab id, absent when the answer names none.
     if let Some(p) = answer.permission {
         detail.insert("permission".into(), json!(p.id()));
@@ -757,6 +760,9 @@ fn op_approve(ctx: &Ctx, id: &Value, r: &Value) -> Value {
     };
     let (policy, problem) = super::policy::load_for_hook(&ctx.env, &ctx.cwd);
     let open = policy.open;
+    // In the open mode the card must be one a person sees: a plugin that does
+    // not say so may show it to a program.
+    let can_ask = can_ask && (!open || r.get("terminal") == Some(&Value::Bool(true)));
     let mut answer = answer;
     answer.own_prompt = LoadedPolicy { policy, problem }.asks_go_to_the_harness();
     let resolved = gate::resolve_ask(&answer, &call, can_ask, &ctx.env, ctx.approve);
