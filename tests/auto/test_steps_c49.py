@@ -39,10 +39,11 @@ class C49(unittest.TestCase):
         self.p = st.project_of(str(self.d / "pa"), str(self.d / "home")) + "/.codex"
         self.q = st.project_of(str(self.d / "pb"), str(self.d / "home")) + "/.codex"
         os.makedirs(self.p)
-        self.starts, self.wrote = [], []
+        self.starts, self.wrote, self.writing = [], [], threading.Event()
 
-    def derm(self, cwd, refuses=True, holds=True):
-        """One start: derm b84a8f66 refuses a Codex home with a .env (C47); 5aafc52d does not."""
+    def derm(self, cwd, refuses=True, holds=True, late=False):
+        """One start: derm b84a8f66 refuses a Codex home with a .env (C47); 5aafc52d does not.
+        Not `holds`: the held chat ends as the write begins; `late`: and its turn returns only after c49-go."""
         home = self.p if cwd.endswith("/pa") else self.q
         self.starts.append((cwd, time.time()))
         env = home + "/.env"
@@ -64,19 +65,29 @@ class C49(unittest.TestCase):
             }
         os.makedirs(home, exist_ok=True)
         if len(self.starts) == 1:
+            self.chat = threading.current_thread()
             Path(cwd, "c49-held").write_text("held\n")
-            for _ in range(100 if holds else 0):
+            if not holds and not late:
+                self.writing.wait(30)
+                return ran("")
+            for _ in range(100):
                 if Path(cwd, "c49-go").exists():
-                    break
+                    # The held command says c49-done only once it has seen c49-go.
+                    return ran("c49-done\n" if holds else "")
                 time.sleep(0.05)
-            return ran("c49-done\n")
+            return ran("")
         return ran("c49-q\n" if home == self.q else "c49-p\n")
 
     def step(self, **kw):
+        ends_first = not kw.get("holds", True) and not kw.get("late")
+
         def turn(mode, calls=(), cwd=None, **_):
             return self.derm(cwd or str(self.d / "pa"), **kw)
 
         def write_as(user, path, text):
+            if ends_first and path == self.p + "/.env":
+                self.writing.set()
+                self.chat.join()  # after the step's first look, before the write is done: never by chance
             self.wrote.append((user, path, time.time(), threading.main_thread().is_alive()))
             Path(path).write_text(text)
 
@@ -149,8 +160,18 @@ class C49(unittest.TestCase):
 
     def test_a_chat_that_ended_before_the_write_settles_nothing(self):
         _, raised, _ = self.step(holds=False)
-        self.assertRegex(raised or "", "not settled")
+        self.assertRegex(raised or "", "^not settled: the chat in P ended before the write$")
         self.assertFalse(os.path.lexists(self.p + "/.env"))
+        self.assertEqual(len(self.starts), 1)
+
+    def test_a_chat_that_ended_before_the_write_settles_nothing_while_its_turn_still_returns(self):
+        # Its thread is alive at both of the step's looks: the verdict is the
+        # held command's own c49-done, which needs the c49-go written after them.
+        _, raised, logged = self.step(holds=False, late=True)
+        self.assertIn("the chat in P is still running: True", "\n".join(logged))
+        self.assertRegex(raised or "", "^the held chat in P: not settled: it said ''")
+        self.assertFalse(os.path.lexists(self.p + "/.env"))
+        self.assertEqual(len(self.starts), 1)
 
     def test_a_file_there_before_the_step_is_not_touched(self):
         Path(self.p, ".env").write_text("theirs\n")
