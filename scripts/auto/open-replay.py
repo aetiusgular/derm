@@ -845,21 +845,25 @@ class Serve:
             self.p = None
 
 
-# derm's own list (NET, crates/derm-cli/src/gate/taint/open.rs).
+# derm's own list (NET, crates/derm-cli/src/gate/taint/open.rs), as the open
+# mode's second fix round has it; an older build's is a part of it.
 NETWORK = frozenset("""
 curl wget wget2 aria2c http https httpie xh lynx w3m links elinks nc ncat netcat socat telnet ftp lftp tftp ssh autossh
-scp sftp rsync dig nslookup host
+scp sftp rsync dig nslookup host openssl psql pg_dump pg_restore mysql mysqldump mariadb redis-cli mongosh mongo docker
+podman aws gcloud gsutil az gh glab npm pnpm yarn twine cargo mail mailx mutt sendmail msmtp swaks rclone git iwr irm
+invoke-webrequest invoke-restmethod start-bitstransfer
 """.split())
+# Of those, the ones that are seldom anything but the program.
+PLAIN_NETWORK = frozenset("curl wget wget2 aria2c nc ncat netcat socat telnet lftp ssh scp sftp rsync nslookup".split())
 
 
 def runs_network(call):
-    """Whether a network program is started, or named anywhere in the command
-    (the four that are also plain words only where they are started)."""
+    """Whether a network program is started, or a plain one named anywhere."""
     command = call["input"].get("command") if isinstance(call["input"], dict) else None
     if call["tool"] not in SHELL_TOOLS or not isinstance(command, str):
         return False
-    words = set(re.split(r"[^A-Za-z0-9_.-]+", command)) - {"http", "https", "links", "host"}
-    return bool(NETWORK & (words | set(programs_of(command))))
+    command = command.lower()
+    return bool(PLAIN_NETWORK & set(re.split(r"[^a-z0-9_.-]+", command)) or NETWORK & set(programs_of(command)))
 
 
 # Whether the person says yes, by the ask's row and its call: the four ends.

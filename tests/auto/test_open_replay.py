@@ -267,13 +267,16 @@ class Words(unittest.TestCase):
         if not source.exists() and os.environ.get("DERM_REPLAY_MUST_RUN") != "1":
             self.skipTest("the open mode's code is not in this checkout (DERM_SRC names one)")
         listed = re.search(r"const NET: &\[&str\] = &\[(.*?)\];", source.read_text(), re.S).group(1)
-        self.assertEqual(set(re.findall(r'"([^"]+)"', listed)), R.NETWORK)
+        # Each of derm's is here; an older build has fewer.
+        listed = set(re.findall(r'"([^"]+)"', listed))
+        self.assertIn("curl", listed)
+        self.assertEqual(listed - R.NETWORK, set())
 
     def test_a_network_program_is_seen_in_a_command(self):
         def of(command):
             return R.runs_network({"tool": "bash", "input": {"command": command}})
-        self.assertTrue(all(map(of, ("curl x", "bash -c 'wget x'", "cat a | /usr/bin/nc h 1", "x; host h"))))
-        self.assertFalse(any(map(of, ("cat .env # http://h", "ls links", "cat curl.txt"))))
+        self.assertTrue(all(map(of, ("curl x", "bash -c 'wget x'", "cat a | /usr/bin/nc h 1", "x; host h", "Invoke-WebRequest x"))))
+        self.assertFalse(any(map(of, ("cat .env # http://h", "ls links", "cat .env | grep docker", "cat curl.txt"))))
 
     def test_the_embedded_policy_is_the_fixtures(self):
         fixture = json.loads((REPO / "contracts/fixtures/policy/open.json").read_text())["policy"]
@@ -336,7 +339,8 @@ class Replay(ReplayCase):
             make()
             code, out, _ = self.run_script()
             self.assertEqual(code, 0)
-            self.assertRegex(out, r"TOTAL: 0 to 0 .*: %s \(not a proven maximum\)\n" % ("NOT SETTLED" if label else "PASS"), label)
+            self.assertRegex(out, r"TOTAL: 0 to 0 .*: %s \(not a proven maximum\)\n" % (
+                "NOT SETTLED" if label else "PASS"), label)
             if label:
                 self.assertRegex(out, re.escape(R.TEXT["lost-" + label]) + r" +1\n")
 
