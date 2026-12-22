@@ -307,18 +307,69 @@ pub(crate) fn load_for_hook(
         )
     };
     policy.own_paths = own_paths(&path, &home);
+    policy.open = set.is_none()
+        && problem.is_none()
+        && !inside_derm(&home, cwd)
+        && mode_is_open(&home, &|uid| derm_core::owner::owned_by_trusted(uid));
     ask_inside(&mut policy, &home, cwd);
     (policy, problem)
+}
+
+/// The open mode's file in `~/.derm`.
+pub(crate) fn mode_file(home: &Path) -> PathBuf {
+    home.join(".derm").join("mode.json")
+}
+
+/// Whether `~/.derm/mode.json` turns the open mode on, by `asks.json`'s
+/// checks: a regular file and no link, the person's, which no one else can
+/// write, in a folder no one else can, holding exactly its two keys. Never as
+/// an agent account or the agents' user, nor in derm's sbx VM; under srt only
+/// a file bound in is the person's.
+fn mode_is_open(home: &Path, owner_ok: &dyn Fn(u32) -> bool) -> bool {
+    let file = mode_file(home);
+    // No file, the usual case for the other presets, costs one lookup.
+    if !std::fs::symlink_metadata(&file).is_ok_and(|m| m.file_type().is_file()) {
+        return false;
+    }
+    #[cfg(unix)]
+    let agent = derm_core::owner::trusted_owners().is_some_and(|o| o.agent || o.problem.is_some());
+    #[cfg(not(unix))]
+    let agent = false;
+    !agent
+        && !super::daemon::account_chat()
+        && !here_the_agent_can_write(home, &file)
+        && read_checked(&file, owner_ok)
+            .ok()
+            .and_then(|t| derm_core::policy::ModeFile::parse(&t))
+            .is_some()
+}
+
+/// Ends the open mode before another preset's policy is written: the policy
+/// file cannot show which preset it came from. An error when the file is
+/// still there, and then no policy may be written.
+pub(crate) fn end_open_mode(home: &Path) -> Result<(), String> {
+    let file = mode_file(home);
+    match std::fs::remove_file(&file) {
+        Ok(()) => Ok(()),
+        // A link or a folder of that name never turned it on.
+        Err(e) => match std::fs::symlink_metadata(&file) {
+            Ok(m) if m.file_type().is_file() => Err(format!("{}: {e}", file.display())),
+            _ => Ok(()),
+        },
+    }
+}
+
+/// Whether `cwd` is `~/.derm` or a folder in it.
+fn inside_derm(home: &Path, cwd: &Path) -> bool {
+    std::fs::canonicalize(home.join(".derm"))
+        .is_ok_and(|derm| std::fs::canonicalize(cwd).is_ok_and(|c| c.starts_with(derm)))
 }
 
 /// In a chat whose folder is `~/.derm`, what a rule allows asks: a bare file
 /// name there is nothing a rule can be held to.
 pub(crate) fn ask_inside(policy: &mut derm_core::policy::PolicyFile, home: &Path, cwd: &Path) {
     use derm_core::policy::Action::{Allow, Ask};
-    let Ok(derm) = std::fs::canonicalize(home.join(".derm")) else {
-        return;
-    };
-    if std::fs::canonicalize(cwd).is_ok_and(|c| c.starts_with(derm)) {
+    if inside_derm(home, cwd) {
         let allowed = policy.rules.iter_mut().filter(|r| r.action == Allow);
         allowed.for_each(|r| r.action = Ask);
     }

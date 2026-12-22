@@ -275,7 +275,12 @@ pub fn run(ctx: &mut Ctx) -> u8 {
                     p.name
                 ));
             }
-            Ok(()) => match files::write_private(&policy_path, &text, &backups) {
+            // The open mode belongs to the open preset, which is not one of
+            // these yet: its file goes first, so no other policy is ever read
+            // with it.
+            Ok(()) => match crate::gate::policy::end_open_mode(&ctx.home)
+                .and_then(|()| files::write_private(&policy_path, &text, &backups))
+            {
                 Ok(b) => ctx.changed.push(format!(
                     "{}: the {} preset{}",
                     policy_path.display(),

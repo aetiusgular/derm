@@ -855,7 +855,9 @@ fn light_tier(
     let mut changed: Vec<String> = Vec::new();
     let mut problems = 0u8;
     if let Some(p) = preset {
-        match write_new_private(policy_path, &p.text) {
+        match crate::gate::policy::end_open_mode(&ctx.home)
+            .and_then(|()| write_new_private(policy_path, &p.text))
+        {
             Ok(()) => changed.push(format!("{}: the {} preset", policy_path.display(), p.name)),
             Err(e) => {
                 problems += 1;
