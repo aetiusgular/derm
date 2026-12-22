@@ -292,6 +292,30 @@ jobs:
           # A filter that matches nothing passes: the kernel's line must be there.
           grep -Eo 'kernel .*, Landlock ABI [0-9]+' "$log" | sed 's/^/::notice::/' \
             || { echo "::error::the Landlock tests did not run"; exit 1; }
+      # The open mode's tests of where it is not on (an agent account, the
+      # agents' user, the sbx VM, srt) and of another user's mode file need
+      # root. In the rust job they say "not run" and pass, so here they
+      # must run, each by its name.
+      - name: open mode tests as root, none skipped
+        shell: bash
+        run: |
+          set -o pipefail
+          log="${RUNNER_TEMP:-/tmp}/open-mode-test.log"
+          cargo test --locked -p derm-cli --test open_mode --no-run
+          sudo -n env "PATH=$PATH" "CARGO_HOME=${CARGO_HOME:-$HOME/.cargo}" "RUSTUP_HOME=${RUSTUP_HOME:-$HOME/.rustup}" \
+            DERM_TEST_ROOT_REQUIRED=1 \
+            cargo test --locked -p derm-cli --test open_mode -- --nocapture 2>&1 | tee "$log" || {
+              grep -E -A4 "^test .* FAILED|panicked at" "$log" | head -60 | sed 's/^/::error::/'
+              exit 1
+            }
+          if grep -F "not run" "$log"; then echo "::error::an open mode test did not run"; exit 1; fi
+          for t in a_mode_file_that_is_not_the_persons_alone_is_no_mode_file \
+                   an_agent_account_is_not_open \
+                   the_agents_user_is_not_open \
+                   the_sbx_vm_is_not_open \
+                   under_srt_only_a_mode_file_bound_in_counts; do
+            grep -Fxq "test $t ... ok" "$log" || { echo "::error::$t did not run and pass"; exit 1; }
+          done
   # root-macos: the macOS facts the B lanes build on (accounts, sudoers,
   # sandbox-exec, pf, cron, sysadminctl), each from acctB0.md's runs. The
   # collector's non-screen tests run in rust-macos. What stays for the Mac

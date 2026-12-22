@@ -46,9 +46,24 @@ fn is_todays(p: &Person, what: &str) {
     assert_ne!(with["action"], "allow", "{what}");
 }
 
-fn is_root() -> bool {
+/// Whether this is root with mount namespaces, which `what` needs. Where it
+/// is not, a test says so and holds nothing of it;
+/// `DERM_TEST_ROOT_REQUIRED=1` (CI's root-linux job) makes that a failure.
+fn root_for(what: &str) -> bool {
     // SAFETY: geteuid takes no arguments and cannot fail.
-    unsafe { libc::geteuid() == 0 }
+    let can = unsafe { libc::geteuid() == 0 }
+        && Command::new("unshare")
+            .args(["--mount", "true"])
+            .status()
+            .is_ok_and(|s| s.success());
+    if !can {
+        assert!(
+            std::env::var_os("DERM_TEST_ROOT_REQUIRED").is_none(),
+            "{what} needs root"
+        );
+        eprintln!("not run: {what} needs root");
+    }
+    can
 }
 
 #[test]
@@ -127,12 +142,10 @@ fn a_mode_file_that_is_not_the_persons_alone_is_no_mode_file() {
         chmod(&p.home.join(".derm"), bits);
         is_todays(&p, &format!("a folder of mode {bits:o}"));
     }
-    if is_root() {
+    if root_for("another user's mode file") {
         let p = Person::open();
         std::os::unix::fs::chown(mode(&p), Some(41234), Some(41234)).unwrap();
         is_todays(&p, "another user's");
-    } else {
-        eprintln!("not run: another user's mode file (needs root to make one)");
     }
 }
 
@@ -376,22 +389,8 @@ fn init_opens_where_there_is_no_policy_and_only_there() {
 const PERSON: u32 = 41234;
 const AGENT: u32 = 41235;
 
-/// Whether the namespace tests can run. Where they cannot, they say so and
-/// hold nothing; `DERM_TEST_ROOT_REQUIRED=1` makes that a failure.
 fn namespaces() -> bool {
-    let can = is_root()
-        && Command::new("unshare")
-            .args(["--mount", "true"])
-            .status()
-            .is_ok_and(|s| s.success());
-    if !can {
-        assert!(
-            std::env::var_os("DERM_TEST_ROOT_REQUIRED").is_none(),
-            "needs root for a mount namespace"
-        );
-        eprintln!("not run: needs root for a mount namespace");
-    }
-    can
+    root_for("a mount namespace")
 }
 
 /// Pi's gate's reply to the probe, after `before` in a mount namespace.
