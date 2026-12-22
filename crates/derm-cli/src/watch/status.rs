@@ -696,7 +696,7 @@ fn chat_marks(c: &Value) -> Vec<String> {
         });
     }
     if s(c.get("ioUring")) == "not-audited" {
-        out.push("io_uring not audited".into());
+        out.push("io_uring may not be audited".into());
     }
     if let Some(tap) = c.get("tap").filter(|t| t.is_object()) {
         if tap.get("on").and_then(Value::as_bool) == Some(false) {
@@ -1148,7 +1148,7 @@ mod tests {
 
     /// Integration w5's close (T-7, V-4, request S-7, P4-R4): each running
     /// chat says how it runs: as you with no boundary, as the agents' user,
-    /// with no derm gate in an sbx VM, io_uring not audited, untapped, and
+    /// with no derm gate in an sbx VM, io_uring perhaps not audited, untapped, and
     /// content kept, from the daemon's `report.running` (cases 127 to 129).
     /// Box test w5, BW5-16: from the tail's backlog (the daemon's report
     /// did not answer), a chat as the agents' user read "runs as you". The
@@ -1166,7 +1166,7 @@ mod tests {
             "daemon": {"version": "0.1.3", "protocol": 1}, "chats": [row], "chatsFrom": "tail"}));
         assert!(t.contains("as the agents' user derm-agent"), "{t}");
         assert!(!t.contains("runs as you"), "{t}");
-        assert!(t.contains("io_uring not audited"), "{t}");
+        assert!(t.contains("io_uring may not be audited"), "{t}");
         assert!(t.contains("read from the event log's tail"), "{t}");
     }
 
@@ -1194,7 +1194,7 @@ mod tests {
             t.contains("taint holds against mistakes, not the agent"),
             "{t}"
         );
-        assert!(t.contains("io_uring not audited"), "{t}");
+        assert!(t.contains("io_uring may not be audited"), "{t}");
         assert!(t.contains("untapped (no-tap-flag)"), "{t}");
         assert!(t.contains("content kept 3 days"), "{t}");
         assert!(t.contains("no boundary, chosen at a terminal"), "{t}");

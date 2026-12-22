@@ -1,11 +1,15 @@
 //! `run.start`'s `ioUring` mark (case 128, miss 5; `contracts/events.md`
 //! section 5). Tony, 4 Nov: "io_uring leave on in sandbox", so derm never
-//! changes `kernel.io_uring_disabled`; it says where the audit feed cannot
+//! changes `kernel.io_uring_disabled`; it says where the audit feed may not
 //! see io_uring operations instead.
 //!
 //! - Linux, no boundary: `not-audited`. auditd's syscall rules do not see
 //!   io_uring operations (case 69), and nothing blocks them (lane T, by run:
-//!   `io_uring_setup` returned a ring outside srt).
+//!   `io_uring_setup` returned a ring outside srt). Since telemetry T6 the
+//!   feed records some of them where derm's `always,io_uring` rules are
+//!   loaded. Only root can read what auditd loaded, so derm does not know:
+//!   the mark stays the one that fails safe, and the words a person sees say
+//!   "may not".
 //! - Linux, srt: `blocked`. srt 0.0.81's seccomp helper refuses
 //!   `io_uring_setup`, `io_uring_enter` and `io_uring_register` (its README,
 //!   line 1214; lane T, by run: `EPERM` under srt with derm's settings). The
@@ -47,9 +51,37 @@ pub(crate) fn mark(
     }
 }
 
+/// `derm run`'s start line for a mark, when it needs one.
+pub(crate) fn start_line(mark: &str) -> Option<&'static str> {
+    (mark == "not-audited").then_some("derm run: io_uring operations in this chat may not be audited: its file opens, renames, deletes, links and connects are recorded only where derm's io_uring audit rules are loaded, and its reads and writes themselves never are (case 128)")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// derm's rules file has `always,io_uring` rules since telemetry T6, and
+    /// `derm run` does not know whether auditd loaded them (`auditctl -l` is
+    /// root's), so the line says neither that io_uring is audited nor that
+    /// it is not, and what holds in both cases.
+    #[test]
+    fn the_start_line_holds_with_the_io_uring_rules_loaded_and_without() {
+        let line = start_line("not-audited").expect("a line");
+        assert!(line.contains("may not be audited"), "{line}");
+        assert!(
+            line.contains("only where derm's io_uring audit rules are loaded"),
+            "{line}"
+        );
+        assert!(
+            line.contains("its reads and writes themselves never are"),
+            "{line}"
+        );
+        assert!(!line.contains("are not audited"), "{line}");
+        assert!(!line.contains("syscalls only"), "{line}");
+        for quiet in ["blocked", "own-kernel"] {
+            assert_eq!(start_line(quiet), None);
+        }
+    }
 
     #[test]
     fn each_boundary_gets_its_mark() {

@@ -62,6 +62,9 @@ jobs:
           fi
           case "$v" in *[!0-9A-Za-z.+~-]*|"") echo "::error::bad version $v"; exit 1;; esac
           echo "VERSION=$v" >> "$GITHUB_ENV"
+          # The package's own version: dpkg sorts x.y.z-pre after x.y.z (it
+          # reads `-pre` as a revision) and x.y.z~pre before it.
+          echo "DEB_VERSION=$(sed 's/-/~/' <<<"$v")" >> "$GITHUB_ENV"
           echo "CRATE_VERSION=$crate" >> "$GITHUB_ENV"
       - run: cargo build --release --locked --target "$TARGET" -p derm-cli -p derm-daemon -p derm-audit-linux
       - name: each binary prints the release version
@@ -98,7 +101,7 @@ jobs:
           done
       - run: cargo install cargo-deb --version "$CARGO_DEB" --locked
       - name: .deb
-        run: CARGO_TARGET_DIR="$PWD/target" cargo deb --manifest-path packaging/deb/Cargo.toml --no-build --target "$TARGET" --deb-version "$VERSION"
+        run: CARGO_TARGET_DIR="$PWD/target" cargo deb --manifest-path packaging/deb/Cargo.toml --no-build --target "$TARGET" --deb-version "$DEB_VERSION"
       - name: assemble
         shell: bash
         run: |
@@ -111,7 +114,9 @@ jobs:
           install -m 0644 LICENSE NOTICE README.md crates/derm-daemon/units/derm-daemon.service crates/derm-audit-linux/units/derm-audit-feed.service "$stage/"
           tar -C "$RUNNER_TEMP" --owner=0 --group=0 --numeric-owner -czf "dist/$name.tar.gz" "$name"
           # cargo-deb 3.8.0 writes target/debian/ even with --target (run 2 Nov).
-          cp target/debian/*.deb dist/
+          # The file keeps the release's name: GitHub renames an asset with
+          # a special character in its name, and SHA256SUMS would not match.
+          cp target/debian/*.deb "dist/derm_${VERSION}_amd64.deb"
           node packaging/check-dist.mjs dist
           (cd dist && sha256sum -- * > SHA256SUMS)
           cat dist/SHA256SUMS

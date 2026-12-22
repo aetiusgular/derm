@@ -372,7 +372,18 @@ else
 		else
 			echo "   only $have of this account's $want audit rules are loaded; augenrules --load said:"
 			printf '%s\n' "$load_out" | head -n 5 | sed 's/^/     /' || true
-			echo "   fix those lines' files in $AUDIT_DIR, then run $AUGENRULES --load again"
+			# The io_uring rules need the kernel's io_uring audit list (since
+			# 5.16) and an auditctl built with io_uring support. Without them
+			# they do not load, and no file here is at fault.
+			uring_want="$(grep -cE '^-a always,io_uring ' "$audit_file" || true)"
+			uring_have="$({ "$AUDITCTL" -l 2>/dev/null || true; } | grep -cE "^-a always,io_uring .*-F uid=${acct_uid}( |$)" || true)"
+			uring_missing=$((uring_want - uring_have))
+			if [ "$uring_missing" -gt 0 ]; then
+				echo "   $uring_missing of the missing rules are for io_uring: they need Linux 5.16 or later (this is $(uname -r)) and an auditctl built with io_uring support; if either is missing, file opens, renames, deletes, links and connects this account makes through io_uring are not recorded"
+			fi
+			if [ $((want - have)) -gt "$uring_missing" ]; then
+				echo "   fix those lines' files in $AUDIT_DIR, then run $AUGENRULES --load again"
+			fi
 		fi
 	elif [ "$load_rc" != 0 ]; then
 		echo "   augenrules --load failed and $AUDITCTL is not there to read what loaded; the rules load at the next boot, or run it again"

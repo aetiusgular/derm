@@ -3057,7 +3057,7 @@ fn run_io(argv: &[String], env: &RunEnv, filter: Option<StdioFilter>) -> Result<
         }
         None => {}
     }
-    // Where the audit feed cannot see io_uring operations (lane T's request
+    // Where the audit feed may not see io_uring operations (lane T's request
     // T-3, case 128): no boundary on Linux; srt blocks them where its
     // seccomp helper runs; sbx runs the agent on the VM's own kernel.
     let io_uring = boundary::io_uring_mark(
@@ -3066,8 +3066,8 @@ fn run_io(argv: &[String], env: &RunEnv, filter: Option<StdioFilter>) -> Result<
         cfg!(target_os = "linux"),
         std::env::consts::ARCH,
     );
-    if io_uring == Some("not-audited") {
-        say(holding, "derm run: io_uring operations in this chat are not audited (the audit feed reads syscalls only, case 128)");
+    if let Some(line) = io_uring.and_then(boundary::io_uring_start_line) {
+        say(holding, line);
     }
     let io_uring = io_uring.map(|m| json!(m));
     // Lane T's P4-R3: whether derm's kit went on the sbx create, and why
@@ -5070,7 +5070,7 @@ mod end_to_end {
         assert_eq!(ev[1]["detail"]["exitCode"], 3);
         assert_eq!(ev[0]["pid"], ev[1]["pid"]);
         // Lane T: the boundary as the command line named it, and where the
-        // audit feed cannot see io_uring (case 128).
+        // audit feed may not see io_uring (case 128).
         assert_eq!(
             ev[0]["detail"]["boundaryChoice"],
             serde_json::json!({"chosen": "none", "named": true, "reasons": [], "answeredBy": "flag", "preAnswer": null})
