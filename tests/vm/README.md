@@ -119,6 +119,35 @@ other four need to count, so a request that names one names tapcmp first.
 `codex_record.py`, which reads Codex's session record. The worker runs none
 of them. Their parsers and tests stay.
 
+`c49` (a `.env` planted during a chat stops the next Codex start in that
+project) and `pr11` (a planted `.bash_profile` does not silence derm's gate)
+are scripted steps too, by name only, so a request that names one names tapcmp
+first. `pr11` changes the person's policy for its own length and puts it back.
+
+## The refusals and the sign-in fixes of an agent account
+
+All by name only, 0 live turns:
+
+- `g4pie`: a caller's own Pi extension (`-e`) is refused at start, and starts
+  with `--ungated`, recorded (`g4_vm.py`).
+- `g4rc`: Claude Code's `--rc` is refused at start, and `/remote-control` typed
+  in an account chat on a pty says Remote Control is off (`g4_vm.py`). It
+  starts Claude Code on the stored sign-in and sends no prompt.
+- `planlive`: a Claude Code chat a program drives is refused (C48;
+  `planlive.py`).
+- `line2`: a driver of root's speaks JSON-RPC to `derm run codex ... --
+  app-server`, as Orca does, with a scripted model (`line2.py`). On a build
+  that keeps C47, each of its 8 driven starts must be C47's own refusal, and
+  its pass reads `HELD: refused at start (C47)`. On a build with the C47 lift
+  it judges each way to turn the gate off inside the chat, and every driven
+  start renews the stored Codex sign-in, so there it is queued alone. It
+  chooses by derm's own text in the binary.
+- `si1probe`: where derm's sign-in verbs start each harness, and that no
+  project `apiKeyHelper` planted in `/tmp` runs in them (SI-1; `si1probe.py`).
+  It runs `logout` and `login`, so it is **queued alone**: only a request whose
+  every step says `signin: no` gets a VM without the sign-in volume, and the
+  step exits 78 where the volume is there.
+
 ## The Linux gate
 
 `tapcmph` runs honest turns through tapcmp's own judge, with a made-up model and
