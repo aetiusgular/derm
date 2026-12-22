@@ -10,10 +10,20 @@ tail). CI's, and g2b-mac.sh's.
 of these; "log": what was offered is a fact, only noted. Either way a turn
 with no request that offered a tool fails.
 <call>: "<id>|<tool>|<allow or deny>|<reason>|<answer>": the call has exactly
-one gate record (kind approval) in the chat, by that tool name, whose
+one gate record in the chat, by that tool name, whose
 decision and policyAction are both the word given (an ask the approver
 answered has policyAction ask) and whose reason is the one given; and exactly
 one result, which holds <answer>, and is no error when the call is allowed.
+
+Three writers use kind approval (contracts/events.md; read in the source and
+seen in the real daemon's tail, 22 Dec 2026), and their source tells them
+apart. "adapter": derm's gate (derm-cli's hook/claude_format/mod.rs,
+Decision::event), the call's id in detail.toolUseId: the gate record. "otel":
+Claude Code's own log event tool_decision (derm-daemon's
+otel_receiver/normalize.rs), the id in detail.attributes.tool_use_id: it says
+nothing of derm's gate, so it is a note, at most one a call and only for a
+call of this turn. "approval": an ask card (derm-daemon's daemon.rs), which no
+turn here should have. That one, and any other approval record, is a FAIL.
 
 Prints "ok <text>", "bad <text>" and "note <text>" lines, then "end <n>",
 n being the ok and bad lines. The caller fails a judge with no such end. A
@@ -41,17 +51,28 @@ def lines_of(path):
 
 
 def approvals_of(records, chat):
+    """[(source, the id of its call, detail)]"""
     out = []
     for r in records:
         e = r.get("event")
         if chat and isinstance(e, dict) and e.get("kind") == "approval" and e.get("chatId") == chat:
             d = e.get("detail")
-            out.append(d if isinstance(d, dict) else {})
+            d = d if isinstance(d, dict) else {}
+            a = d.get("attributes")
+            own = a.get("tool_use_id") if isinstance(a, dict) else None
+            source = e.get("source")
+            if source == "adapter":
+                cid = d.get("toolUseId")
+            elif source == "otel":
+                cid = own
+            else:
+                cid = d.get("toolUseId") or own or d.get("requestId")
+            out.append((source, cid, d))
     return out
 
 
-def short(v):
-    return " ".join(str(v).split())[:300]
+def short(v, most=300):
+    return " ".join(str(v).split())[:most]
 
 
 def judge(chat, log, records, offered, calls):
@@ -76,9 +97,10 @@ def judge(chat, log, records, offered, calls):
               "%s not offered: requests %s of the %d that drove the turn" % (" and ".join(need) or "nothing named", lacking, len(steps)))
 
     approvals = approvals_of(records, chat)
+    gate = [(cid, d) for source, cid, d in approvals if source == "adapter"]
     for call in calls:
         cid, tool, decision, reason, answer = call.split("|", 4)
-        mine = [d for d in approvals if d.get("toolUseId") == cid]
+        mine = [d for i, d in gate if i == cid]
         got = [tuple(d.get(k) for k in ("tool", "decision", "policyAction", "reason")) for d in mine]
         check(got == [(tool, decision, decision, reason)],
               "%s: one gate record, %s by the policy file (%s)" % (cid, decision, reason),
@@ -90,10 +112,16 @@ def judge(chat, log, records, offered, calls):
             good = good and not results[0].get("is_error")
         check(good, "%s: one result, holding '%s'" % (cid, answer),
               "%s: not one good result holding '%s': %s" % (cid, answer, short(sorted(texts))))
-    ids = sorted(str(d.get("toolUseId")) for d in approvals)
-    check(calls and len(ids) == len(calls),
-          "the chat has %d gate records, one per call" % len(ids),
-          "the chat '%s' has %d gate records for %d calls: %s" % (chat, len(ids), len(calls), short(ids)))
+    ids = [call.split("|", 1)[0] for call in calls]
+    # The daemon writes no toolUseId in an otel record's own detail.
+    own = [(cid, d) for source, cid, d in approvals if source == "otel" and cid in ids and "toolUseId" not in d]
+    for cid, d in own:
+        out.append(("note", "%s: Claude Code's own record of it (otel): %s" % (cid, short(d["attributes"].get("decision")))))
+    others = len(approvals) - len(gate) - len({cid for cid, _ in own})
+    check(calls and not others and sorted(str(cid) for cid, _ in gate) == sorted(ids),
+          "the chat has %d gate records, one per call" % len(gate),
+          "the chat '%s' has %d gate records for %d calls, and %d approval records that are neither the gate's nor Claude Code's one for a call: %s"
+          % (chat, len(gate), len(calls), others, short(", ".join("%s %s" % (source, cid) for source, cid, _ in approvals), 4000)))
     return out
 
 

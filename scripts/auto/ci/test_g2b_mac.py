@@ -337,6 +337,38 @@ class Wiring(unittest.TestCase):
         self.assertNotRegex(job, r'cp [^\n]*root-macos(-chat)?\.sh [^\n]*"\$st')
 
 
+class Step(Folder):
+    """ci.yml's two steps that run a script from the bundle, as Actions runs
+    them (its `shell: bash` is bash -e): what follows a script that failed
+    still runs. In run 51176078385 g2b-mac.sh ended with 127 and neither
+    g2b-exit.sh nor the compare ran."""
+
+    def step(self, name, mac, way_out, compare):
+        step = Wiring.CI[Wiring.CI.index("- name: %s\n" % name):]
+        run = re.split(r"\n(?! {10}|\n)", step[step.index("run: |\n") + 7:])[0]
+        self.write("fake/sudo", """#!/bin/bash
+case "$*" in
+*g2b-mac.sh* | *bridge-mac.sh*) echo mac; exit %d ;;
+*g2b-exit.sh*) echo way out; exit %d ;;
+"rm -rf"*) echo rm ;;
+esac
+""" % (mac, way_out)).chmod(0o755)
+        self.write("fake/python3", "#!/bin/bash\necho compare\nexit %d\n" % compare).chmod(0o755)
+        p = subprocess.run(["/bin/bash", "--noprofile", "--norc", "-e", "-o", "pipefail", str(self.write("step.sh", run))], capture_output=True, text=True, timeout=60,
+                           env={"PATH": "%s/fake:/usr/bin:/bin" % self.d, "RUNNER_TEMP": str(self.d), "USER": "runner"})
+        return p.returncode, [x for x in p.stdout.splitlines() if not x.startswith("::error::")]
+
+    def test_the_way_out_and_the_compare_run_whatever_g2b_mac_did(self):
+        for codes, want in (((0, 0, 0), 0), ((1, 0, 0), 1), ((127, 0, 0), 127), ((0, 4, 0), 1), ((0, 0, 1), 1), ((143, 1, 1), 1)):
+            with self.subTest(codes):
+                self.assertEqual(self.step("g2b-mac.sh from the bundle, then its one way out", *codes), (want, ["rm", "mac", "way out", "compare", "rm"]))
+
+    def test_what_follows_bridge_mac_runs_whatever_it_did(self):
+        for code in (0, 1):
+            with self.subTest(code):
+                self.assertEqual(self.step("tests 6 to 12 from the bundle, as the step runs them", code, 0, 0), (code, ["rm", "mac", "rm"]))
+
+
 # The macOS programs, for Run. $R is the run's folder.
 FAKES = {
     "id": """case "$*" in

@@ -448,15 +448,16 @@ jobs:
         if: ${{ !cancelled() && steps.bundle.outcome == 'success' }}
         shell: bash
         run: |
+          # The shell is bash -e: a line after a command that failed is not reached.
           set -uo pipefail
+          rc=0
           b="$RUNNER_TEMP/bridge-run"
           sudo rm -rf "$b" && sudo install -d -o root -g wheel -m 0700 "$b"
           sudo tar -xf bridge-mac.tar -C "$b" --no-same-owner
           sudo chown -R root:wheel "$b"
           sudo /usr/bin/env -i PATH=/usr/bin:/bin:/usr/sbin:/sbin "$b/bin/bridge-facts" "$USER" nobody
           sudo /usr/bin/env -i PATH=/usr/bin:/bin:/usr/sbin:/sbin LC_ALL=C SUDO_USER="$USER" DERM_ROOT_MACOS_TEST=1 \
-            DERM_CI_DERM="$b/bin/derm" DERM_CI_DAEMON="$b/bin/derm-daemon" /bin/bash "$b/scripts/auto/ci/bridge-mac.sh"
-          rc=$?
+            DERM_CI_DERM="$b/bin/derm" DERM_CI_DAEMON="$b/bin/derm-daemon" /bin/bash "$b/scripts/auto/ci/bridge-mac.sh" || rc=$?
           [ ! -e /private/etc/derm/test-bridge-walls-off ] || { echo "::error::the switch file is there"; rc=1; }
           sudo rm -rf "$b"
           exit $rc
@@ -471,15 +472,16 @@ jobs:
         # About 20 minutes are expected (not measured); a hang ends here.
         timeout-minutes: 60
         run: |
+          # The shell is bash -e: a line after a command that failed is not reached.
           set -uo pipefail
+          rc=0
           b="$RUNNER_TEMP/g2b-run" names=/private/tmp/derm-ci-checks/g2b.names
           sudo rm -rf "$b" "$names" && sudo install -d -o root -g wheel -m 0700 "$b"
           sudo tar -xf bridge-mac.tar -C "$b" --no-same-owner
           sudo chown -R root:wheel "$b"
           run() { sudo /usr/bin/env -i PATH=/usr/bin:/bin:/usr/sbin:/sbin LC_ALL=C SUDO_USER="$USER" DERM_ROOT_MACOS_TEST=1 "$@"; }
           run DERM_CI_DERM="$b/bin/derm" DERM_CI_DAEMON="$b/bin/derm-daemon" DERM_CI_HARNESS_CACHE=/private/var/root/derm-harness-cache \
-            DERM_G2B_NAMES="$names" /bin/bash "$b/scripts/auto/ci/g2b-mac.sh"
-          rc=$?
+            DERM_G2B_NAMES="$names" /bin/bash "$b/scripts/auto/ci/g2b-mac.sh" || rc=$?
           run /bin/bash "$b/scripts/auto/ci/g2b-exit.sh" || { echo "::error::g2b-exit.sh did not end with everything gone"; rc=1; }
           python3 scripts/auto/ci/g2b/checks.py compare /private/tmp/derm-ci-checks/g2b-required "$names" || rc=1
           sudo rm -rf "$b"
@@ -500,6 +502,18 @@ jobs:
           /bin/bash --version | head -1
           command -v sed tr head cut
           sed --version 2>&1 | head -1 || true
+          # Run 51176078385: stand-ins that http.server started had no port
+          # after 20 s. This shows whether its reverse lookup is slow here; it
+          # is a fact in the log and fails nothing.
+          python3 -c '
+          import os, socket, threading, time
+          said = []
+          t = threading.Thread(target=lambda: said.append(socket.getfqdn("127.0.0.1")), daemon=True)
+          start = time.time()
+          t.start()
+          t.join(60)
+          print("socket.getfqdn(127.0.0.1): %s after %.1f s" % (said or "no answer", time.time() - start), flush=True)
+          os._exit(0)'
           python3 scripts/auto/ci/test_bridge_mac.py
   # G2a line 6 on the Mac runner: the step fetches the bundle with no
   # credential. This job fetches it the same way, with no token, and prints
