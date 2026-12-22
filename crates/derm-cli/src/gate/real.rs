@@ -652,6 +652,8 @@ pub fn reason_in(
             ));
     if omp && own {
         files = path_and_text(input);
+    } else if open && !super::taint::facts::WRITERS.contains(&normalized) {
+        written(&without_prose(input), "", normalized, 0, &mut files);
     } else {
         written(input, "", normalized, 0, &mut files);
     }
@@ -666,6 +668,24 @@ pub fn reason_in(
     let mut guard = Guard::new(input, folders, homes);
     guard.open = open;
     files.iter().find_map(|(v, k)| guard.reason(v, *k))
+}
+
+/// `input` with no text in the fields that hold prose
+/// ([`super::open::is_prose`]): a sentence that starts with a path is none.
+#[cfg(unix)]
+fn without_prose(input: &Value) -> Value {
+    fn go(v: &Value, key: &str, depth: usize) -> Value {
+        match v {
+            Value::String(s) if super::open::is_prose(key, s) => Value::from(""),
+            Value::Array(a) if depth < 64 => a.iter().map(|x| go(x, key, depth + 1)).collect(),
+            Value::Object(o) if depth < 64 => o
+                .iter()
+                .map(|(k, x)| (k.clone(), go(x, k, depth + 1)))
+                .collect(),
+            other => other.clone(),
+        }
+    }
+    go(input, "", 0)
 }
 
 /// The text with the home's variables (`$HOME`, `${HOME}`, `%USERPROFILE%`)

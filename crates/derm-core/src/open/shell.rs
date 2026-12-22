@@ -432,6 +432,61 @@ fn read_line(text: &str) -> Text {
     }
 }
 
+/// The one script that is all a call runs, where the call is one shell with
+/// it: `bash -lc '...'`. Only a literal one: in single quotes, or in double
+/// ones with nothing the outer shell reads.
+pub fn only_script(text: &str) -> Option<&str> {
+    let mut rest = text.trim();
+    let mut word = || {
+        let end = rest.find([' ', '\t'])?;
+        let w = &rest[..end];
+        rest = rest[end..].trim_start_matches([' ', '\t']);
+        Some(w)
+    };
+    if !one_shell(word()?) {
+        return None;
+    }
+    let first = word()?;
+    let flags = if first == "-l" {
+        [first, word()?]
+    } else {
+        ["", first]
+    };
+    if !runs_a_script(&flags) {
+        return None;
+    }
+    let quote = rest.chars().next().filter(|c| matches!(c, '\'' | '"'))?;
+    let script = rest[1..].strip_suffix(quote)?;
+    let read = |c: char| c == quote || (quote == '"' && matches!(c, '$' | '`' | '\\'));
+    (!script.contains(read)).then_some(script)
+}
+
+/// [`only_script`] of a call given as a list of arguments (Codex's).
+pub fn only_script_of(args: &[&str]) -> Option<usize> {
+    let (script, head) = args.split_last()?;
+    let (shell, flags) = head.split_first()?;
+    let flags = match flags {
+        [one] => ["", one],
+        [one, two] => [*one, *two],
+        _ => return None,
+    };
+    (!script.is_empty() && one_shell(shell) && runs_a_script(&flags)).then_some(args.len() - 1)
+}
+
+/// `bash`, `sh`, `zsh` or `dash`, by its name or where a system keeps it.
+fn one_shell(word: &str) -> bool {
+    let name = match word.rsplit_once('/') {
+        Some(("/bin" | "/usr/bin" | "/usr/local/bin" | "/opt/homebrew/bin", n)) => n,
+        Some(_) => return false,
+        None => word,
+    };
+    matches!(name, "bash" | "sh" | "zsh" | "dash")
+}
+
+fn runs_a_script(flags: &[&str; 2]) -> bool {
+    matches!(flags, ["", "-c" | "-lc" | "-ic"] | ["-l", "-c"])
+}
+
 /// Scripts a command starts read into, one inside another, at most.
 const MAX_LAUNCHED: usize = 4;
 /// Commands read out of them in one text, at most.

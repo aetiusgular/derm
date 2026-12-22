@@ -267,7 +267,10 @@ impl Search {
                 let data = name == "data" && dir.file_name().is_some_and(|d| d == "plugins");
                 let again =
                     link && !std::fs::canonicalize(&p).is_ok_and(|real| self.seen.insert(real));
-                if !NOT_READ.contains(&&*name) && !data && !again {
+                // At the first level a folder's name is a skill's, or an
+                // agent folder's.
+                let not_read = depth > 0 && NOT_READ.contains(&&*name);
+                if !not_read && !data && !again {
                     self.below(&p, depth + 1, wanted);
                 }
                 continue;
@@ -372,7 +375,13 @@ const MAX_SHOWN: usize = 2000;
 /// The end of a refused ask: the command, for the person to run by hand. A
 /// tool that is no shell has none.
 pub fn by_hand(normalized: &str, input: &Value) -> String {
-    let command = input.get("command").and_then(Value::as_str);
+    // A list of arguments is shown by the script it runs.
+    let listed = input.get("command").filter(|c| c.is_array());
+    let script = listed.and_then(|_| super::open::script_of(input));
+    let command = input
+        .get("command")
+        .and_then(Value::as_str)
+        .or(script.as_ref().map(|(s, _)| s.as_str()));
     let Some(command) = command.filter(|_| core::is_shell_tool(normalized)) else {
         return String::new();
     };

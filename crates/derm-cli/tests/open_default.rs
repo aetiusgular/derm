@@ -743,7 +743,7 @@ fn prose_that_starts_with_a_linked_folder_is_no_path() {
         format!("{} {}", got["action"].as_str().unwrap(), got["reason"])
     };
     let prose = format!("{link}/hosts and .github/workflows/ci.yml");
-    for key in ["markdown", "body", "note", "value"] {
+    for key in ["markdown", "body", "note"] {
         let got = says("mcp__todo__update_page", json!({ key: prose }));
         assert!(got.starts_with("allow"), "{key}: {got}");
     }

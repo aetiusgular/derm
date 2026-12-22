@@ -81,6 +81,7 @@ pub fn evaluate_open(policy: &PolicyFile, call: &Call, ctx: &OpenCtx) -> OpenDec
         ctx,
         tool: &call.tool,
         recorded: RefCell::new(Vec::new()),
+        rules_only: false,
     };
     let before = bound::is_hit();
     bound::clear();
@@ -104,12 +105,36 @@ pub fn evaluate_open(policy: &PolicyFile, call: &Call, ctx: &OpenCtx) -> OpenDec
     }
 }
 
+/// What the policy's rules alone say of a call whose script was judged by
+/// itself: a deny, or an ask by a rule on a command. Rules on the whole tool
+/// say the same of both.
+pub fn by_the_rules(policy: &PolicyFile, call: &Call) -> Option<Decision> {
+    let ctx = OpenCtx::default();
+    let run = Run {
+        ctx: &ctx,
+        tool: &call.tool,
+        recorded: RefCell::new(Vec::new()),
+        rules_only: true,
+    };
+    let d = policy::evaluate_in(policy, call, Some(&run));
+    let by_a_command = policy
+        .rules
+        .iter()
+        .filter(|r| r.action == Action::Ask)
+        .filter_map(|r| r.command.as_ref())
+        .any(|w| crate::command::command_reason(w) == d.reason);
+    let stands = d.action == Action::Deny || (d.action == Action::Ask && by_a_command);
+    stands.then_some(d)
+}
+
 /// One evaluation: the call's context and what was recorded so far.
 pub(crate) struct Run<'a> {
     ctx: &'a OpenCtx,
     /// The tool's name as the agent gave it.
     tool: &'a str,
     recorded: RefCell<Vec<String>>,
+    /// Only the rules are asked ([`by_the_rules`]).
+    rules_only: bool,
 }
 
 /// Strings read as commands of their own, at most.
@@ -185,6 +210,9 @@ impl Run<'_> {
         raw: &str,
         reason: String,
     ) -> Decision {
+        if self.rules_only {
+            return decision(normalized, Action::Allow, Step::ToolRule, reason);
+        }
         let shell = SHELL_TOOLS.contains(&normalized);
         if shell && raw.len() > MAX_TEXT {
             return decision(normalized, Action::Ask, Step::SecretPath, PAST.to_string());
@@ -202,6 +230,7 @@ impl Run<'_> {
             ctx: self.ctx,
             tool: self.tool,
             recorded: RefCell::new(Vec::new()),
+            rules_only: false,
         };
         let folded_judged = policy::fold_text(&judged);
         let d = self.read_steps(

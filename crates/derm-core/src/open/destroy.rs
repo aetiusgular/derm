@@ -930,6 +930,41 @@ impl Destroys {
         })
     }
 
+    /// Whether `mv {} dest/` moves what is found in the project to a place in
+    /// it.
+    fn stays_in_the_project(
+        &self,
+        run: &[String],
+        from: &[&str],
+        s: &Scope,
+        line: Option<usize>,
+    ) -> bool {
+        let args: Vec<String> = run
+            .iter()
+            .skip_while(|w| command_base(w) != "mv")
+            .skip(1)
+            .cloned()
+            .collect();
+        let ops = operands(&args);
+        let dest = target_directory(&args).or(ops.last().copied().filter(|_| ops.len() > 1));
+        let inside = |w: &str| {
+            let targets = self.targets(w, s, line);
+            !targets.is_empty()
+                && targets.iter().all(|t| {
+                    !t.adrift
+                        && !t.climbs
+                        && !t.path.contains(MARKS)
+                        && !repository(&t.path)
+                        && self.projects.iter().any(|x| {
+                            t.path
+                                .strip_prefix(x.as_str())
+                                .is_some_and(|r| r.is_empty() || r.starts_with('/'))
+                        })
+                })
+        };
+        dest.is_some_and(|d| !d.contains("{}") && inside(d)) && from.iter().all(|w| inside(w))
+    }
+
     fn find(
         &self,
         args: &[String],
@@ -971,6 +1006,12 @@ impl Destroys {
                 .cloned()
                 .collect();
             let head = program(&run);
+            if head == "mv"
+                && !tests.iter().any(|a| a == ".git")
+                && self.stays_in_the_project(&run, &from, s, line)
+            {
+                continue;
+            }
             if matches!(
                 head.as_str(),
                 "rm" | "rmdir" | "unlink" | "shred" | "mv" | "truncate"

@@ -893,6 +893,8 @@ pub fn answered(call: &GateCall, env: &Env) {
         policy,
         problem: None,
     };
+    let (bare, _) = super::super::open::unwrapped(&loaded, call);
+    let call = &bare;
     // Its limits are met again, for the mark.
     super::super::open::past_a_limit(&loaded, call, env);
     let reach = Reach::of(call, &normalized, env, &cwd);

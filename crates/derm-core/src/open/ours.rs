@@ -17,7 +17,8 @@ const PLAIN: &[&str] = &[
     "ls", "cat", "grep", "egrep", "fgrep", "rg", "ag", "git", "gh", "glab", "echo", "printf", "cd",
     "pushd", "mkdir", "touch", "cp", "mv", "rm", "ln", "find", "fd", "head", "tail", "less",
     "more", "bat", "wc", "diff", "file", "stat", "man", "which", "whereis", "type", "test", "[",
-    "[[", "sed", "awk", "jq", "code", "tree", "du", "export", "for", "case", "#", "curl",
+    "[[", "readlink", "realpath", "sed", "awk", "jq", "code", "tree", "du", "export", "for",
+    "case", "#", "curl",
 ];
 
 /// A program's own name in a word: no folder, version or ending.
@@ -86,7 +87,22 @@ pub fn as_named(text: &str) -> Option<String> {
     let cmds = shell::read(text).cmds;
     let mut out = text.to_string();
     let mut paths: Vec<&str> = Vec::new();
+    // `ls -l /usr/local/bin/derm`, alone in its pipeline: a look at the file.
+    let looks = |c: &Simple| {
+        let head = shell::program_words(&c.words).first().map(String::as_str);
+        const LOOKS: &[&str] = &["ls", "stat", "file", "readlink", "realpath", "test", "["];
+        head.is_some_and(|h| LOOKS.contains(&h))
+            && !c.substituted
+            && c.outs.is_empty()
+            && cmds.iter().filter(|o| o.pipeline == c.pipeline).count() == 1
+    };
     for c in cmds.iter().filter(|c| !c.comment) {
+        if looks(c) {
+            let own =
+                |x: &&String| name(x) == "derm" && x.contains('/') && !x.contains(['$', '`', ' ']);
+            paths.extend(c.words[1..].iter().filter(own).map(String::as_str));
+            continue;
+        }
         let w = shell::program_words(&c.words);
         let i = w.iter().position(|x| name(x) == "derm").filter(|i| {
             let starts = |x: &String| {
@@ -112,6 +128,9 @@ pub fn as_named(text: &str) -> Option<String> {
             let w = shell::program_words(&c.words);
             let program = w.iter().position(|x| x == p);
             let own = |x: &&String| x.contains(p);
+            if looks(c) {
+                return c.ins.iter().any(|x| x.contains(p));
+            }
             c.outs.iter().chain(&c.ins).filter(own).count() > 0
                 || c.words.iter().filter(own).count() > usize::from(program.is_some())
                 || program.is_some_and(|i| {

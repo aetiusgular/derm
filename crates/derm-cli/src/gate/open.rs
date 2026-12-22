@@ -122,15 +122,96 @@ fn decide(
     in_time: &dyn Fn() -> bool,
 ) -> GateAnswer {
     let recorded = Recorded::default();
-    let answer = read_call(loaded, call, env, &recorded);
+    let (bare, around) = unwrapped(loaded, call);
+    let answer = read_call(loaded, &bare, env, &recorded);
+    let answer = held_to_the_rules(loaded, &around, answer);
     let mut answer =
-        super::taint::open::adjust(answer, call, env, &recorded, in_time).named_first();
+        super::taint::open::adjust(answer, &bare, env, &recorded, in_time).named_first();
     answer.reason = recorded.after(answer.reason);
     answer.own_prompt &= super::reach::shows_an_ask(&call.harness);
     let asked = answer.action == Action::Ask;
     let mut answer = core::deny_ask_in_full_access(answer, call, env);
     if asked && answer.action == Action::Deny {
         answer.reason += &super::reach::by_hand(&answer.normalized_tool, &call.tool_input);
+    }
+    answer
+}
+
+/// `call` with the script for its command, where it is one shell with one
+/// literal script (`bash -lc '...'`, or Codex's list): every step reads what
+/// runs, as if it had been sent so. And each text around it, outermost first,
+/// for the rules.
+pub fn unwrapped(loaded: &LoadedPolicy, call: &GateCall) -> (GateCall, Vec<GateCall>) {
+    /// Shells inside shells.
+    const MAX_AROUND: usize = 8;
+    let mut bare = call.clone();
+    let mut around = Vec::new();
+    let normalized =
+        policy::normalize_tool_name_for(&call.tool, &loaded.policy.servers, &call.harness);
+    if !core::is_shell_tool(&normalized) || policy::POWERSHELL_TOOLS.contains(&normalized.as_str())
+    {
+        return (bare, around);
+    }
+    while around.len() < MAX_AROUND {
+        let Some((script, rest)) = script_of(&bare.tool_input) else {
+            break;
+        };
+        // The rules read derm's own name and its help as they do bare.
+        let named = open::ours::as_named(&script).unwrap_or_else(|| script.clone());
+        let mut outer = bare.clone();
+        outer.tool_input["command"] = Value::from(format!("{rest}'{named}'"));
+        around.push(outer);
+        bare.tool_input["command"] = Value::from(script);
+    }
+    (bare, around)
+}
+
+/// The script a shell's input is all of, and what stands before it.
+pub fn script_of(input: &Value) -> Option<(String, String)> {
+    match input.as_object()?.get("command")? {
+        Value::String(s) => {
+            let script = shell::only_script(s)?;
+            let at = script.as_ptr() as usize - s.as_ptr() as usize;
+            Some((script.to_string(), s[..at - 1].to_string()))
+        }
+        Value::Array(a) => {
+            let args: Vec<&str> = a.iter().map(Value::as_str).collect::<Option<_>>()?;
+            let n = shell::only_script_of(&args)?;
+            Some((args[n].to_string(), format!("{} ", args[..n].join(" "))))
+        }
+        _ => None,
+    }
+}
+
+/// The policy's rules on the texts around the script: the stricter answer
+/// stands.
+fn held_to_the_rules(
+    loaded: &LoadedPolicy,
+    around: &[GateCall],
+    mut answer: GateAnswer,
+) -> GateAnswer {
+    for call in around {
+        let said = open::by_the_rules(
+            &loaded.policy,
+            &policy::Call {
+                tool: call.tool.clone(),
+                harness: call.harness.clone(),
+                chat: call.chat.clone(),
+                description: None,
+                input_text: shell_text(&answer.normalized_tool, &call.tool_input),
+            },
+        );
+        let stricter = |a: Action| match answer.action {
+            Action::Allow => a != Action::Allow,
+            Action::Ask => a == Action::Deny,
+            Action::Deny => false,
+        };
+        if let Some(d) = said.filter(|d| stricter(d.action)) {
+            answer.action = d.action;
+            answer.permission = d.permission;
+            answer.reason = d.reason;
+            answer.updated_input = None;
+        }
     }
     answer
 }
@@ -151,6 +232,7 @@ pub fn unread(answer: &GateAnswer) -> bool {
 
 /// Whether derm stopped reading the call at a limit of its own.
 pub fn past_a_limit(loaded: &LoadedPolicy, call: &GateCall, env: &Env) -> bool {
+    // `call` is what [`unwrapped`] gave.
     read_call(loaded, call, env, &Recorded::default());
     bound::is_hit()
 }
@@ -243,6 +325,14 @@ pub fn each<'v>(v: &'v Value, f: &mut dyn FnMut(&'v str, &'v str)) {
             _ => {}
         }
     }
+}
+
+/// A field of text for a person, or a value that is a sentence and no path.
+pub fn is_prose(key: &str, value: &str) -> bool {
+    let words: Vec<&str> = value.split_whitespace().collect();
+    let next_path = |w: &&str| w.starts_with(['/', '~', '.']) || w.starts_with("$HOME");
+    (text_key(key) && !key_words(key).iter().any(|w| w == "source") && !path_key(key))
+        || (words.len() > 2 && (prose(value) || words[1..].iter().any(next_path)))
 }
 
 /// A field's name as single words: `outputPath`, `save_to`.
