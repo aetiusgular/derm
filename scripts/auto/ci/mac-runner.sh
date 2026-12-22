@@ -59,6 +59,7 @@ cleanup() {
 	rm -f /private/etc/sudoers.d/mac-runner /private/etc/sudoers.d/derm-runner /private/etc/ssh/sshd_config.d/200-derm-runner.conf
 	rm -f /private/etc/sudoers.d/derm-runner.ci
 	rm -rf /usr/local/lib/derm-auto /usr/local/etc/derm-auto /private/tmp/derm-runner-ci
+	launchctl bootout system/derm-runner-ci.fda >/dev/null 2>&1
 	[ "${DERM_COPY:-0}" = 1 ] && rm -f /usr/local/lib/derm/bin/derm && rmdir /usr/local/lib/derm/bin /usr/local/lib/derm
 	rm -f "$RESULT"
 	[ "${STANDIN_ADDED:-0}" = 1 ] && limit 60 dseditgroup -o edit -d "$STANDIN" -t user com.apple.access_ssh >/dev/null 2>&1 </dev/null
@@ -402,6 +403,40 @@ case $out in
 *"audit_addr: "*) [ "$(printf '%s\n' "$out" | ids auid)" = "$mine" ] && ok "a user who is not root opens no session" || bad "a user who is not root: $out" ;;
 *) bad "a user who is not root: $out" ;;
 esac
+# What the old check (a read of TCC.db's first byte) and the step's say on this
+# image, here, in the step's session, and in a launchd job of its own, whose
+# program has no grant. SIP is off on these images, which may lift the wall
+# itself, so the lines are for the reader; only the step's yes here is a check.
+{
+	echo 'TCC_DB="/Library/Application Support/com.apple.TCC/TCC.db"'
+	sed -n -e '/^TM_PLIST=/p' -e "/^FDA_CHECK='\$/,/'\$/p" -e '/^full_disk() /p' "$LIB/steps/g2a-bridge"
+	echo full_disk
+} >"$S/fda.sh"
+# The launchd job runs perl itself: the images grant /bin/bash, and so perhaps
+# /bin/sh, Full Disk Access.
+(. "$S/fda.sh" >/dev/null; printf '%s\n' "$FDA_CHECK" >"$S/fda.pl")
+old_check() { if head -c 1 "/Library/Application Support/com.apple.TCC/TCC.db" >/dev/null 2>&1; then echo yes; else echo no; fi; }
+said=$(limit 20 /bin/sh "$S/fda.sh" </dev/null 2>&1)
+echo "    Full Disk Access here, the old check (head of TCC.db): $(old_check)"
+echo "    Full Disk Access here, the step's check: $said"
+echo "    in the step's session: $(limit 20 /bin/sh "$S/session.sh" /bin/sh "$S/fda.sh" </dev/null 2>&1)"
+case $said in "fda=yes "*) ok "the step's check says yes here" ;; *) bad "the step's check here: $said" ;; esac
+cat >"$S/fda.plist" <<'PLIST'
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+<key>Label</key><string>derm-runner-ci.fda</string>
+<key>ProgramArguments</key><array><string>/usr/bin/perl</string><string>/private/tmp/derm-runner-ci/fda.pl</string>
+<string>/Library/Application Support/com.apple.TCC/TCC.db</string><string>/Library/Preferences/com.apple.TimeMachine.plist</string></array>
+<key>RunAtLoad</key><true/>
+<key>StandardOutPath</key><string>/private/tmp/derm-runner-ci/fda.out</string>
+</dict></plist>
+PLIST
+chmod 0644 "$S/fda.plist"
+limit 20 launchctl bootstrap system "$S/fda.plist" </dev/null 2>&1 | sed 's/^/    /'
+for _ in $(seq 20); do [ -s "$S/fda.out" ] && break; sleep 0.5; done
+echo "    Full Disk Access of a launchd job with no grant, the step's check: $(cat "$S/fda.out" 2>/dev/null || echo "(no answer)")"
+limit 20 launchctl bootout system/derm-runner-ci.fda >/dev/null 2>&1 </dev/null
 # derm's person(), by a root copy of the accounts-test build made and removed
 # here.
 REPO_TOP=$(cd "$HERE/../../.." && pwd)

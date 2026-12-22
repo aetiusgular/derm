@@ -1043,6 +1043,7 @@ DERM_DIRS="/usr/local/lib/derm /private/etc/derm /private/var/lib/derm"
 PERSON=derm-runner
 AUDIT_PERL=/usr/bin/perl
 TCC_DB="/Library/Application Support/com.apple.TCC/TCC.db"
+TM_PLIST=/Library/Preferences/com.apple.TimeMachine.plist
 SPACE=/Users
 API=https://api.github.com
 ROOT_UID=0
@@ -1105,9 +1106,22 @@ sip_on() {
 # signed number, and -1 (nobody's sign-in) is not taken.
 audit_user() { id -A 2>/dev/null | sed -n 's/^auid=\([0-9][0-9]*\)$/\1/p' | sed -n 1p; }
 
-# Whether this process has Full Disk Access: root alone cannot read a byte of
-# the system's privacy database without it.
-full_disk() { if head -c 1 "$TCC_DB" >/dev/null 2>&1; then echo yes; else echo no; fi; }
+# Whether this process has Full Disk Access: "fda=yes", "fda=no" or
+# "fda=unknown", and what each open said. macOS has no call for it; Apple's
+# advice is to try. Two files of the system's that only it opens, each opened
+# and closed, never read:
+#   - the system's privacy database. If it opens, that is a yes, and nothing
+#     else is: macOS 27's release notes say "Apps can no longer access the
+#     local TCC database directly". On 27.0 that is the person's own database,
+#     which moved; the system's still opens with the grant (reported, not
+#     shown on 27.2.1). So a refusal there is not a no;
+#   - Time Machine's settings. If they are refused, that is a no.
+# Anything else is unknown: the step then stops with that word.
+FDA_CHECK='
+	my @said = map { my $f; open($f, "<", $_) ? do { close $f; "opened" } : $! + 0 == 1 || $! + 0 == 13 ? "refused" : "error " . ($! + 0) } @ARGV;
+	my $fda = $said[0] eq "opened" ? "yes" : $said[1] eq "refused" ? "no" : "unknown";
+	print "fda=$fda (TCC.db $said[0], com.apple.TimeMachine.plist $said[1])\n"'
+full_disk() { /usr/bin/perl -e "$FDA_CHECK" "$TCC_DB" "$TM_PLIST" 2>/dev/null; }
 
 # open_session <command> [args]: runs the command in a new audit session, and
 # a process session, of its own. The audit user is derm-runner's and can be
@@ -1146,13 +1160,18 @@ by_hand() {
 	free_gb=$((free_kb / 1048576))
 	[ "$free_kb" -ge $((floor * 1048576)) ] || refuse "$free_gb GB free on $SPACE, below the floor of $floor GB"
 	say "started by hand (audit user $au), $free_gb GB free (floor $floor); the work runs in an audit session of $PERSON's"
-	seen=$(open_session /bin/sh -c 'id -A | grep "^auid="; head -c 1 "$1" >/dev/null 2>&1 && echo fda=yes || echo fda=no' sh "$TCC_DB" 2>&1)
+	seen=$(open_session /bin/sh -c 'id -A | grep "^auid="; exec /usr/bin/perl -e "$1" "$2" "$3"' sh "$FDA_CHECK" "$TCC_DB" "$TM_PLIST" 2>&1)
 	printf '%s\n' "$seen" | grep -qx "auid=$pu" || refuse "no audit session of $PERSON's: $(printf '%s' "$seen" | tr '\n' ' ')"
+	why_fda=$(printf '%s\n' "$seen" | sed -n 's/^fda=[a-z]* //p')
 	case $seen in
-	*fda=yes) say "Full Disk Access in the new session: yes" ;;
-	*)
-		say "Full Disk Access in the new session: no"
+	*"fda=yes "*) say "Full Disk Access in the new session: yes $why_fda" ;;
+	*"fda=no "*)
+		say "Full Disk Access in the new session: no $why_fda"
 		refuse "no Full Disk Access, so macOS would not let derm make or delete its accounts (System Settings, Privacy & Security, Full Disk Access: Terminal on, then open Terminal again)"
+		;;
+	*)
+		say "Full Disk Access in the new session: unknown $why_fda"
+		refuse "Full Disk Access is unknown: this check could not tell, which does not mean it is off; send these lines to the driver"
 		;;
 	esac
 }
@@ -1290,12 +1309,18 @@ log "derm g2a-bridge, $(date -u '+%Y-%m-%dT%H:%M:%SZ'), $(sw_vers -productVersio
 # derm's root copy asks the same (root_cmd.rs person()); here, before a fetch.
 au=$(audit_user) pu=$(id -u "$PERSON" 2>/dev/null)
 log "audit user: ${au:-unread} ($PERSON is ${pu:-unread})"
-fda=$(full_disk)
+seen=$(full_disk)
+case $seen in "fda=yes "*) fda=yes ;; "fda=no "*) fda=no ;; *) fda=unknown ;; esac
 log "Full Disk Access: $fda"
+log "Full Disk Access, by: ${seen#fda=* }"
 [ -n "$pu" ] && [ "$au" = "$pu" ] || { why="the audit user is ${au:-unread}, not $PERSON's ${pu:-unread}"; exit 1; }
 # However it was started: a run that cannot delete its accounts must not make
 # them (m-20261219-0700 left derm-cim15 that way).
-[ "$fda" = yes ] || { why="no Full Disk Access, so derm could not remove its accounts"; exit 1; }
+case $fda in
+yes) ;;
+no) why="no Full Disk Access, so derm could not remove its accounts" && exit 1 ;;
+*) why="Full Disk Access is unknown, so derm might not be able to remove its accounts" && exit 1 ;;
+esac
 read_pin
 read_token
 log "pin: repo $pin_repo, commit $pin_commit, artifact $pin_artifact, $pin_bytes bytes, sha256 $pin_sha"
