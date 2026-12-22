@@ -4,7 +4,7 @@
 //! the chat (row 2).
 
 use super::places::{parts, Places};
-use super::shell::{carried, Text};
+use super::shell::Text;
 use super::{readings, OpenCtx};
 use crate::policy::{names_entry, SECRET_PATHS};
 
@@ -26,6 +26,33 @@ pub const OPEN_SECRET_PATHS: &[&str] = &[
     ".kimi-code/credentials",
     ".local/share/opencode/auth.json",
     ".local/share/opencode/mcp-auth.json",
+    // Read at each tool's source on 22 Dec 2026: goose (`config/base.rs`),
+    // Hermes (`hermes_cli/auth.py`), grok-cli (`utils/settings.ts`), rclone
+    // (docs.md), s3cmd (README), Composer (its authentication article),
+    // Vercel (npm 69.7.0), Netlify (`lib/settings.ts`), flyctl
+    // (`config.go`), glab, Stripe (`root.go`). Not read: Cursor's, Amp's and
+    // grok's `auth.json`.
+    ".config/goose/secrets.yaml",
+    ".hermes/auth.json",
+    ".grok/auth.json",
+    ".grok/user-settings.json",
+    ".cursor/auth.json",
+    ".config/cursor/auth.json",
+    ".local/share/amp/secrets.json",
+    "rclone/rclone.conf",
+    ".rclone.conf",
+    ".s3cfg",
+    ".composer/auth.json",
+    "composer/auth.json",
+    "com.vercel.cli/auth.json",
+    ".config/netlify/config.json",
+    "preferences/netlify/config.json",
+    ".netlify/config.json",
+    ".fly/config.yml",
+    ".config/glab-cli/",
+    ".config/stripe/",
+    "service-account.json",
+    "service_account.json",
     ".npmrc",
     ".sh_history",
     ".ksh_history",
@@ -37,7 +64,7 @@ pub const OPEN_SECRET_PATHS: &[&str] = &[
     "etc/gshadow",
 ];
 
-/// Whether `path`, one whole path, is a private key by its name: `server.key`,
+/// Whether `path`, one whole path, is a secret by its name: `server.key`,
 /// `a.pem`, an SSH host key. A public one is not, nor is the system's folder
 /// of certificates.
 pub fn private_key(path: &str) -> bool {
@@ -59,7 +86,24 @@ pub fn private_key(path: &str) -> bool {
         && !path.contains("etc/ssl/certs/")
         && (stem.is_some_and(|s| {
             !s.is_empty() && !s.contains("pub") && !PUBLIC.contains(&s) && !s.starts_with('.')
-        }) || (name.starts_with("ssh_host_") && name.ends_with("_key")))
+        }) || (name.starts_with("ssh_host_") && name.ends_with("_key"))
+            || is_an_env_file(name))
+}
+
+/// `prod.env`: an environment file by its ending. `process.env` and the like
+/// are a program's own variables.
+fn is_an_env_file(name: &str) -> bool {
+    const OBJECTS: &[&str] = &[
+        "process",
+        "import.meta",
+        "meta",
+        "deno",
+        "bun",
+        "globalthis",
+    ];
+    name.strip_suffix(".env").is_some_and(|s| {
+        !s.is_empty() && !OBJECTS.contains(&s) && !s.contains(['$', '(', '{', '*'])
+    })
 }
 
 /// [`private_key`] of a word, or of a quoted name inside one that is code
@@ -70,7 +114,7 @@ fn holds_a_key(word: &str) -> bool {
             && word.split(['\'', '"']).skip(1).step_by(2).any(private_key))
 }
 
-const KEY: &str = "a private key by its name";
+const KEY: &str = "a key or environment file by its name";
 
 /// The secrets a path names from the folder the call runs in.
 pub fn path_named(path: &str, places: &Places) -> Option<&'static str> {
@@ -120,9 +164,10 @@ pub fn in_shell(
     let sinks = super::later::sinks(&text.cmds);
     for (i, c) in text.cmds.iter().enumerate() {
         let fed_on = sinks.get(&c.pipeline).is_some_and(|s| *s > i);
-        let text_only = carried(&c.words);
+        let text_only =
+            |k: usize| c.text_only.get(k) == Some(&true) || c.name_only.get(k) == Some(&true);
         for (k, w) in c.words.iter().chain(&c.ins).enumerate() {
-            if text.sure && !fed_on && text_only.get(k) == Some(&true) {
+            if text.sure && !fed_on && text_only(k) {
                 if !whole.is_empty() {
                     accounted.extend(all_named(&readings(w)));
                 }
@@ -211,7 +256,15 @@ fn names_a_process_environment(text: &str) -> bool {
 pub fn prints_a_token(folded: &str, nested: &[String]) -> Option<String> {
     let texts = std::iter::once(folded).chain(nested.iter().map(String::as_str));
     texts
-        .flat_map(|t| crate::command::head_commands(t, &["gh", "gcloud", "aws", "az", "git"]))
+        .flat_map(|t| {
+            crate::command::head_commands(
+                t,
+                &[
+                    "gh", "gcloud", "aws", "az", "git", "heroku", "fly", "flyctl", "gpg", "gpg2",
+                    "claude",
+                ],
+            )
+        })
         .find_map(|c| {
             let plain: Vec<&str> = c[1..]
                 .iter()
@@ -220,9 +273,21 @@ pub fn prints_a_token(folded: &str, nested: &[String]) -> Option<String> {
                 .collect();
             let has = |w: &str| plain.contains(&w);
             let flag = |f: &[&str]| c[1..].iter().any(|w| f.contains(&w.as_str()));
+            // A cluster of short options (`-at`).
+            let short = |l: char| {
+                c[1..]
+                    .iter()
+                    .any(|w| w.starts_with('-') && !w.starts_with("--") && w.contains(l))
+            };
             let what = match c[0].as_str() {
+                "heroku" if has("auth:token") => "heroku auth:token",
+                "fly" | "flyctl" if has("auth") && has("token") => "fly auth token",
+                "gpg" | "gpg2" if c[1..].iter().any(|w| w.starts_with("--export-secret")) => {
+                    "gpg --export-secret-keys"
+                }
+                "claude" if has("setup-token") => "claude setup-token",
                 "gh" if has("auth") && has("token") => "gh auth token",
-                "gh" if has("auth") && has("status") && flag(&["-t", "--show-token"]) => {
+                "gh" if has("auth") && has("status") && (short('t') || flag(&["--show-token"])) => {
                     "gh auth status --show-token"
                 }
                 "gh" if has("auth") && has("git-credential") => "gh auth git-credential",

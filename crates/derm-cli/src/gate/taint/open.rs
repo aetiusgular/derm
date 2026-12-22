@@ -61,8 +61,7 @@ impl Reach {
             if read.sure {
                 let mut judged = String::new();
                 for c in read.cmds.iter().filter(|c| !c.comment) {
-                    let text_only = shell::carried(&c.words);
-                    let words = c.words.iter().zip(text_only).filter(|(_, t)| !t);
+                    let words = c.words.iter().zip(&c.text_only).filter(|(_, t)| !**t);
                     for w in words.map(|(w, _)| w).chain(&c.outs).chain(&c.ins) {
                         judged.push_str(w);
                         judged.push(' ');
@@ -165,7 +164,45 @@ const NET: &[&str] = &[
     "invoke-webrequest",
     "invoke-restmethod",
     "start-bitstransfer",
+    "ssh-copy-id",
+    "mosh",
+    "grpcurl",
+    "ping",
+    "ping6",
+    "nmap",
+    "sqlcmd",
+    "clickhouse-client",
+    "heroku",
+    "vercel",
+    "vc",
+    "fly",
+    "flyctl",
+    "netlify",
+    "wrangler",
+    "firebase",
+    "supabase",
+    "kubectl",
+    "helm",
+    "terraform",
+    "tofu",
 ];
+
+/// Tools whose host is their provider's, or their own setting's: one host by
+/// the tool's name, asked about once in a chat.
+fn provider(head: &str) -> Option<&'static str> {
+    Some(match head {
+        "heroku" => "heroku.com",
+        "vercel" | "vc" => "vercel.com",
+        "fly" | "flyctl" => "fly.io",
+        "netlify" => "netlify.com",
+        "wrangler" => "cloudflare.com",
+        "firebase" => "firebase.google.com",
+        "supabase" => "supabase.com",
+        "kubectl" | "helm" => "the cluster kubectl is set to",
+        "terraform" | "tofu" => "the providers terraform is set to",
+        _ => return None,
+    })
+}
 
 /// A field of a tool that names the host it reaches.
 fn named_hosts(input: &serde_json::Value) -> Vec<String> {
@@ -226,7 +263,32 @@ fn by_its_own_words(c: &[String]) -> Option<(Vec<String>, bool)> {
             })
         })
     };
+    // Nothing but the program's own words is printed.
+    let says = |w: &str| matches!(w, "--version" | "--help") || w == "-V";
+    if c[1..].iter().any(|w| says(w)) || matches!(first, "version" | "help" | "completion") {
+        return nothing;
+    }
     match low[0].as_str() {
+        "terraform" | "tofu" if matches!(first, "" | "fmt" | "validate" | "console" | "graph") => {
+            nothing
+        }
+        "helm"
+            if matches!(
+                first,
+                "" | "template" | "lint" | "package" | "create" | "env"
+            ) =>
+        {
+            nothing
+        }
+        "kubectl" if matches!(first, "" | "config" | "kustomize") => nothing,
+        "sqlcmd" => match value(&["-s", "--server"]) {
+            Some(v) => place(v.trim_start_matches("tcp:").split(',').next().unwrap_or(&v)),
+            None => nothing,
+        },
+        "clickhouse-client" => match value(&["--host", "-h"]) {
+            Some(v) => place(&v),
+            None => nothing,
+        },
         "openssl" if !has("s_client") => nothing,
         "openssl" => match value(&["-connect", "-host"]) {
             Some(v) => place(&v),
@@ -257,10 +319,25 @@ fn by_its_own_words(c: &[String]) -> Option<(Vec<String>, bool)> {
             }
         }
         "docker" | "podman" => {
-            if !matches!(first, "push" | "pull" | "login") {
+            if !matches!(first, "push" | "pull" | "login" | "run" | "create") {
                 return nothing;
             }
-            match plain.get(1) {
+            // `docker run -e A=1 HOST/x`: the first word shaped as an image.
+            let runs = matches!(first, "run" | "create");
+            let image = match runs {
+                true => plain[1..].iter().find(|w| {
+                    w.starts_with('$')
+                        || w.split('/').next().is_some_and(|h| h.contains('.'))
+                            && w.contains('/')
+                            && !w.starts_with(['/', '.', '~'])
+                            && !w.contains('=')
+                }),
+                false => plain.get(1),
+            };
+            if runs && image.is_none() {
+                return nothing;
+            }
+            match image {
                 Some(i) if i.starts_with(['$', '`']) => Some((Vec::new(), true)),
                 Some(i) => {
                     let head = i.split('/').next().unwrap_or(i);
@@ -303,6 +380,10 @@ fn by_its_own_words(c: &[String]) -> Option<(Vec<String>, bool)> {
         "rclone" => Some((Vec::new(), true)),
         "git" => {
             let reaches = ["clone", "fetch", "pull", "push", "ls-remote"];
+            // `git push "$R"`: the remote is the first word after the verb.
+            let verb = plain.iter().position(|w| reaches.contains(w));
+            let remote = verb.and_then(|i| plain.get(i + 1));
+            let dark = remote.is_some_and(|r| r.starts_with(['$', '`']));
             let urls = plain
                 .iter()
                 .skip(1)
@@ -315,11 +396,38 @@ fn by_its_own_words(c: &[String]) -> Option<(Vec<String>, bool)> {
                 } else {
                     Vec::new()
                 },
-                false,
+                dark,
             ))
         }
-        _ => None,
+        head => provider(head).and_then(at),
     }
+}
+
+/// A program given a server's address in a variable before it
+/// (`DATABASE_URL=postgres://host/x node a.js`, `PGHOST=host psql`).
+fn in_assignments(cmds: &[shell::Simple]) -> (Vec<String>, bool) {
+    let mut out = (Vec::new(), false);
+    for c in cmds {
+        let n = c.words.len() - shell::program_words(&c.words).len();
+        if n == c.words.len() {
+            continue;
+        }
+        for (name, v) in c.words[..n].iter().filter_map(|w| w.split_once('=')) {
+            let host = name.ends_with("HOST") || name.ends_with("HOSTADDR");
+            if !(host || v.contains("://")) || v.contains("file://") {
+                continue;
+            }
+            let after = v.split_once("://").map_or(v, |(_, r)| r);
+            let after = after.split(['/', '?', ',']).next().unwrap_or(after);
+            let after = after.rsplit('@').next().unwrap_or(after);
+            out.1 |= after.contains(['$', '`']);
+            // A socket's folder is on this machine.
+            if !after.is_empty() {
+                out.0.extend(hosts::url_hosts(&format!("http://{after}")));
+            }
+        }
+    }
+    out
 }
 
 /// curl's options that take a value, by the letter as written (curl(1),
@@ -341,6 +449,22 @@ fn reached(raw: &str) -> (Vec<String>, bool) {
         unread = low
             .split(|c: char| !(c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.')))
             .any(|w| PLAIN.contains(&w));
+    }
+    let (named, dark) = in_assignments(&read.cmds);
+    found.extend(named);
+    unread |= dark;
+    // `npx wrangler deploy`: past what fetches the program.
+    for c in &read.cmds {
+        let w = shell::program_words(&c.words);
+        if matches!(w.first().map(String::as_str), Some("npx" | "bunx" | "pnpx")) {
+            let from = w[1..].iter().position(|x| !x.starts_with('-'));
+            let run = from.map(|i| w[1 + i..].join(" ")).unwrap_or_default();
+            for c in derm_core::command::head_commands(&run, NET) {
+                let (hosts, dark) = by_its_own_words(&c).unwrap_or_else(|| of_command(&c));
+                found.extend(hosts);
+                unread |= dark;
+            }
+        }
     }
     for text in std::iter::once(raw).chain(read.nested.iter().map(String::as_str)) {
         let mut cmds = derm_core::command::head_commands(text, NET);

@@ -15,6 +15,17 @@ const MAX_DEPTH: usize = 12;
 /// another is kept again. Past it the open mode asks.
 const MAX_NESTED: usize = 1024 * 1024;
 
+/// What a command stands after.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Joined {
+    #[default]
+    Free,
+    /// `&&`: it runs only when the one before did.
+    And,
+    /// `||`.
+    Or,
+}
+
 /// One simple command.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Simple {
@@ -32,6 +43,15 @@ pub struct Simple {
     pub substituted: bool,
     /// A comment, as one command whose first word is `#`.
     pub comment: bool,
+    /// How many groups and substitutions it is in.
+    pub level: usize,
+    pub joined: Joined,
+    /// Commands with one number are joined by `&&` or a pipe alone.
+    pub chain: usize,
+    /// Which words are text it carries ([`carried`]).
+    pub text_only: Vec<bool>,
+    /// Which words are only looked at by their name ([`by_name`]).
+    pub name_only: Vec<bool>,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -54,6 +74,7 @@ struct Reader {
     /// The size of every substitution read.
     held: usize,
     docs: usize,
+    chains: usize,
     /// A quote or a substitution ran to the end of the text.
     open: bool,
 }
@@ -113,7 +134,13 @@ impl Reader {
             self.pipelines += 1;
             self.pipelines
         };
-        let fresh = Open::new(next, o.cmd.substituted);
+        let mut fresh = Open::new(next, o.cmd.substituted);
+        fresh.cmd.level = o.cmd.level;
+        fresh.cmd.chain = o.cmd.chain;
+        if !piped {
+            self.chains += 1;
+            fresh.cmd.chain = self.chains;
+        }
         let done = std::mem::replace(o, fresh).cmd;
         if !(done.words.is_empty() && done.outs.is_empty() && done.ins.is_empty()) {
             self.out.push(done);
@@ -150,6 +177,9 @@ impl Reader {
             bound::hit();
         }
         let mut o = Open::new(first, sub);
+        self.chains += 1;
+        o.cmd.level = depth;
+        o.cmd.chain = self.chains;
         while let Some(ch) = self.peek(0) {
             if Some(ch) == closer {
                 break;
@@ -197,6 +227,7 @@ impl Reader {
                     self.end(&mut o, true);
                     self.out.push(Simple {
                         words: vec!["(".into()],
+                        level: depth,
                         pipeline: line,
                         substituted: sub,
                         ..Simple::default()
@@ -213,6 +244,7 @@ impl Reader {
                     self.end(&mut o, false);
                     self.out.push(Simple {
                         words: vec!["#".into(), text],
+                        level: depth,
                         comment: true,
                         substituted: sub,
                         ..Simple::default()
@@ -225,6 +257,9 @@ impl Reader {
                         self.i += 1;
                     }
                     self.end(&mut o, !or);
+                    if or {
+                        o.cmd.joined = Joined::Or;
+                    }
                 }
                 '&' if self.peek(1) == Some('>') => {
                     o.end_word();
@@ -233,6 +268,13 @@ impl Reader {
                         self.i += 1;
                     }
                     o.next = Next::Out;
+                }
+                '&' if self.peek(1) == Some('&') => {
+                    self.i += 1;
+                    let chain = o.cmd.chain;
+                    self.end(&mut o, false);
+                    o.cmd.joined = Joined::And;
+                    o.cmd.chain = chain;
                 }
                 ';' | '&' | '\n' | ')' => self.end(&mut o, false),
                 '<' | '>' => self.redirect(&mut o, ch),
@@ -328,7 +370,7 @@ pub struct Text {
     /// The text inside each substitution.
     pub nested: Vec<String>,
     /// This reading splits the text where bash does. Not so with a quote
-    /// left open, `$'...'` (whose backslashes it does not read), a
+    /// left open, `$'...'` with a `\'` in it (which it does not read), a
     /// here-document inside a substitution, or a control character, which
     /// bash takes for part of a word: then what looks quoted, or a comment,
     /// may be a command.
@@ -353,6 +395,7 @@ pub fn read(text: &str) -> Text {
             pipelines: base,
             held: 0,
             docs: 0,
+            chains: base,
             open: false,
         };
         r.list(None, false, None, 0);
@@ -363,11 +406,15 @@ pub fn read(text: &str) -> Text {
             // A body's own operators are none of the text's.
             r.out.iter_mut().for_each(|c| c.docs.clear());
         }
+        for c in &mut r.out {
+            c.text_only = carried(&c.words);
+            c.name_only = by_name(&c.words);
+        }
         out.append(&mut r.out);
         nested.append(&mut r.nested);
     }
     let sure = !open
-        && !text.contains("$'")
+        && !(text.contains("$'") && text.contains("\\'"))
         && !text.contains(|c: char| c.is_control() && c != '\t' && c != '\n')
         && !nested.iter().any(|t| t.contains("<<"));
     Text {
@@ -375,6 +422,42 @@ pub fn read(text: &str) -> Text {
         nested,
         sure,
     }
+}
+
+/// [`read`] of folded text, whose words' kinds are read before the fold,
+/// where `-E` and `-e` differ, when the two split alike.
+pub fn read_folded(raw: &str, folded: &str) -> Text {
+    let low = |v: &mut Vec<String>| v.iter_mut().for_each(|w| w.make_ascii_lowercase());
+    if raw.is_ascii() && raw.eq_ignore_ascii_case(folded) {
+        let mut t = read(raw);
+        for c in &mut t.cmds {
+            low(&mut c.words);
+            low(&mut c.outs);
+            low(&mut c.ins);
+        }
+        low(&mut t.nested);
+        return t;
+    }
+    read(folded)
+}
+
+/// The text's own commands, and each here-document by its place.
+pub fn script(text: &str) -> (Text, Vec<(usize, String)>) {
+    let places = bodies(text);
+    if places.is_empty() {
+        return (read(text), Vec::new());
+    }
+    let chars: Vec<char> = text.chars().collect();
+    let mut outer = String::with_capacity(text.len());
+    let mut own = Vec::new();
+    let mut at = 0;
+    for (n, b) in places.iter().enumerate() {
+        outer.extend(&chars[at..b.start]);
+        own.push((n, chars[b.start..b.end].iter().collect()));
+        at = b.end;
+    }
+    outer.extend(&chars[at..]);
+    (read(&outer), own)
 }
 
 /// The words after the reserved ones and assignments a simple command may
@@ -437,13 +520,94 @@ pub fn carried(words: &[String]) -> Vec<bool> {
             }
         }
         ("grep" | "egrep" | "fgrep" | "rg", _) | ("git", "grep") => {
-            let skip = 1 + usize::from(head == "git");
-            // With one of these the pattern stands in the option.
-            let named = |x: &String| x.starts_with("--regexp") || x.starts_with("--file");
-            if !w.iter().any(named) {
-                if let Some(i) = (skip..w.len()).find(|i| !w[*i].starts_with('-')) {
-                    mark(i);
+            let from = 1 + usize::from(head == "git");
+            search(&w[from..], head == "rg")
+                .into_iter()
+                .for_each(|i| mark(from + i));
+        }
+        _ => {}
+    }
+    out
+}
+
+/// Which of a search's arguments are its patterns: each `-e`'s, or else the
+/// first operand. A file of patterns (`-f`) is a file (grep(1), rg(1)).
+fn search(args: &[String], rg: bool) -> Vec<usize> {
+    let valued = if rg { "ABCEMTdgjmrt" } else { "ABCDdm" };
+    let mut out = Vec::new();
+    let mut first = None;
+    let mut given = false;
+    let mut i = 0;
+    while i < args.len() {
+        let a = args[i].as_str();
+        if let Some(l) = a.strip_prefix("--") {
+            if l.starts_with("regexp") || l.starts_with("file") {
+                given = true;
+                if l.starts_with("regexp") {
+                    out.push(i);
+                    if !l.contains('=') {
+                        i += 1;
+                        out.push(i);
+                    }
                 }
+            }
+        } else if let Some(letters) = a.strip_prefix('-').filter(|l| !l.is_empty()) {
+            for (k, c) in letters.char_indices() {
+                let last = k + c.len_utf8() == letters.len();
+                if c == 'e' {
+                    given = true;
+                    i += usize::from(last);
+                    out.push(i);
+                    break;
+                }
+                if c == 'f' {
+                    given = true;
+                    i += usize::from(last);
+                    break;
+                }
+                if valued.contains(c) {
+                    i += usize::from(last);
+                    break;
+                }
+            }
+        } else if first.is_none() {
+            first = Some(i);
+        }
+        i += 1;
+    }
+    out.extend(first.filter(|_| !given));
+    out.retain(|i| *i < args.len());
+    out
+}
+
+/// Which of a command's words name files it only looks at from outside:
+/// nothing they hold is read. The names a search of names is given too.
+pub fn by_name(words: &[String]) -> Vec<bool> {
+    let mut out = vec![false; words.len()];
+    let w = program_words(words);
+    let from = words.len() - w.len();
+    let head = w.first().map(String::as_str).unwrap_or("");
+    let second = w.get(1).map(String::as_str).unwrap_or("");
+    let shows = |a: &String| {
+        matches!(a.as_str(), "-p" | "-u" | "--patch" | "-c" | "--cc") || a.starts_with("-U")
+    };
+    let runs = |a: &String| {
+        ["-exec", "-ok", "-delete", "-fprint", "-fls"]
+            .iter()
+            .any(|p| a.starts_with(p))
+    };
+    match head {
+        "ls" | "stat" | "touch" => (1..w.len()).for_each(|i| out[from + i] = true),
+        "git"
+            if matches!(second, "status" | "check-ignore" | "ls-files" | "log")
+                && !w.iter().any(shows) =>
+        {
+            (2..w.len()).for_each(|i| out[from + i] = true);
+        }
+        "find" if !w.iter().any(runs) => {
+            let names = ["-name", "-iname", "-path", "-ipath", "-wholename", "-regex"];
+            for i in 2..w.len() {
+                out[from + i] = names.contains(&w[i - 1].as_str());
             }
         }
         _ => {}

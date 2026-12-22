@@ -935,7 +935,7 @@ fn named_open(text: &str) -> Option<String> {
     {
         return Some(format!("a control file ({e})"));
     }
-    let key = || secrets::private_key(text).then_some("a private key by its name");
+    let key = || secrets::private_key(text).then_some("a key or environment file by its name");
     if let Some(e) = secrets::named(&readings(text)).or_else(key) {
         return Some(format!("a secret path ({e})"));
     }

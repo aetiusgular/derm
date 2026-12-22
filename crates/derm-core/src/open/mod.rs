@@ -12,8 +12,8 @@
 //!
 //! What is kept, by the rows of the design's section 3:
 //! 1. secret material ([`secrets`]) and cloud metadata addresses;
-//! 3. a command that destroys (`crate::destructive`), and one whose operand
-//!    cannot be read beside a program that destroys ([`Run::steps`]);
+//! 3. a command that destroys (`crate::destructive`), by its operands or its
+//!    verb ([`destroy`]);
 //! 4. derm itself, a home or a folder above one changed as a whole among it;
 //! 5. a write to a file that runs later ([`later`]).
 //!
@@ -25,6 +25,7 @@
 //! Row 2 (a new host after a secret read) is the gate's, which keeps the
 //! chat's state (`derm-cli`'s `gate/taint/open.rs`).
 
+pub mod destroy;
 pub mod later;
 pub mod places;
 pub mod secrets;
@@ -73,6 +74,7 @@ pub struct OpenDecision {
 pub fn evaluate_open(policy: &PolicyFile, call: &Call, ctx: &OpenCtx) -> OpenDecision {
     let run = Run {
         ctx,
+        tool: &call.tool,
         recorded: RefCell::new(Vec::new()),
     };
     let before = bound::is_hit();
@@ -90,6 +92,8 @@ pub fn evaluate_open(policy: &PolicyFile, call: &Call, ctx: &OpenCtx) -> OpenDec
 /// One evaluation: the call's context and what was recorded so far.
 pub(crate) struct Run<'a> {
     ctx: &'a OpenCtx,
+    /// The tool's name as the agent gave it.
+    tool: &'a str,
     recorded: RefCell<Vec<String>>,
 }
 
@@ -181,6 +185,7 @@ impl Run<'_> {
         // What the whole text would have asked is recorded.
         let whole = Run {
             ctx: self.ctx,
+            tool: self.tool,
             recorded: RefCell::new(Vec::new()),
         };
         let folded_judged = policy::fold_text(&judged);
@@ -225,7 +230,7 @@ impl Run<'_> {
         let powershell = POWERSHELL_TOOLS.contains(&normalized);
         let mut texts = readings(folded);
         let mut read = if shell {
-            shell::read(folded)
+            shell::read_folded(raw, folded)
         } else {
             shell::Text::default()
         };
@@ -241,8 +246,20 @@ impl Run<'_> {
         let places = Places::new(self.ctx);
         let fold = |v: &[String]| v.iter().map(|p| policy::fold_text(p)).collect::<Vec<_>>();
         let paths = self.ctx.named.as_deref().map(fold);
+        // Row 3, read first: a repository's folder removed is its own row.
+        let destroys = destroy::Destroys::new(self.ctx);
+        let destroyed = if powershell {
+            destroys.in_powershell(raw)
+        } else if shell {
+            destroys.in_shell(raw)
+        } else {
+            destroys.in_tool(self.tool, self.ctx.written.as_deref().unwrap_or(&[]))
+        };
+        let repository = destroyed
+            .as_ref()
+            .is_some_and(|w| w.contains("a repository"));
         let later = if shell {
-            later::in_shell(folded, &texts, &read, self.ctx, powershell)
+            later::in_shell(folded, &texts, &read, self.ctx, powershell, repository)
         } else {
             later::in_paths(&texts, self.ctx)
         };
@@ -289,6 +306,13 @@ impl Run<'_> {
                 true,
                 Step::ControlPath(".derm/"),
                 "input names a control file (.derm/, from the folder it runs in)".to_string(),
+            );
+        }
+        if let Some(command) = shell.then(|| later::removes_derm(&read.cmds)).flatten() {
+            found.hit(
+                true,
+                Step::ControlPath(".derm/"),
+                format!("command removes derm: `{command}`"),
             );
         }
         let parent = shell
@@ -473,33 +497,17 @@ impl Run<'_> {
                 .clone()
                 .find_map(crate::destructive::destructive)
                 .or_else(home)
+                .or(destroyed)
             {
                 found.hit(true, Step::Destructive, why);
-            } else if unread {
-                let program = if powershell {
-                    removes_in_powershell(folded)
-                } else {
-                    let by_name = || named_as_a_word(folded);
-                    whole
-                        .clone()
-                        .find_map(destroys)
-                        .or_else(by_name)
-                        .or_else(|| {
-                            let unknown = |w: &String| {
-                                // A name below home is known.
-                                let w = w.strip_prefix("~/").unwrap_or(w);
-                                // bash's network files are row 2's.
-                                !w.starts_with("/dev/tcp/")
-                                    && !w.starts_with("/dev/udp/")
-                                    && w.contains(['$', '`', '*', '?', '[', '{', '~'])
-                            };
-                            read.cmds
-                                .iter()
-                                .any(|c| c.outs.iter().any(unknown))
-                                .then(|| ">".to_string())
-                        })
-                };
-                if let Some(p) = program {
+            } else if unread && !read.sure && !powershell {
+                // In text derm may split wrongly a program that destroys may
+                // stand where no reading sees it.
+                if let Some(p) = whole
+                    .clone()
+                    .find_map(removes)
+                    .or_else(|| named_as_a_word(folded))
+                {
                     found.hit(
                         true,
                         Step::Destructive,
@@ -507,6 +515,8 @@ impl Run<'_> {
                     );
                 }
             }
+        } else if let Some(why) = destroyed {
+            found.hit(true, Step::Destructive, why);
         }
         if bound::is_hit() {
             found.hit(true, Step::SecretPath, PAST.to_string());
@@ -537,11 +547,9 @@ fn strings_of(cmds: &[shell::Simple], depth: usize, out: &mut Vec<String>) {
 /// The first program of `text` that deletes or overwrites what its operands
 /// name, whatever they are: the design's section 4 list and every program of
 /// `destructive.rs`. `find`, `rsync` and `tar` only in the forms that write.
-fn destroys(text: &str) -> Option<String> {
+fn removes(text: &str) -> Option<String> {
     use crate::destructive::{CHANGE, COPY, DISK};
-    let mut heads: Vec<&str> = vec![
-        "kill", "dd", "mv", "find", "rsync", "tar", "bsdtar", "unzip", "git",
-    ];
+    let mut heads: Vec<&str> = vec!["dd", "mv", "find", "rsync", "tar", "bsdtar", "unzip"];
     heads.extend(CHANGE);
     heads.extend(COPY);
     heads.extend(DISK);
@@ -558,7 +566,6 @@ fn destroys(text: &str) -> Option<String> {
                                 heads.contains(&b) || w.contains(' ')
                             }))
                 }
-                "git" => c.get(1).is_some_and(|w| w == "clean"),
                 "rsync" => has(&|w| w.starts_with("--del") || w.starts_with("--remove")),
                 _ => true,
             }
@@ -570,7 +577,7 @@ fn destroys(text: &str) -> Option<String> {
 /// text the gate cannot read, its own splitting may be wrong (a quote inside
 /// a substitution's here-document, a character bash reads as part of a word),
 /// and then a command after it is on no list. `install`, `find`, `tar` and
-/// `kill` are ordinary words and are left to [`destroys`].
+/// `kill` are ordinary words and are left to [`removes`].
 fn named_as_a_word(folded: &str) -> Option<String> {
     use crate::destructive::{CHANGE, COPY, DISK};
     folded
@@ -579,15 +586,5 @@ fn named_as_a_word(folded: &str) -> Option<String> {
             *w != "install" && (CHANGE.contains(w) || COPY.contains(w) || DISK.contains(w))
                 || matches!(*w, "mv" | "dd")
         })
-        .map(str::to_string)
-}
-
-/// `Remove-Item` and its aliases (about_Aliases, PowerShell 7.6: `ri`, `rm`,
-/// `rmdir`, `del`, `erase`, `rd`), anywhere in the text as a word.
-fn removes_in_powershell(folded: &str) -> Option<String> {
-    const REMOVES: &[&str] = &["remove-item", "ri", "rm", "rmdir", "del", "erase", "rd"];
-    folded
-        .split(|c: char| !(c.is_ascii_alphanumeric() || c == '-'))
-        .find(|w| REMOVES.contains(w))
         .map(str::to_string)
 }

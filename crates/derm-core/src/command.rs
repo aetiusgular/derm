@@ -61,7 +61,7 @@ pub fn command_problem(words: &[String]) -> Option<String> {
     None
 }
 
-const WRAPPERS: &[&str] = &[
+pub(crate) const WRAPPERS: &[&str] = &[
     "sudo",
     "doas",
     "env",
@@ -99,12 +99,12 @@ const WRAPPERS: &[&str] = &[
     "bwrap",
     "pkexec",
 ];
-const SHELLS: &[&str] = &[
+pub(crate) const SHELLS: &[&str] = &[
     "sh", "bash", "zsh", "dash", "ksh", "mksh", "ash", "fish", "csh", "tcsh", "rbash", "yash",
 ];
 const MAX_DEPTH: usize = 4;
 
-fn is_assignment(w: &str) -> bool {
+pub(crate) fn is_assignment(w: &str) -> bool {
     let Some((name, _)) = w.split_once('=') else {
         return false;
     };

@@ -125,8 +125,8 @@ enum Follow {
 /// hold for a copy's destination too; the others only for a path removed or
 /// changed itself.
 pub(crate) struct Class {
-    what: &'static str,
-    strong: bool,
+    pub(crate) what: &'static str,
+    pub(crate) strong: bool,
 }
 
 fn class(what: &'static str, strong: bool) -> Option<Class> {
@@ -218,7 +218,7 @@ fn reason(what: &str, program: &str) -> String {
 
 /// The words a command passes as operands: no flags, and everything after
 /// `--`.
-fn operands(args: &[String]) -> Vec<&str> {
+pub(crate) fn operands(args: &[String]) -> Vec<&str> {
     let mut out = Vec::new();
     let mut all = false;
     for a in args {
@@ -235,7 +235,7 @@ fn operands(args: &[String]) -> Vec<&str> {
 /// and `-t` at the end of a cluster of short flags (`-rt <folder>`) or with
 /// its folder attached (`-t<folder>`, `-rt<folder>`): cp(1), mv(1), ln(1),
 /// install(1) (the review's E1R-7).
-fn target_directory(args: &[String]) -> Option<&str> {
+pub(crate) fn target_directory(args: &[String]) -> Option<&str> {
     let mut i = 0;
     while i < args.len() {
         let a = args[i].as_str();

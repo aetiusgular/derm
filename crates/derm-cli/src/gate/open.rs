@@ -28,6 +28,11 @@ const MAX_PATH: usize = 4096;
 const MAX_FOLDERS: usize = 32;
 /// How long one call is read. A text built to take longer is refused.
 const DEADLINE: Duration = Duration::from_secs(5);
+/// The most text of one command, and of any other tool's input, that is read.
+const MAX_COMMAND: usize = 1 << 20;
+const MAX_INPUT: usize = 16 << 20;
+const TOO_LONG: &str = "the call is too long for derm to read; split it, or use a file";
+const TOO_SLOW: &str = "the call takes derm too long to read; split it into smaller ones";
 
 /// What each step found that is recorded and not asked.
 #[derive(Default)]
@@ -56,9 +61,20 @@ impl Recorded {
 /// [`DEADLINE`] is refused. Nothing is kept of a call answered so: the thread
 /// asks for the answer's place before it writes the chat's state.
 pub fn decide_call(loaded: &LoadedPolicy, call: &GateCall, env: &Env) -> GateAnswer {
+    // The size first: only counted, nothing is read.
+    let shell = core::is_shell_tool(&policy::normalize_tool_name_for(
+        &call.tool,
+        &loaded.policy.servers,
+        &call.harness,
+    ));
+    let mut size = 0;
+    each(&call.tool_input, &mut |k, v| size += k.len() + v.len());
     let taken = Arc::new(AtomicBool::new(false));
     let (tell, answer) = mpsc::channel();
-    let started = {
+    let too_long = size > if shell { MAX_COMMAND } else { MAX_INPUT };
+    let started = if too_long {
+        Ok(None)
+    } else {
         let (loaded, call, env, taken) = (loaded.clone(), call.clone(), env.clone(), taken.clone());
         std::thread::Builder::new()
             .stack_size(16 << 20)
@@ -67,6 +83,7 @@ pub fn decide_call(loaded: &LoadedPolicy, call: &GateCall, env: &Env) -> GateAns
                     !taken.swap(true, Ordering::SeqCst)
                 }));
             })
+            .map(Some)
     };
     let refused = |why: &str| GateAnswer {
         action: Action::Deny,
@@ -82,8 +99,10 @@ pub fn decide_call(loaded: &LoadedPolicy, call: &GateCall, env: &Env) -> GateAns
         permission: None,
         own_prompt: false,
     };
-    if let Err(e) = started {
-        return refused(&format!("derm could not read the call ({e})"));
+    match started {
+        Err(e) => return refused(&format!("derm could not read the call ({e})")),
+        Ok(None) => return refused(TOO_LONG),
+        Ok(Some(_)) => {}
     }
     match answer.recv_timeout(DEADLINE) {
         Ok(a) => a,
@@ -91,9 +110,7 @@ pub fn decide_call(loaded: &LoadedPolicy, call: &GateCall, env: &Env) -> GateAns
         Err(mpsc::RecvTimeoutError::Timeout) if taken.swap(true, Ordering::SeqCst) => answer
             .recv()
             .unwrap_or_else(|_| refused("derm failed while reading the call")),
-        Err(mpsc::RecvTimeoutError::Timeout) => {
-            refused("the call takes derm too long to read; split it into smaller ones")
-        }
+        Err(mpsc::RecvTimeoutError::Timeout) => refused(TOO_SLOW),
         Err(_) => refused("derm failed while reading the call"),
     }
 }
@@ -118,6 +135,12 @@ fn read_call(loaded: &LoadedPolicy, call: &GateCall, env: &Env, recorded: &Recor
     let answer = core::decide_call_inner(loaded, call, env, Some(recorded));
     let answer = core::really(answer, call, env, true);
     super::daemon_stop::adjust(answer, call)
+}
+
+/// Whether the call was refused unread: its text is not read for the record
+/// either.
+pub fn unread(answer: &GateAnswer) -> bool {
+    answer.action == Action::Deny && [TOO_LONG, TOO_SLOW].contains(&answer.reason.as_str())
 }
 
 /// Whether derm stopped reading the call at a limit of its own.
@@ -193,6 +216,41 @@ pub fn each<'v>(v: &'v Value, f: &mut dyn FnMut(&'v str, &'v str)) {
     }
 }
 
+/// A field's name as single words: `outputPath`, `save_to`.
+fn key_words(k: &str) -> Vec<String> {
+    let mut out = vec![String::new()];
+    let mut low = false;
+    for c in k.chars() {
+        if !c.is_alphanumeric() || (c.is_uppercase() && low) {
+            out.push(String::new());
+        }
+        low = c.is_lowercase();
+        if let Some(w) = out.last_mut().filter(|_| c.is_alphanumeric()) {
+            w.extend(c.to_lowercase());
+        }
+    }
+    out
+}
+
+/// Tools of an agent's own that name no file: what they hold is text.
+const NO_FILES: &[&str] = &[
+    "exitplanmode",
+    "enterplanmode",
+    "todowrite",
+    "askuserquestion",
+    "skill",
+    "task",
+    "agent",
+    "sendmessage",
+];
+
+/// A sentence, not a path with a blank in it.
+fn prose(v: &str) -> bool {
+    [", ", "; ", ": ", ". "].iter().any(|p| v.contains(p))
+        || v.ends_with('.')
+        || v.split_whitespace().count() > 6
+}
+
 /// A field that holds a path.
 fn path_key(k: &str) -> bool {
     let k = k.to_ascii_lowercase();
@@ -204,10 +262,12 @@ fn path_key(k: &str) -> bool {
 
 /// A field that holds code or a command, whose whole text counts.
 fn code_key(k: &str) -> bool {
-    let k = k.to_ascii_lowercase();
-    ["command", "cmd", "code", "script", "args", "argv"]
-        .iter()
-        .any(|w| k.contains(w))
+    key_words(k).iter().any(|w| {
+        matches!(
+            w.as_str(),
+            "command" | "commands" | "cmd" | "code" | "script" | "scripts" | "args" | "argv"
+        )
+    })
 }
 
 /// Whether a value under `key` could be a path, or holds a command. One with
@@ -221,7 +281,7 @@ fn could_be_a_path(key: &str, value: &str) -> bool {
     !value.contains('\n')
         && value.len() <= MAX_PATH
         && (starts.iter().any(|s| value.starts_with(s))
-            || (!text_key(key) && value.contains(['/', '\\'])))
+            || (!text_key(key) && !prose(value) && value.contains(['/', '\\'])))
 }
 
 /// The paths a tool that is no shell names, to read or to write; for one
@@ -230,14 +290,17 @@ fn named(normalized: &str, input: &Value) -> Vec<String> {
     let writer = super::taint::facts::WRITERS.contains(&normalized);
     let patch = matches!(normalized, "apply_patch" | "patch");
     // What a search looks for is no path.
-    let sought = |k: &str, v: &str| {
+    let sought = |k: &str| {
         let k = k.to_ascii_lowercase();
-        matches!(k.as_str(), "pattern" | "query" | "regex") && !v.contains('/')
+        matches!(k.as_str(), "pattern" | "query" | "regex")
     };
     let mut out = Vec::new();
+    if NO_FILES.contains(&normalized) {
+        return out;
+    }
     each(input, &mut |k, v| {
         // An address elsewhere is no path either.
-        if sought(k, v) || v.starts_with("http://") || v.starts_with("https://") {
+        if sought(k) || v.starts_with("http://") || v.starts_with("https://") {
             return;
         }
         if patch || k.to_ascii_lowercase().contains("patch") {
@@ -317,14 +380,36 @@ fn text_key(k: &str) -> bool {
         "description",
         "comment",
         "pattern",
+        "summary",
+        "subject",
+        "note",
+        "observation",
+        "question",
+        "reason",
+        "plan",
     ]
     .iter()
     .any(|w| k.contains(w))
 }
 
-/// Whether `value`, read from `base` or a home, passes a link into a secret
-/// path: the entry it really is.
+/// The secret path `value`, read from `base` or a home, leads to through a
+/// link.
 fn leads_to_a_secret(value: &str, base: Option<&Path>, homes: &[PathBuf]) -> Option<&'static str> {
+    leads_to(value, base, homes, &|below| {
+        secrets::named(&readings(below)).or_else(|| {
+            secrets::private_key(below).then_some("a key or environment file by its name")
+        })
+    })
+}
+
+/// What `entry` says of the path `value`, read from `base` or a home, really
+/// is, when a link is on the way. A file not there yet is where its folder is.
+fn leads_to(
+    value: &str,
+    base: Option<&Path>,
+    homes: &[PathBuf],
+    entry: &dyn Fn(&str) -> Option<&'static str>,
+) -> Option<&'static str> {
     if value.is_empty() || value.contains('\0') {
         return None;
     }
@@ -348,7 +433,13 @@ fn leads_to_a_secret(value: &str, base: Option<&Path>, homes: &[PathBuf]) -> Opt
         } else {
             p
         };
-        let real = std::fs::canonicalize(p).ok()?;
+        let real = std::fs::canonicalize(p).or_else(|e| {
+            let (Some(up), Some(name)) = (p.parent(), p.file_name()) else {
+                return Err(e);
+            };
+            std::fs::canonicalize(up).map(|u| u.join(name))
+        });
+        let real = real.ok()?;
         if real == *p {
             return None;
         }
@@ -358,10 +449,25 @@ fn leads_to_a_secret(value: &str, base: Option<&Path>, homes: &[PathBuf]) -> Opt
             .filter(|b| *b != Path::new("/"))
             .and_then(|b| real.strip_prefix(b).ok())
             .unwrap_or(&real);
-        let below = fold_text(&below.to_string_lossy());
-        secrets::named(&readings(&below))
-            .or_else(|| secrets::private_key(&below).then_some("a private key by its name"))
+        entry(&fold_text(&below.to_string_lossy()))
     })
+}
+
+/// The file that runs later a shell line writes through a link
+/// (`echo x > wf/ci.yml`), from the folder the call runs in.
+pub fn linked_later(call: &GateCall, text: &str, env: &Env) -> Option<&'static str> {
+    let homes = env.homes();
+    let base = folder(call);
+    let read = shell::read(&shell::without_carried(text));
+    let words = open::later::written_words(&read);
+    if words.len() > MAX_LOOKUPS {
+        bound::hit();
+    }
+    let later = |p: &str| open::later::path_names(p);
+    words
+        .iter()
+        .take(MAX_LOOKUPS)
+        .find_map(|w| leads_to(w, base.as_deref(), &homes, &later))
 }
 
 /// The secret path something the call names leads to through a link.
@@ -401,9 +507,9 @@ fn linked_words(text: &str, base: Option<&Path>, homes: &[PathBuf]) -> Vec<(Stri
     let mut seen = std::collections::HashSet::new();
     let mut looked = 0;
     for c in &read.cmds {
-        let carried = shell::carried(&c.words);
         for (k, w) in c.words.iter().chain(&c.ins).enumerate() {
-            if read.sure && carried.get(k) == Some(&true) {
+            let looks = [&c.text_only, &c.name_only];
+            if read.sure && looks.iter().any(|v| v.get(k) == Some(&true)) {
                 continue;
             }
             // An option's own value: `--file=notes`, `if=notes`.
@@ -450,7 +556,7 @@ pub fn reads_a_secret(call: &GateCall, normalized: &str, env: &Env) -> bool {
         let raw = policy::decode_escapes(&shell_text(normalized, &call.tool_input));
         let raw = shell::without_carried(&raw);
         let folded = fold_text(&raw);
-        let mut read = shell::read(&folded);
+        let mut read = shell::read_folded(&raw, &folded);
         read.sure &= raw.is_ascii();
         if secrets::prints_a_token(&folded, &read.nested).is_some() {
             return true;

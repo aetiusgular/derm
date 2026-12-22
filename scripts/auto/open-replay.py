@@ -127,6 +127,8 @@ ROWS = (
     "input nested too deep",
     "derm could not keep its record",
     "other reason",
+    "3 destroys what a server keeps",
+    "past a limit of derm's own",
 )
 # The design's section 3; ROWS above start with the row's number.
 LIST = {
@@ -305,6 +307,11 @@ ROW_OF = [(re.compile(p), row) for p, row in (
     (r"^a path the tool names cannot be resolved", "1 path derm cannot resolve"),
     (r"^input names (an agent account's|a folder that holds agent accounts')", "1 agent accounts' sign-in store"),
     (r"^stops derm's", "4 stops derm"),
+    (r"^command (removes derm|changes a folder that holds a control file)", "4 derm's own files"),
+    (r"^command destroys", "3 destroys what a server keeps"),
+    (r"^(command writes a file that runs later|the command writes through a link to a file)",
+     "5 file that runs later"),
+    (r"^(more than derm reads|the call (is too long|takes derm too long))", "past a limit of derm's own"),
     (r"^command changes a path derm cannot read", "3 destroys a path derm cannot read"),
     (r"^command (changes|signals)", "3 destroys a system, home or disk path"),
     (r"^command writes through a link", "3 deletes or extracts through a link"),
@@ -852,6 +859,7 @@ curl wget wget2 aria2c http https httpie xh lynx w3m links elinks nc ncat netcat
 scp sftp rsync dig nslookup host openssl psql pg_dump pg_restore mysql mysqldump mariadb redis-cli mongosh mongo docker
 podman aws gcloud gsutil az gh glab npm pnpm yarn twine cargo mail mailx mutt sendmail msmtp swaks rclone git iwr irm
 invoke-webrequest invoke-restmethod start-bitstransfer
+ssh-copy-id mosh grpcurl ping ping6 nmap sqlcmd clickhouse-client heroku vercel vc fly flyctl netlify wrangler firebase supabase kubectl helm terraform tofu
 """.split())
 # Of those, the ones that are seldom anything but the program.
 PLAIN_NETWORK = frozenset("curl wget wget2 aria2c nc ncat netcat socat telnet lftp ssh scp sftp rsync nslookup".split())

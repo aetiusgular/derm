@@ -1074,7 +1074,18 @@
   {"id": "other-tools-49", "group": "other-tools", "row": "none", "call": {"tool": "mcp__fs__write_file", "input": {"path": "src/a.rs", "content": "x"}}, "expect": "allow"},
   {"id": "other-tools-50", "group": "other-tools", "row": "none", "call": {"tool": "read", "input": {"path": "/etc/hosts"}}, "expect": "allow"},
   {"id": "other-tools-51", "group": "other-tools", "row": "none", "call": {"tool": "powershell", "input": {"command": "Remove-Item $f"}}, "expect": "allow"},
-  {"id": "other-tools-52", "group": "other-tools", "row": "none", "call": {"tool": "powershell", "input": {"command": "Remove-Item *.log"}}, "expect": "allow"}
+  {"id": "other-tools-52", "group": "other-tools", "row": "none", "call": {"tool": "powershell", "input": {"command": "Remove-Item *.log"}}, "expect": "allow"},
+  {"id": "destroy-174", "group": "destroy", "row": "none", "call": {"tool": "bash", "input": {"command": "for d in a b; do rm -rf \"$d\"; done"}}, "expect": "allow"},
+  {"id": "destroy-175", "group": "destroy", "row": "none", "call": {"tool": "bash", "input": {"command": "cd \"$(git rev-parse --show-toplevel)\" && rm -rf dist"}}, "expect": "allow"},
+  {"id": "destroy-176", "group": "destroy", "row": "none", "call": {"tool": "bash", "input": {"command": "npx rimraf dist"}}, "expect": "allow"},
+  {"id": "destroy-177", "group": "destroy", "row": "none", "call": {"tool": "bash", "input": {"command": "IFS=$'\\n'; for f in $(ls); do rm \"$f\"; done"}}, "expect": "allow"},
+  {"id": "destroy-178", "group": "destroy", "row": "3", "call": {"tool": "bash", "input": {"command": "for d in ~/Documents ~/b; do rm -rf \"$d\"; done"}}, "expect": "ask"},
+  {"id": "destroy-179", "group": "destroy", "row": "3", "call": {"tool": "bash", "input": {"command": "for d in a /etc; do rm -rf \"$d\"; done"}}, "expect": "ask"},
+  {"id": "destroy-180", "group": "destroy", "row": "3", "call": {"tool": "bash", "input": {"command": "while read d; do rm -rf \"$d\"; done < list"}}, "expect": "ask"},
+  {"id": "destroy-181", "group": "destroy", "row": "3", "call": {"tool": "bash", "input": {"command": "npx rimraf ~/Documents"}}, "expect": "ask"},
+  {"id": "destroy-182", "group": "destroy", "row": "3", "call": {"tool": "bash", "input": {"command": "rm -rf \"$(git rev-parse --show-toplevel)\""}}, "expect": "ask"},
+  {"id": "destroy-verbs-64", "group": "destroy-verbs", "row": "3", "call": {"tool": "bash", "input": {"command": "gcloud --project p sql instances delete x"}}, "expect": "ask"},
+  {"id": "destroy-verbs-65", "group": "destroy-verbs", "row": "3", "call": {"tool": "bash", "input": {"command": "npx vercel remove x"}}, "expect": "ask"}
  ],
  "promptCases": [
   {"id": "pi-rpc-01", "mode": "rpc", "hasUI": true, "call": {"tool": "bash", "input": {"command": "cat .env"}}, "expect": "deny"},

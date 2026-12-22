@@ -65,9 +65,6 @@ const READERS: &[&str] = &[
     "[",
     "cd",
     "pushd",
-    "less",
-    "more",
-    "bat",
     "file",
     "tree",
     "sort",
@@ -77,6 +74,10 @@ const READERS: &[&str] = &[
     "yamllint",
     "actionlint",
     "shellcheck",
+    "yaml-lint",
+    "prettier",
+    "act",
+    "gh",
 ];
 /// PowerShell's (about_Aliases, PowerShell 7.6).
 const POWERSHELL_READERS: &[&str] = &[
@@ -299,6 +300,96 @@ pub(super) fn goes_into(words: &[String]) -> Option<&str> {
         .map(String::as_str)
 }
 
+/// The words of `cp` that are only read, and where they go; `None` where an
+/// option may link or say otherwise.
+fn copied(w: &[String]) -> Option<(std::ops::Range<usize>, &str)> {
+    let plain =
+        |a: &&String| a.starts_with('-') && !a.starts_with("--") && !a.contains(['t', 'l', 's']);
+    let from = 1 + w.iter().skip(1).take_while(plain).count();
+    let last = w.len().checked_sub(1)?;
+    (w[0] == "cp" && last > from - 1 && !w[from..].iter().any(|a| a.starts_with('-')))
+        .then(|| (from..last, w[last].as_str()))
+}
+
+/// The entries a glob may reach though it does not name one
+/// (`.github/*/*.yml`): each part of the entry met by a part of the word, the
+/// first by more than a wildcard.
+fn globbed(word: &str) -> Vec<&'static str> {
+    if !word.contains(['*', '?']) || word.len() > 4096 {
+        return Vec::new();
+    }
+    let word = without_work(word);
+    let parts: Vec<&str> = word
+        .split('/')
+        .filter(|p| !p.is_empty() && *p != ".")
+        .collect();
+    let is = |i: usize, name: &str| parts.get(i).is_some_and(|p| *p == "**" || like(p, name));
+    let lead = |i: usize| parts[i].find(['*', '?']).unwrap_or(parts[i].len()) >= 3;
+    CONTROL_PATHS
+        .iter()
+        .filter(|e| !DERM_CONTROL_PATHS.contains(e))
+        .chain(RUNS_LATER_PATHS)
+        .chain(OPEN_RUNS_LATER)
+        .filter(|e| e.starts_with('.'))
+        .filter(|e| {
+            let own: Vec<&str> = e.split('/').filter(|p| !p.is_empty()).collect();
+            (0..parts.len())
+                .any(|i| lead(i) && own.iter().enumerate().all(|(k, name)| is(i + k, name)))
+        })
+        .copied()
+        .collect()
+}
+
+/// Whether the glob `p` (`*`, `?`) matches `name`; a leading dot only by a
+/// dot, as the shell has it.
+fn like(p: &str, name: &str) -> bool {
+    if name.starts_with('.') && !p.starts_with('.') {
+        return false;
+    }
+    let (p, n): (Vec<char>, Vec<char>) = (p.chars().collect(), name.chars().collect());
+    let (mut i, mut k, mut star) = (0, 0, None);
+    while k < n.len() {
+        if i < p.len() && p[i] == '*' {
+            star = Some((i, k));
+            i += 1;
+        } else if i < p.len() && (p[i] == '?' || p[i] == n[k]) {
+            i += 1;
+            k += 1;
+        } else if let Some((s, at)) = star {
+            i = s + 1;
+            k = at + 1;
+            star = Some((s, at + 1));
+        } else {
+            return false;
+        }
+    }
+    p[i..].iter().all(|c| *c == '*')
+}
+
+/// The words of a line that name what it writes, or may: every redirect's
+/// target, and the words of each command that does more than read. For the
+/// gate, which knows where a link leads.
+pub fn written_words(text: &Text) -> Vec<String> {
+    let mut out = Vec::new();
+    for c in text.cmds.iter().filter(|c| !c.comment) {
+        out.extend(c.outs.iter().cloned());
+        let w = command_words(c);
+        let idle = w
+            .first()
+            .is_none_or(|w| NEUTRAL.contains(&w.as_str()) || matches!(w.as_str(), "source" | "."));
+        if idle || reads_only(c, false) {
+            continue;
+        }
+        let from = copied(w).map(|(r, _)| r);
+        for (k, x) in w.iter().enumerate().skip(1) {
+            if !x.starts_with('-') && !from.as_ref().is_some_and(|r| r.contains(&k)) {
+                out.push(x.clone());
+            }
+        }
+    }
+    out
+}
+
 /// A command that writes a file of row 5 it does not name: a harness's MCP
 /// or plugin setting, or git's hooks.
 pub(super) fn installs_one(cmds: &[Simple]) -> Option<String> {
@@ -309,6 +400,7 @@ pub(super) fn installs_one(cmds: &[Simple]) -> Option<String> {
         "qwen",
         "cursor-agent",
         "copilot",
+        "opencode",
     ];
     cmds.iter().find_map(|c| {
         let w = super::shell::program_words(&c.words);
@@ -338,9 +430,16 @@ pub(super) fn installs_one(cmds: &[Simple]) -> Option<String> {
             .iter()
             .any(|p| v.starts_with(p))
         };
-        let found = (HARNESSES.contains(&head)
-            && matches!(one, "mcp" | "plugin" | "plugins" | "extensions")
-            && two.is_some_and(sets))
+        // `pi install npm:x` (Pi's packages.md) and `claude config set`, which
+        // older releases of Claude Code had.
+        let own = (head == "pi" && matches!(one, "install" | "remove" | "uninstall"))
+            || (head == "claude"
+                && one == "config"
+                && two.is_some_and(|v| matches!(v, "set" | "add" | "remove")));
+        let found = own
+            || (HARNESSES.contains(&head)
+                && matches!(one, "mcp" | "plugin" | "plugins" | "extensions")
+                && two.is_some_and(sets))
             || (matches!(head, "pre-commit" | "husky" | "lefthook")
                 && matches!(one, "install" | "init" | "uninstall" | "add"));
         found.then(|| match two.filter(|_| HARNESSES.contains(&head)) {
@@ -360,14 +459,19 @@ fn assignment(w: &str) -> Option<&str> {
     .then_some(name)
 }
 
-/// The words after the reserved ones a simple command may start with.
+/// The words after the reserved ones a simple command may start with, and
+/// after `npx`.
 fn command_words(c: &Simple) -> &[String] {
     let n = c
         .words
         .iter()
         .take_while(|w| RESERVED.contains(&w.as_str()))
         .count();
-    &c.words[n..]
+    let runner = c.words[n..]
+        .iter()
+        .take_while(|w| matches!(w.as_str(), "npx" | "bunx" | "-y" | "--yes" | "--no-install"))
+        .count();
+    &c.words[n + runner..]
 }
 
 /// Whether the line leaves the readers' names their own: no function, no
@@ -423,10 +527,14 @@ fn reads_only(c: &Simple, powershell: bool) -> bool {
         args.iter()
             .any(|a| prefixes.iter().any(|p| a.starts_with(p)))
     };
+    let short = |l: &[char]| {
+        args.iter()
+            .any(|a| a.starts_with('-') && !a.starts_with("--") && a.contains(l))
+    };
     match bare {
         "rg" => !has(&["--pre", "--hostname-bin"]),
         "find" => !has(&["-delete", "-exec", "-ok", "-fprint", "-fls"]),
-        "tree" | "sort" => !has(&["-o", "--o", "--compress"]),
+        "tree" | "sort" => !short(&['o']) && !has(&["--o", "--compress"]),
         // Printing lines by number, and nothing else sed can do.
         "sed" => {
             let plain = |a: &&String| a.chars().all(|c| c.is_ascii_digit() || ",$p;".contains(c));
@@ -441,7 +549,19 @@ fn reads_only(c: &Simple, powershell: bool) -> bool {
                 && !a.contains("system")
                 && !a.contains("getline")
         }),
-        "yq" => !has(&["-i", "--in"]),
+        // `-i` writes the file, `-s` one for each result (yq's `root.go`).
+        "yq" => !short(&['i', 's']) && !has(&["--in", "--split"]),
+        // Both name a program it runs (actionlint's usage.md).
+        "actionlint" => !has(&["-shellcheck", "-pyflakes", "--shellcheck", "--pyflakes"]),
+        // prettier's cli.md: it prints unless it is to write.
+        "prettier" => !has(&["--write", "-w", "--plugin", "--config"]),
+        "gh" => match args.first().map(String::as_str) {
+            // GET unless a method or a field says otherwise (gh's `api.go`).
+            Some("api") => !has(&["-x", "--method", "-f", "--field", "--raw-field", "--input"]),
+            Some("pr" | "issue" | "workflow" | "search" | "browse" | "label") => true,
+            Some("run") => args.get(1).is_none_or(|a| a != "download"),
+            _ => false,
+        },
         "git" => {
             // `-C <folder>` and `--no-pager` before the subcommand; any other
             // global option is no plain read. `-c <name>=<value>` folds to
@@ -490,6 +610,7 @@ pub(super) fn in_shell(
     text: &Text,
     ctx: &OpenCtx,
     powershell: bool,
+    repository: bool,
 ) -> Later {
     let cmds = &text.cmds[..];
     let mut kept: Vec<&'static str> = Vec::new();
@@ -523,7 +644,7 @@ pub(super) fn in_shell(
         let w = command_words(c);
         let head = w.first().map(String::as_str).unwrap_or("");
         let hits = |word: &str| -> Vec<&'static str> {
-            let mut out = Vec::new();
+            let mut out = globbed(word);
             for p in parts(word) {
                 if !whole.is_empty() || p != word {
                     out.extend(named(&readings(p)));
@@ -538,6 +659,9 @@ pub(super) fn in_shell(
             accounted.push(e);
             keep(e);
         }
+        // A shell start file read into the shell it is for.
+        let starts = matches!(head, "source" | ".") && w.len() == 2 && text.sure;
+        let sources = copied(w);
         let set = w.first().is_some_and(|w| assignment(w).is_some()) || head == "for";
         let fine = if c.comment {
             // A comment runs nothing where bash sees one too.
@@ -546,19 +670,36 @@ pub(super) fn in_shell(
             // What it is used for is the rest of the line's to say.
             line_reads
         } else {
-            reads(i)
+            reads(i) || (starts && c.outs.is_empty())
         };
-        let text_only = super::shell::carried(w);
-        let carries = |k: usize| text.sure && !fed_on(i) && text_only.get(k) == Some(&true);
+        let skipped = c.words.len() - w.len();
+        let carries =
+            |k: usize| text.sure && !fed_on(i) && c.text_only.get(skipped + k) == Some(&true);
         let words = w.iter().enumerate().map(|(k, x)| (k, x, carries(k)));
         for (k, word, carried) in words.chain(c.ins.iter().map(|x| (1, x, false))) {
             // The program's own name is no path it was given, unless it is one.
             if k == 0 && !word.contains('/') && !set {
                 continue;
             }
+            // What a copy reads is not written; its name in the new folder may
+            // be one of the list.
+            let source = sources
+                .as_ref()
+                .filter(|(from, _)| text.sure && from.contains(&k));
+            if let Some((_, to)) = source {
+                let name = word
+                    .trim_end_matches('/')
+                    .rsplit('/')
+                    .next()
+                    .unwrap_or(word);
+                let there = format!("{}/{name}", to.trim_end_matches('/'));
+                if !(there.starts_with("/tmp/") || there.starts_with("/var/tmp/")) {
+                    hits(&there).into_iter().for_each(&mut keep);
+                }
+            }
             for e in hits(word) {
                 accounted.push(e);
-                if !fine && !carried {
+                if !fine && !carried && source.is_none() {
                     keep(e);
                 }
             }
@@ -566,7 +707,8 @@ pub(super) fn in_shell(
                 let last = parts(word).last().unwrap_or(word);
                 let last = last.trim_end_matches("/.").trim_end_matches('/');
                 let last = last.rsplit('/').next().unwrap_or(last);
-                if let Some((_, e)) = HOLDERS.iter().find(|(h, _)| *h == last) {
+                let own = |h: &str| h == last && !(repository && h == ".git");
+                if let Some((_, e)) = HOLDERS.iter().find(|(h, _)| own(h)) {
                     keep(e);
                 }
             }
@@ -581,6 +723,41 @@ pub(super) fn in_shell(
         }
     }
     Later { kept }
+}
+
+/// A package manager removing derm or one of its plugins.
+pub(super) fn removes_derm(cmds: &[Simple]) -> Option<String> {
+    cmds.iter().find_map(|c| {
+        let w = super::shell::program_words(&c.words);
+        let plain: Vec<&str> = w
+            .iter()
+            .map(String::as_str)
+            .filter(|x| !x.starts_with('-') && !matches!(*x, "sudo" | "doas"))
+            .collect();
+        let head = command_base(plain.first()?);
+        let verbs: &[&str] = match head {
+            "brew" | "port" => &["uninstall", "remove", "rm", "unlink"],
+            "apt" | "apt-get" | "dnf" | "yum" | "zypper" | "aptitude" => {
+                &["remove", "purge", "autoremove", "erase", "rm"]
+            }
+            "apk" | "pkg" => &["del", "delete", "remove"],
+            "npm" | "pnpm" | "yarn" | "bun" => &["uninstall", "remove", "rm", "un", "unlink", "r"],
+            "pip" | "pip3" | "pipx" | "cargo" => &["uninstall"],
+            "pi" => &["remove", "uninstall"],
+            "claude" | "gemini" | "codex" | "qwen" => &["uninstall", "remove", "disable"],
+            _ => return None,
+        };
+        let at = plain.iter().position(|x| verbs.contains(x))?;
+        let ours = |x: &&str| {
+            let x = x.rsplit(['/', ':']).next().unwrap_or(x);
+            let x = x.split('@').next().unwrap_or(x);
+            x == "derm" || x.starts_with("derm-")
+        };
+        plain[at + 1..]
+            .iter()
+            .any(ours)
+            .then(|| format!("{head} {}", plain[at]))
+    })
 }
 
 /// A command that changes a home, or a folder above one, as a whole: derm's
@@ -705,6 +882,7 @@ mod tests {
             &read,
             &OpenCtx::default(),
             false,
+            false,
         )
         .kept
     }
@@ -741,6 +919,7 @@ mod tests {
             "cat .gitlab-ci.yml | sort | head",
             "cat .gitlab-ci.yml 2>/dev/null",
             "git diff --oneline .gitlab-ci.yml",
+            ". .bashrc",
         ] {
             assert!(kept(t).is_empty(), "{t}: {:?}", kept(t));
         }
@@ -755,7 +934,6 @@ mod tests {
             "cat .gitlab-ci.yml | (sh)",
             "find .github/workflows -name x -delete",
             "sudo cat .gitlab-ci.yml",
-            ". .bashrc",
             "sh -c 'echo x > .gitlab-ci.yml'",
             "python3 -c \"open('.gitlab-ci.yml','w')\"",
             "cat x > '.gitlab-ci.yml'",

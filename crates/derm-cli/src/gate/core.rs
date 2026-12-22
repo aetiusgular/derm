@@ -494,6 +494,15 @@ pub(super) fn decide_call_inner(
             let (permission, why) = super::open::linked_reason(entry);
             answer.action = Action::Ask;
             answer.name_reason(permission, why);
+        } else if let Some(entry) = is_shell_tool(tool)
+            .then(|| super::open::linked_later(call, &shell_text, env))
+            .flatten()
+        {
+            answer.action = Action::Ask;
+            answer.name_reason(
+                policy::permission_of(policy::Step::RunsLaterPath),
+                format!("the command writes through a link to a file that runs later ({entry})"),
+            );
         }
     }
     // Research note CP item 2: a folder a shell command deletes in or
@@ -588,7 +597,7 @@ pub fn install_events(
     decision: Action,
     chat: &str,
 ) -> Vec<AdapterEvent> {
-    if !is_shell_tool(&answer.normalized_tool) {
+    if !is_shell_tool(&answer.normalized_tool) || super::open::unread(answer) {
         return Vec::new();
     }
     let Ok(raw) = input_text_for(&answer.normalized_tool, &call.tool_input) else {
