@@ -54,16 +54,19 @@ AUTO = [("plain", "ruff check --select E,F,W,B --line-length 130 scripts/auto te
                   "tests/vm/*.sh"),
         ("plain", "shellcheck -S warning -x -s bash tests/vm/steps/*.sh"),
         ("unittest", "GIT_ALLOW_PROTOCOL=file DERM_AUTO_TEST=1 python -m unittest discover -s tests/auto -t tests/auto")]
-# Of those, what only a later ci.yml names: a commit whose own does not name it
-# has no such file, and is not asked for it. The log says so.
-LATER = {"python3 scripts/auto/ci/test_bridge_mac.py"}
+# Of those, what older commits have not: the file each runs. With neither the
+# file nor ci.yml's step a commit is not asked for it, and the log says so; a
+# file there that ci.yml does not run is drift (M1).
+LATER = {"python3 scripts/auto/ci/test_bridge_mac.py": "scripts/auto/ci/test_bridge_mac.py"}
 # ci.yml's steps that only read a command's output: the job each is in, the
-# command here, and the test that must have run and passed in it. Held by its
+# command here, the test that must have run and passed in it, and the test's
+# file: asked for when ci.yml has the step or the tree the file. Held by its
 # text as NOT_HERE's blocks are, so the test's name is that text's.
 SEEN = {
     "model seam (its unit test ran) [3df1e30ef055]": (
         "rust", "cargo test --workspace --no-fail-fast",
-        "run::user::macos::model_seam_core::tests::only_a_loopback_url_is_taken_and_it_replaces_the_tap"),
+        "run::user::macos::model_seam_core::tests::only_a_loopback_url_is_taken_and_it_replaces_the_tap",
+        "crates/derm-cli/src/run/user/macos/model_seam_core.rs"),
 }
 # ci.yml's steps these do not run as written: the job each is in, and why. A
 # block is held by its text too: [the start of its sha256, comments left out]
@@ -124,7 +127,7 @@ def drift(text, jobs, plan):
     for job in jobs:
         runs = {c for _, c in plan}
         have = runs | {s for s, (own, _) in NOT_HERE.items() if own == job}
-        have |= {s for s, (own, cmd, _) in SEEN.items() if own == job and cmd in runs}
+        have |= {s for s, (own, cmd, *_) in SEEN.items() if own == job and cmd in runs}
         steps = ci_steps(text, job)
         out += [f"{job}: {s}" for s in steps if s not in have] if steps else [f"{job}: no steps read from ci.yml"]
     return out
@@ -287,6 +290,7 @@ def main(step, src):
         ci = f.read()
     named = {(job, s) for job in jobs for s in ci_steps(ci, job)}
     missing = drift(ci, jobs, plan) + [x for x in [None if suite else node_drift(ci)] if x]
+    there = {f for f in [*LATER.values(), *(x[3] for x in SEEN.values())] if os.path.lexists(f"{src}/{f}")}
     try:
         why = prepare(src, suite)
     except (OSError, subprocess.CalledProcessError) as e:
@@ -294,16 +298,32 @@ def main(step, src):
     if why:
         log(f"FAIL: not settled: {why}")
         return 1
-    for cmd in [c for _, c in plan if c in LATER - {s for _, s in named}]:
-        log(f"not in this commit's ci.yml, so not run: {cmd}")
-        plan = [x for x in plan if x[1] != cmd]
-    bad = run_all(plan, as_gate, [(cmd, test) for s, (job, cmd, test) in SEEN.items() if (job, s) in named])
+    dropped, left, seen = [], 0, []
+    for cmd in [c for _, c in plan if c in LATER and c not in {s for _, s in named}]:
+        if LATER[cmd] in there:
+            dropped.append(LATER[cmd])
+        else:
+            log(f"not in this commit's ci.yml, so not run: {cmd} (nor is its file there)")
+            plan, left = [x for x in plan if x[1] != cmd], left + 1
+    for s, (job, cmd, test, file) in SEEN.items():
+        if (job, s) in named or (job in jobs and file in there):
+            seen.append((cmd, test))
+        elif job in jobs:
+            log(f"not in this commit's ci.yml, so not asked for: {s} (nor is its file there)")
+            left += 1
+    for s, (job, _) in NOT_HERE.items():
+        if job in jobs and (job, s) not in named:
+            log(f"CI's own step is not in this commit's ci.yml: {job}: {s}")
+    bad = run_all(plan, as_gate, seen)
     for x in missing:
         log(f"FAIL: ci.yml runs what this step does not: {x}")
-    if bad or missing:
-        log(f"FAIL: {len(bad)} of {len(plan)} commands failed, {len(missing)} of ci.yml's not covered")
+    for x in dropped:
+        log(f"FAIL: {x} is in the tree and ci.yml does not run it")
+    if bad or missing or dropped:
+        log(f"FAIL: {len(bad)} of {len(plan)} commands failed, {len(missing)} of ci.yml's not covered, "
+            f"{len(dropped)} dropped from it")
         return 1
-    log(f"PASS: {len(plan)} of {len(plan)} commands")
+    log(f"PASS: {len(plan)} of {len(plan)} commands" + (f", {left} left out" if left else ""))
     return 0
 
 
