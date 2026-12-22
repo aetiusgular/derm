@@ -468,7 +468,7 @@ fn the_standard_tier_is_named_as_derm_run_s_never_written() {
     let mut names: Vec<String> = walk(&home);
     names.sort();
     #[cfg(unix)]
-    assert_eq!(names, [".derm", ".derm/policy.json"]);
+    assert_eq!(names, [".derm", ".derm/mode.json", ".derm/policy.json"]);
     #[cfg(not(unix))]
     assert!(names.is_empty(), "{names:?}");
 }

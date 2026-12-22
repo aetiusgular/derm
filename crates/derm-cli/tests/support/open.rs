@@ -249,7 +249,7 @@ impl Serve {
     pub fn answer(&mut self, call: &Value, answer: &Value, yes: bool) {
         let said = if yes { "allow" } else { "deny" };
         let got =
-            self.ask(json!({"op": "approve", "call": call, "answer": answer, "canAsk": true}));
+            self.ask(json!({"op": "approve", "call": call, "answer": answer, "canAsk": true, "terminal": true}));
         if got["kind"] != "harness" {
             assert_eq!(got["kind"], said, "{got}");
             return;

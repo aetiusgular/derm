@@ -590,3 +590,64 @@ fn under_srt_only_a_mode_file_bound_in_counts() {
         "a mode file bound in: {bound}"
     );
 }
+
+/// Leaving the open mode takes the `asks.json` that came with it along, and
+/// says so; one the person wrote stays.
+#[test]
+fn leaving_the_mode_takes_setups_own_asks_file_along() {
+    let ours = "{\"version\":1,\"askFallback\":\"harness\"}\n";
+    for name in ["workspace-write", "read-only", "strict"] {
+        let p = Person::new();
+        setup(&p, "open");
+        let asks = p.home.join(".derm/asks.json");
+        assert_eq!(std::fs::read_to_string(&asks).unwrap(), ours);
+        let said = setup(&p, name);
+        assert!(!asks.exists(), "{said}");
+        assert!(said.contains("asks.json: removed"), "{said}");
+        assert_eq!(json_at(&p, "mode.json"), None);
+        for theirs in [
+            "{\"version\": 1, \"askFallback\": \"harness\"}\n",
+            "{\"version\":1,\"askFallback\":\"refuse\"}\n",
+        ] {
+            let p = Person::open();
+            p.derm_file("asks.json", theirs);
+            let said = setup(&p, name);
+            let left = std::fs::read_to_string(p.home.join(".derm/asks.json")).unwrap();
+            assert_eq!(left, theirs, "{said}");
+        }
+        // Not left the open mode: nothing of it to take back.
+        let p = Person::new();
+        p.derm_file("policy.json", &preset(&p, "strict").to_string());
+        p.derm_file("asks.json", ours);
+        setup(&p, name);
+        assert_eq!(json_at(&p, "policy.json"), Some(preset(&p, name)));
+        assert!(p.home.join(".derm/asks.json").exists());
+    }
+}
+
+/// `asks.json` goes first: where it cannot be removed the mode and the policy
+/// stay as they were.
+#[test]
+fn the_asks_file_goes_before_the_mode_file() {
+    let p = Person::new();
+    setup(&p, "open");
+    let said = setup(&p, "strict");
+    let asks = said.find("asks.json: removed").expect(&said);
+    assert!(asks < said.find("policy.json: the strict preset").expect(&said));
+}
+
+#[test]
+fn init_says_how_to_be_asked() {
+    let p = Person::new();
+    let said = on_a_terminal(&p, &["init"], &format!("yes\n{}", "\n".repeat(10)));
+    let line = "run `derm setup` to be asked in the agent's own prompt";
+    assert!(said.contains(line), "{said}");
+    // And it does: the policy kept, the one question answered with Return.
+    let said = setup(&p, "");
+    assert_eq!(
+        json_at(&p, "asks.json").unwrap()["askFallback"],
+        "harness",
+        "{said}"
+    );
+    is_open(&p, &said);
+}

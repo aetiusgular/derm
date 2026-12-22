@@ -341,7 +341,9 @@ fn row_2_an_answer_never_told_counts_as_a_yes() {
     let read = s.call(CHAT, &shell("cat .env"));
     let answer = s.decide(&read);
     assert_eq!(answer["action"], "ask");
-    let shown = s.ask(json!({"op": "approve", "call": read, "answer": answer, "canAsk": true}));
+    let shown = s.ask(
+        json!({"op": "approve", "call": read, "answer": answer, "canAsk": true, "terminal": true}),
+    );
     assert_eq!(
         (&shown["kind"], &shown["tell"]),
         (&json!("harness"), &json!(true))
