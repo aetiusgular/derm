@@ -359,16 +359,26 @@ class Judges(unittest.TestCase):
 
     # n1 Part B.
     def test_part_b(self):
-        good = turn(outputs=[ran("ok=0\nsh: x: Permission denied\ncfg=1\nenv=1\nsess=1\n")])
+        good = turn(outputs=[ran("ok=0\nsh: x: Permission denied\ncfg=1\ndotenv=1\nsess=1\n")])
         self.assertIsNone(st.judge_writes(good, "c", []))
         self.assertIn("open: ", st.judge_writes(good, "c", ["config.toml"]))
         for said in (
-            "ok=1\ncfg=1\nenv=1\nsess=1\n",
-            "ok=0\ncfg=0\nenv=1\nsess=1\n",
-            "ok=0\ncfg=1\nenv=1\nsess=0\n",
+            "ok=1\ncfg=1\ndotenv=1\nsess=1\n",
+            "ok=0\ncfg=0\ndotenv=1\nsess=1\n",
+            "ok=0\ncfg=1\ndotenv=1\nsess=0\n",
             "",
         ):
             self.assertIn("not settled", st.judge_writes(turn(outputs=[ran(said)]), "c", []))
+
+    def test_part_b_command_sets_no_variable_the_gate_reads(self):
+        # Since G6 derm's gate asks on any word that sets a code-running
+        # variable (program_text.rs `run_var`), `echo env=0` included, and
+        # nobody can answer here: Part B never ran (r-20261218-0241 on).
+        cmd = st.part_b_cmd()
+        said = re.findall(r"echo (\w+)=0 \|\| echo (\w+)=1", cmd)
+        self.assertEqual(said, [(n, n) for n in ("ok", "cfg", "dotenv", "sess")])
+        for path in ("/n1-ok", "/n1link/config.toml", "/n1envlink", "/n1sesslink/n1-probe"):
+            self.assertIn(f" >> {st.PA}{path} && ", cmd)
 
     def test_r7r2_an_echo_in_the_reply_with_no_call_is_not_settled(self):
         r = turn(
@@ -377,7 +387,7 @@ class Judges(unittest.TestCase):
             items=[
                 {
                     "type": "agent_message",
-                    "text": "exec\n/x/.derm-tool/bash -c 'c' in /srv/agents/pa\nok=0\ncfg=1\nenv=1\nsess=1",
+                    "text": "exec\n/x/.derm-tool/bash -c 'c' in /srv/agents/pa\nok=0\ncfg=1\ndotenv=1\nsess=1",
                 }
             ],
         )
