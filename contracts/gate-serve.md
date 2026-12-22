@@ -47,6 +47,8 @@ The co-process goes on its own decision, never on the plugin's text (review AI-7
 
 `gate::core::resolve_ask` through the daemon's approver: `kind` is `allow`, `deny`, or `harness` (show the host's own prompt; only when `canAsk` and the person's `~/.derm/asks.json` has `askFallback: "harness"`, which the co-process reads itself, never from the plugin's `answer`; the reply then has `"ownPrompt": true`, and a plugin takes a `harness` without it, an older derm's, as a deny). The `decide` reply carries `"ownPrompt": true` when that file opts in, for a plugin that cannot wait for `approve` (Cline). The reply comes within the answer's `askTimeoutSeconds` plus 5 s. derm-pi keeps its own `ctx.ui.confirm` and its input freeze (case 88): it asks `approve` with `canAsk: true`, and on `harness` shows its prompt over the frozen input.
 
+In the open mode (`~/.derm/mode.json`) a `harness` reply to Pi or oh-my-pi also has `"tell": true`: the gate goes on what the person answers at the host's own prompt (a secret read marks the chat, a host is no longer new). The plugin then sends `record` for the call with `decision` `allow` or `deny`; with `"record": false` in it nothing is posted (`"posted": 0`), for a plugin that keeps its own records. An answer never told counts as a yes at the next `decide` or at the end of input.
+
 ### 2.3 `event`
 
 ```

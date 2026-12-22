@@ -753,7 +753,8 @@ export async function decide(s: GateServe, call: Call, record = true): Promise<A
   return answerOf(await s.request("decide", { call, ...(record ? {} : { record: false }) }));
 }
 
-export type AskKind = { kind: "allow" | "deny" | "harness"; reason: string; recorded?: boolean };
+/** `tell`: the gate goes on the answer at the host's own prompt, so say it with `record`. */
+export type AskKind = { kind: "allow" | "deny" | "harness"; reason: string; recorded?: boolean; tell?: boolean };
 
 /** `approve`: an ask through the daemon's approver; anything unreadable is a deny. */
 export async function approve(s: GateServe, call: Call, answer: Answer, canAsk: boolean, record = true): Promise<AskKind> {
@@ -765,11 +766,11 @@ export async function approve(s: GateServe, call: Call, answer: Answer, canAsk: 
     return { kind: "deny", reason: `${typeof r.reason === "string" ? r.reason : "derm asks"}; no one answered in derm, and the derm this plugin runs is older than the plugin: update derm, then answer in \`derm watch --approve\`` };
   }
   const kind = r.kind === "allow" || r.kind === "harness" ? r.kind : "deny";
-  return { kind, reason: typeof r.reason === "string" ? r.reason : "", ...(r.recorded === true ? { recorded: true } : {}) };
+  return { kind, reason: typeof r.reason === "string" ? r.reason : "", ...(r.recorded === true ? { recorded: true } : {}), ...(kind === "harness" && r.tell === true ? { tell: true } : {}) };
 }
 
 /** `record`: the outcome a plugin settled on; never throws (records are best effort). */
-export async function record(s: GateServe, call: Call, answer: Answer, decision: "allow" | "ask" | "deny", extra: { label?: string; via?: string; reason?: string; installs?: boolean; wait?: boolean } = {}): Promise<void> {
+export async function record(s: GateServe, call: Call, answer: Answer, decision: "allow" | "ask" | "deny", extra: { label?: string; via?: string; reason?: string; installs?: boolean; wait?: boolean; record?: false } = {}): Promise<void> {
   try {
     await s.request("record", { call, answer, decision, ...extra });
   } catch {

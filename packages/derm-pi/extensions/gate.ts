@@ -49,7 +49,7 @@ import { deepFreeze } from "../src/freeze.ts";
 import { harnessId } from "../src/harness.ts";
 import { inputTextFor } from "../src/input-text.ts";
 import { ownedByTrusted } from "../src/owner.ts";
-import { approve, decide, ownHome, rejected, ServeUnavailable, sharedServe, unavailable, type Call, type GateServe } from "../src/serve/client.ts";
+import { approve, decide, ownHome, record, rejected, ServeUnavailable, sharedServe, unavailable, type Call, type GateServe } from "../src/serve/client.ts";
 import {
   DECISION_CHANNEL,
   type DecisionNotice,
@@ -259,15 +259,20 @@ export function createGate(options: GateOptions = {}) {
           announce({ ...base, toolNameNormalized: normalized, decision: "ask_reject", reason: r.reason, ...(r.kind === "deny" ? own(r) : {}) });
           return block(r.kind === "allow" ? "the input changed while you were asked, so the call is refused" : r.reason);
         }
-        const outcome = await askUser(ctx, `derm: allow ${normalized}?`, cardMessage(event.toolName, d.reason, d.askTimeoutSeconds, inputText), d.askTimeoutSeconds * 1000);
+        const card = await askUser(ctx, `derm: allow ${normalized}?`, cardMessage(event.toolName, d.reason, d.askTimeoutSeconds, inputText), d.askTimeoutSeconds * 1000);
+        // A yes counts only for the input the card showed.
+        const outcome = card === "yes" && inputTextFor(normalized, event.input) !== inputText ? "changed" : card;
+        // The open mode goes on this answer: a secret read marks the chat, a
+        // host is no longer new. The co-process keeps no record of it; the
+        // notice is Pi's, as before.
+        if (r.tell === true) await record(s, call, d, outcome === "yes" ? "allow" : "deny", { record: false });
         switch (outcome) {
-          case "yes":
+          case "changed":
             // With the freeze off (`pi.freezeInput`) the input could still
-            // change; a yes counts only for the text the card showed.
-            if (inputTextFor(normalized, event.input) !== inputText) {
-              announce({ ...base, toolNameNormalized: normalized, decision: "reject", reason: "input changed while asking" });
-              return block("the input changed while you were asked, so the call is refused");
-            }
+            // change.
+            announce({ ...base, toolNameNormalized: normalized, decision: "reject", reason: "input changed while asking" });
+            return block("the input changed while you were asked, so the call is refused");
+          case "yes":
             announce({ ...base, toolNameNormalized: normalized, decision: "ask_accept", reason: d.reason });
             return undefined;
           case "timeout":
