@@ -1,0 +1,485 @@
+"""scripts/auto/open-replay.py: Pi's recorded calls through a real derm, counts
+only. The session lines have the shape of Pi 1.4.0's docs/session-format.md and
+docs/message-types.md (written here, not recorded from a Pi).
+
+The replays need bubblewrap and a debug derm with the open mode: DERM_BIN, else
+target/debug/derm. Without them those tests are skipped; DERM_REPLAY_MUST_RUN=1
+makes that a failure. The home is in target/, not in /tmp: a home there would
+make every path in it a temp path."""
+
+import contextlib
+import importlib.util
+import io
+import json
+import os
+import re
+import shutil
+import signal
+import stat
+import subprocess
+import sys
+import tempfile
+import time
+import unittest
+from pathlib import Path
+from unittest import mock
+
+HERE = Path(__file__).resolve().parent
+REPO = HERE.parent.parent
+SCRIPT = REPO / "scripts" / "auto" / "open-replay.py"
+DERM = os.environ.get("DERM_BIN") or str(REPO / "target" / "debug" / "derm")
+CANARY = "zqcanary"
+
+_spec = importlib.util.spec_from_file_location("open_replay", SCRIPT)
+R = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(R)
+
+
+def bwrap_works():
+    try:
+        return subprocess.run([R.BWRAP, "--ro-bind", "/", "/", "/bin/true"], capture_output=True).returncode == 0
+    except OSError:
+        return False
+
+
+def need(ok, why):
+    if os.environ.get("DERM_REPLAY_MUST_RUN") == "1":
+        return lambda f: f
+    return unittest.skipUnless(ok, why)
+
+
+needs_bwrap = need(bwrap_works(), "no bubblewrap here")
+needs_derm = need(bwrap_works() and os.access(DERM, os.X_OK), "no derm binary or no bubblewrap here")
+
+
+class ReplayCase(unittest.TestCase):
+    def setUp(self):
+        base = REPO / "target" / "open-replay-tests"
+        base.mkdir(parents=True, exist_ok=True)
+        self.root = Path(tempfile.mkdtemp(dir=base))
+        self.addCleanup(shutil.rmtree, self.root, ignore_errors=True)
+        self.home = self.root / "home"
+        self.project = self.home / "work" / "proj"
+        self.project.mkdir(parents=True)
+        (self.home / ".derm").mkdir(mode=0o700)
+        (self.home / ".derm" / "mine").write_text("mine\n")
+        self.sessions = self.home / ".pi" / "agent" / "sessions"
+        self.n = 0
+
+    def session(self, calls, cwd=None, day="2026-12-19", header=None, extra=()):
+        """One session file; a call is (tool, input) or (tool, input, {options})."""
+        self.n += 1
+        folder = self.sessions / "--home-x--"
+        folder.mkdir(parents=True, exist_ok=True)
+        stamp = day + "T20:%02d:%02d.000Z"
+        head = {"type": "session", "version": 3, "id": "chat-%d" % self.n, "timestamp": stamp % (0, 0),
+                "cwd": str(cwd or self.project), **(header or {})}
+        lines = [json.dumps(head)]
+        for i, (tool, given, *opts) in enumerate(calls):
+            o = opts[0] if opts else {}
+            cid = "call_%d_%d" % (self.n, i)
+            at = o.get("at") or stamp % (1 + i // 60, i % 60)
+            lines.append(json.dumps({"type": "message", "id": "a%07d" % i, "parentId": None, "timestamp": at, "message": {
+                "role": "assistant", "api": "x", "provider": "x", "model": "m", "usage": {}, "timestamp": 1,
+                "stopReason": o.get("stop", "toolUse"),
+                "content": [{"type": "text", "text": "t"},
+                            {"type": "toolCall", "id": cid, "name": tool, "arguments": given}]}}))
+            if "result" in o or "error" in o or "nested" in o:
+                m = {"role": "toolResult", "toolCallId": cid, "toolName": tool, "isError": "error" in o, "timestamp": 1,
+                     "content": [{"type": "text", "text": o.get("error", o.get("result", ""))}]}
+                if "nested" in o:
+                    m["nestedCalls"] = {"calls": o["nested"], "complete": True}
+                lines.append(json.dumps({"type": "message", "id": "r%07d" % i, "parentId": None, "timestamp": at, "message": m}))
+        path = folder / ("%s_%d.jsonl" % (day, self.n))
+        path.write_text("\n".join([*lines, *extra]) + "\n")
+        return path
+
+    def run_script(self, *args, derm=DERM, home=True):
+        words = [sys.executable, str(SCRIPT), str(derm), *(["--test-home", str(self.home)] if home else []), *args]
+        p = subprocess.run(words, capture_output=True, text=True, timeout=300)
+        return p.returncode, p.stdout, p.stderr
+
+    def counts(self, *args, **kw):
+        """The first number pair of each line, by its label, for the open mode's part."""
+        code, out, err = self.run_script(*args, **kw)
+        self.assertEqual((code, err), (0, ""), out)
+        found = {}
+        for line in out.splitlines():
+            m = re.match(r"^ *(.*?)(?: {2,}|: )(\d+(?:\.\d+)?)%?(?: +(\d+(?:\.\d+)?)%?)?$", line)
+            if m:
+                found.setdefault(re.sub(r" {2,}", " | ", m.group(1)),
+                                 float(m.group(2)) if m.group(3) is None else (float(m.group(2)), float(m.group(3))))
+        return found
+
+
+class Reading(ReplayCase):
+    """What is read from a session file: no derm needed."""
+
+    def read(self, first="2026-12-19", last="2026-12-20"):
+        a = R.arguments(["x", "--from", first, "--to", last])
+        zone, dt = R.pacific(), R.datetime
+        counts = R.collections.Counter()
+        start = dt.datetime.combine(a.first, dt.time(), zone).timestamp()
+        end = dt.datetime.combine(a.last + dt.timedelta(days=1), dt.time(), zone).timestamp()
+        return R.read_sessions(str(self.sessions), start, end, counts), counts
+
+    def test_the_range_is_pacific_and_earlier_calls_only_build_state(self):
+        self.session([("bash", {"command": "1"}, {"at": "2026-12-19T07:59:59.000Z"}),
+                      ("bash", {"command": "2"}, {"at": "2026-12-19T08:00:00.000Z"}),
+                      ("bash", {"command": "3"}, {"at": "2026-12-21T07:59:59.000Z"}),
+                      ("bash", {"command": "4"}, {"at": "2026-12-21T08:00:00.000Z"})])
+        chats, _ = self.read()
+        self.assertEqual([(c["input"]["command"], c["in"]) for c in chats[0]["calls"]],
+                         [("1", False), ("2", True), ("3", True)])
+
+    def test_calls_the_gate_never_saw_are_left_out(self):
+        self.session([("bash", {}, {"stop": "aborted"}), ("bash", {}, {"stop": "length"}),
+                      ("nope", {}, {"error": "Tool nope not found"}),
+                      ("edit", {}, {"error": 'Validation failed for tool "edit":\n x'}),
+                      ("bash", {"command": "ls"}, {"error": "Blocked by derm: no"})])
+        chats, counts = self.read()
+        self.assertEqual(counts["never"], 4)
+        self.assertEqual([c["refused"] for c in chats[0]["calls"]], [True])
+
+    def test_nested_codemode_calls_follow_their_parent(self):
+        nested = [{"id": "n1", "name": "read", "arguments": {"path": "a"}, "status": "ok"},
+                  {"id": "n2", "name": "bash", "argumentsBytes": 9, "status": "ok"}]
+        self.session([("codemode", {"code": "x"}, {"nested": nested}), ("ls", {})])
+        chats, counts = self.read()
+        self.assertEqual([c["tool"] for c in chats[0]["calls"]], ["codemode", "read", "ls"])
+        self.assertEqual(counts["nested"], 1)
+
+    def test_a_forks_copied_calls_are_counted_once(self):
+        self.session([("ls", {}, {"at": "2026-12-19T19:00:00.000Z"}), ("ls", {})], header={"parentSession": "/x.jsonl"})
+        chats, counts = self.read()
+        self.assertEqual((len(chats[0]["calls"]), counts["copied"]), (1, 1))
+
+    def test_broken_lines_and_files_are_counted(self):
+        self.session([("ls", {})], extra=["{broken", "[]", '{"type":"message","message":7}', "\ufffd"])
+        (self.sessions / "none.jsonl").write_text('{"type":"message"}\n')
+        chats, counts = self.read()
+        self.assertEqual((len(chats), counts["lines"], counts["files-bad"]), (1, 3, 1))
+
+
+class Words(unittest.TestCase):
+    """Only the script's own words get out."""
+
+    def test_say_takes_numbers_and_listed_words_only(self):
+        for bad in (CANARY, "/etc/passwd", None, ["bash"], {"a": 1}):
+            with contextlib.redirect_stdout(io.StringIO()) as out:
+                with self.assertRaises(ValueError):
+                    R.say("one", bad, 1)
+            self.assertEqual(out.getvalue(), "")
+
+    def test_nothing_else_in_the_script_prints(self):
+        text = SCRIPT.read_text()
+        self.assertEqual(len(re.findall(r"\bprint\(", text)), 1)
+        self.assertIsNone(re.search(r"sys\.std(out|err)\.write|\btraceback\b|logging|print_help|\bwarn", text))
+
+    def test_a_row_is_always_a_listed_one(self):
+        for reason, row in (
+                ("secrets, input names a secret path (.env)", "1 names a secret path"),
+                ("network, taint: reaches a.example for the first time after a secret read (the chat's", R.ROWS[7]),
+                ("network, taint: reaches a host derm cannot read after a secret read (the", R.ROWS[8]),
+                ("command changes a home folder: `rm`; recorded, not asked: no rule", R.ROWS[9]),
+                ("command changes a path derm cannot read: `>`", R.ROWS[10]),
+                ("derm itself, input names a control file (.derm/)", R.ROWS[12]),
+                ("files that run later, input names a control file (.git/config)", R.ROWS[15]),
+                ("files that run later, the file really is a file that runs later (.npmrc)", R.ROWS[16]),
+                ("rule bash derm setup", R.ROWS[14]), ("no rule", "policy: no rule for the tool"),
+                (CANARY + " a secret path (x)", "other reason"), ("", "other reason")):
+            self.assertEqual(R.row_of(reason, None), row, reason)
+
+    def test_a_program_is_a_listed_one_or_other(self):
+        def of(command, row="1 names a secret path", reason=""):
+            return R.program_of({"tool": "bash", "input": {"command": command}}, row, reason)
+        self.assertEqual(of("cd x && FOO=1 sudo /usr/bin/git push"), "git")
+        self.assertEqual(of("cat .env; curl x", "2 new host after a secret read"), "curl")
+        self.assertEqual(of("./%s.sh --x" % CANARY), "other")
+        self.assertEqual(of("x", "3 destroys", "command changes a home folder: `rm`"), "rm")
+        self.assertEqual(of("x", "3 destroys", "command changes a home folder: `%s`" % CANARY), "other")
+
+    def test_the_memory_index_ask_is_derm_pis(self):
+        self.assertTrue(R.names_memory_index("write", {"path": "a/../memory//INDEX.md"}, "/x"))
+        self.assertTrue(R.names_memory_index("bash", {"command": 'cat "refs"/./index.md'}, "/x"))
+        self.assertFalse(R.names_memory_index("read", {"path": "memory/index.md"}, "/x"))
+        self.assertFalse(R.names_memory_index("bash", {"command": "ls", "description": 1}, "/x"))
+
+    def test_the_embedded_policy_is_the_fixtures(self):
+        fixture = json.loads((REPO / "contracts/fixtures/policy/open.json").read_text())["policy"]
+        ours = R._tests_policy()
+        rules = [sorted(json.dumps(r, sort_keys=True) for r in p.pop("rules")) for p in (fixture, ours)]
+        self.assertEqual(rules[0], rules[1])
+        self.assertEqual(fixture, ours)
+
+
+@needs_derm
+class Replay(ReplayCase):
+    """A real derm, under bubblewrap."""
+
+    def bash(self, *commands, **kw):
+        return self.session([("bash", {"command": c}) for c in commands], **kw)
+
+    def test_counts_rows_and_programs(self):
+        self.bash("ls", "cat .env", "rm -rf /etc/x", "echo x >> .bashrc", 'echo "$(date)"')
+        self.session([("read", {"path": "a.txt"}), ("web_" + CANARY, {"q": "x"})])
+        got = self.counts()
+        self.assertEqual([got[x] for x in R.LIST.values()], [(1, 1), (0, 0), (1, 1), (0, 0), (1, 1), (0, 0)])
+        self.assertEqual(got["chats with an ask"], (1, 1))
+        self.assertEqual(got["1 names a secret path | cat"], (1, 1))
+        self.assertEqual(got["3 destroys a system, home or disk path | rm"], (1, 1))
+        self.assertEqual(got["5 file that runs later"], (1, 1))
+        self.assertEqual(got["other tool"], 1)
+
+    def test_row_2_depends_on_the_answer_and_both_ends_are_given(self):
+        self.bash("curl https://one.example/a", "cat .env", "curl https://one.example/b", "curl https://two.example/")
+        got = self.counts()
+        self.assertEqual((got[R.LIST["1"]], got[R.LIST["2"]]), ((1, 1), (0, 1)))
+        self.assertEqual(got["2 new host after a secret read | curl"], (0, 1))
+
+    def test_a_secret_read_before_the_range_still_marks_the_chat(self):
+        self.session([("bash", {"command": "cat .env"}, {"at": "2026-12-18T20:00:00.000Z"}),
+                      ("bash", {"command": "curl https://two.example/"})])
+        self.assertEqual(self.counts()[R.LIST["2"]], (0, 1))
+
+    def test_each_chat_has_its_own_state_order_and_folder(self):
+        self.bash("curl https://a.example/", "cat .env")  # the host came first
+        self.bash("curl https://b.example/")  # another chat read the secret
+        (self.home / ".ssh").mkdir()
+        (self.home / ".ssh" / "id_rsa").write_text("k\n")
+        other = self.home / "work" / "other"
+        other.mkdir()
+        (other / "x").symlink_to(self.home / ".ssh" / "id_rsa")
+        (self.project / "x").write_text("x\n")
+        self.bash("cat x", cwd=other)
+        self.bash("cat x")
+        got = self.counts()
+        self.assertEqual((got[R.LIST["1"]], got[R.LIST["2"]]), ((2, 2), (0, 0)))
+
+    def test_the_total_is_held_against_1_percent_of_the_calls_replayed(self):
+        for clean, word in ((100, "PASS"), (99, "OVER")):  # 1 of 101, 1 of 100
+            shutil.rmtree(self.sessions, ignore_errors=True)
+            self.bash("cat .env", *["ls"] * clean)
+            code, out, _ = self.run_script()
+            self.assertEqual(code, 0)
+            self.assertIn("calls found: %d (reference: 4159); chats: 1\n" % (clean + 1), out)
+            self.assertRegex(out, r"TOTAL: 1 to 1 asks of %d calls, .*\): %s\n" % (clean + 1, word))
+
+    def test_the_real_home_is_the_home(self):
+        # Only a derm that takes `~` for this home finds the link's target.
+        (self.home / ".ssh").mkdir()
+        (self.home / ".ssh" / "id_rsa").write_text("k\n")
+        (self.home / "notes").symlink_to(self.home / ".ssh" / "id_rsa")
+        (self.home / "plain").write_text("p\n")
+        self.bash("cat ~/notes", "cat %s/notes" % self.home, "cat ~/plain")
+        self.assertEqual(self.counts()["1 link to a secret path"], (2, 2))
+
+    def test_a_folder_that_is_gone_is_put_back_empty_and_not_on_disk(self):
+        gone = self.home / "old" / "tree"
+        (self.home / "real").symlink_to(self.home / ".ssh" / "id_rsa")
+        (self.home / ".ssh").mkdir()
+        (self.home / ".ssh" / "id_rsa").write_text("k\n")
+        self.bash("ls", "cat ../../real", cwd=gone)
+        self.bash("ls", cwd="/%s-gone/x" % CANARY)
+        self.session([("read", {"path": "a.txt"}, {"result": "text"})], cwd=gone)
+        got = self.counts()
+        self.assertEqual(got["errors (Pi would refuse the call)"], (0, 0))
+        self.assertEqual(got["1 link to a secret path"], (1, 1))  # its neighbours are still there
+        self.assertEqual(got["chats whose folder is gone (put back empty)"], 3)
+        self.assertFalse(gone.parent.exists())
+
+    def test_nothing_in_the_home_changes_and_nothing_is_left(self):
+        def tree():
+            return {str(p): (p.lstat().st_mtime_ns, p.lstat().st_mode, p.lstat().st_size) for p in self.home.rglob("*")}
+        self.bash("cat .env", "touch %s" % (self.project / "made"), "rm -rf %s" % self.project)
+        before, tmp = tree(), set(os.listdir("/tmp"))
+        self.counts("--compare-preset", "workspace-write")
+        self.assertEqual(tree(), before)
+        self.assertEqual([n for n in set(os.listdir("/tmp")) - tmp if n.startswith("open-replay-")], [])
+
+    def test_a_home_with_no_derm_folder(self):
+        shutil.rmtree(self.home / ".derm")
+        self.bash("cat .env")
+        self.assertEqual(self.counts()[R.LIST["1"]], (1, 1))
+        self.assertFalse((self.home / ".derm").exists())
+
+    def test_a_daemon_in_the_home_is_never_reached(self):
+        import socket
+        folder = self.home / ".derm" / "run" / "derm"
+        folder.mkdir(parents=True, mode=0o700)
+        here = os.getcwd()
+        os.chdir(folder)  # a socket's path is short
+        self.addCleanup(os.chdir, here)
+        s = socket.socket(socket.AF_UNIX)
+        self.addCleanup(s.close)
+        s.bind("daemon.sock")
+        s.listen(1)
+        s.settimeout(0.1)
+        (self.home / ".derm" / "policy.json").write_text('{"version":1,"rules":[]}')
+        self.bash("cat .env", "ls", "curl https://a.example/")
+
+        def tree():
+            return {str(p): (p.lstat().st_mtime_ns, p.lstat().st_mode, p.lstat().st_size) for p in self.home.rglob("*")}
+        before = tree()
+        self.counts("--compare-preset", "workspace-write")
+        self.assertEqual(tree(), before)
+        with self.assertRaises(TimeoutError):
+            s.accept()
+
+    def test_the_older_preset_beside_it(self):
+        self.bash('echo "$(date)"', "ls")
+        code, out, _ = self.run_script("--compare-preset", "workspace-write")
+        self.assertEqual(code, 0)
+        older = out.split("== workspace-write, for comparison ==")[1]
+        self.assertRegex(older, r"shell text derm cannot read +1\n")
+
+    def test_the_private_file(self):
+        self.bash("cat .env # " + CANARY, "ls")
+        out = self.root / "asked"
+        code, text, _ = self.run_script("--list-private", str(out))
+        self.assertEqual(code, 0)
+        self.assertIn("PRIVATE", text)
+        self.assertNotIn(CANARY, text)
+        self.assertEqual(stat.S_IMODE(out.stat().st_mode), 0o600)
+        rows = [json.loads(x) for x in out.read_text().splitlines()]
+        self.assertEqual([r["input"]["command"] for r in rows], ["cat .env # " + CANARY])
+        code, text, err = self.run_script("--list-private", str(out))
+        self.assertEqual((code, text), (1, ""))
+        self.assertIn("is there already", err)
+
+    def test_no_canary_gets_out(self):
+        c = CANARY
+        cwd = self.home / ("dir-" + c)
+        cwd.mkdir()
+        bad = "\ud800" + c
+        calls = [("bash", {"command": x}) for x in (
+            "cat %s/.env" % c, "curl https://%s.example/%s" % (c, c), "rm -rf /etc/" + c, "%s --x > /etc/%s" % (c, c),
+            "cat ~/.ssh/%s" % c, "derm setup " + c, "git -c core.hooksPath=/tmp/%s commit" % c, "echo %s | sh" % c)]
+        calls += [("bash", {"command": bad}), ("bash", {"command": c * 200000}), ("bash", c), ("bash", [c]), ("bash", None),
+                  (c, {c: c}), ("mcp__%s__delete_repo" % c, {c: [c]}), ("read", {"path": c + "/é.txt"}, {"result": c}),
+                  ("write", {"path": ".github/workflows/%s.yml" % c, "content": c}), ("write", {c: c}), ("edit", {"path": 7}),
+                  ("apply_patch", {"input": "*** Begin Patch\n*** Add File: .husky/%s\n+x\n*** End Patch" % c}),
+                  ("codemode", {"code": c}, {"nested": [{"id": c, "name": c, "arguments": {c: c}, "error": c, "status": c}]}),
+                  ("ls", {"path": c}, {"error": "Blocked by derm: " + c})]
+        deep = {}
+        for _ in range(90):
+            deep = {c: deep}
+        calls.append(("bash", {"command": "ls", c: deep}))
+        extra = ["{%s" % c, '"%s"' % c, '{"type":"message","message":{"role":"assistant","content":"%s"}}' % c,
+                 '{"type":"message","timestamp":"%s","message":{"role":"assistant","content":[{"type":"toolCall",'
+                 '"name":"%s"}]}}' % (c, c), "[" * 100000 + c]
+        path = self.session(calls, cwd=cwd, header={"id": c + "/../" + c}, extra=extra)
+        path.rename(path.with_name(c + ".jsonl"))
+        self.session([("ls", {})], cwd=c)  # no absolute folder
+        self.session([("ls", {})], header={"cwd": {c: c}, "id": [c]})
+        (self.sessions / ("dir" + c + ".jsonl")).mkdir()
+        for args in ((), ("--compare-preset", "workspace-write"), ("--compare-derm", DERM)):
+            code, out, err = self.run_script(*args)
+            self.assertEqual((code, err), (0, ""), out)
+            self.assertNotIn(c, out.lower())
+            self.assertNotIn(str(self.root), out)
+            self.assertOnlyKnownWords(out)
+            self.assertRegex(out, r"errors \(Pi would refuse the call\) +[1-9]")
+
+    def assertOnlyKnownWords(self, out):
+        known = set(re.findall(r"[^\s\d]+", " ".join(R.WORDS)))
+        known |= set(re.findall(r"[^\s\d]+", " ".join(re.sub(r"\{[^}]*\}", " ", t) for t in R.TEXT.values())))
+        for word in re.findall(r"[^\s]+", out):
+            bare = re.sub(r"\d+(\.\d+)?", "", word)
+            self.assertTrue(word in known or bare in known or bare in ("", "%", ";", "--", "--,", ","), word)
+
+    def test_ctrl_c_removes_everything(self):
+        for _ in range(12):
+            self.bash(*["cat .env"] * 150)
+        before = set(os.listdir("/tmp"))
+        p = subprocess.Popen([sys.executable, str(SCRIPT), DERM, "--test-home", str(self.home)], stdout=subprocess.PIPE,
+                             stderr=subprocess.PIPE, text=True)
+        self.addCleanup(p.kill)
+        until = time.monotonic() + 60
+        while p.stdout.readline().strip() != "== open mode ==":
+            self.assertLess(time.monotonic(), until)
+        time.sleep(0.5)
+        made = [n for n in set(os.listdir("/tmp")) - before if n.startswith("open-replay-")]
+        self.assertEqual(len(made), 1)
+        p.send_signal(signal.SIGINT)
+        out, err = p.communicate(timeout=30)
+        self.assertEqual((p.returncode, err.strip()), (130, R.TEXT["stop-signal"]))
+        self.assertFalse(os.path.exists("/tmp/" + made[0]))
+        left = subprocess.run(["pgrep", "-f", "gate serve --agent pi"], capture_output=True, text=True).stdout.split()
+        mine = [x for x in left if made[0] in Path("/proc", x, "mountinfo").read_text()]
+        self.assertEqual(mine, [])
+
+
+@needs_bwrap
+class Errors(ReplayCase):
+    """A stand-in for a derm that fails, with a canary in all it says: the
+    replies' shapes are contracts/gate-serve.md's."""
+
+    def fake(self, body):
+        path = self.root / "derm"
+        path.write_text("#!%s -I\nimport json, os, sys\nC = %r\n" % (sys.executable, CANARY) + body)
+        path.chmod(0o755)
+        return path
+
+    GOOD_START = """
+if sys.argv[1] == "setup":
+    sys.exit("no preset " + C)
+os.makedirs(os.environ["HOME"] + "/.derm/local", exist_ok=True)
+n = 0
+for line in sys.stdin:
+    r = json.loads(line)
+    a = {"id": r["id"], "ok": True, "action": "allow", "normalizedTool": C, "reason": C, "error": C, "permission": C}
+    if r["op"] == "decide" and r["call"]["chat"] != "probe":
+        n += 1
+        BODY
+    print(json.dumps(a), flush=True)
+"""
+
+    def test_a_derm_that_refuses_dies_or_talks_nonsense(self):
+        self.session([("bash", {"command": CANARY})] * 3)
+        for body, kind in (('a = {"id": r["id"], "ok": False, "error": C}', "derm refused the request"),
+                           ("sys.stderr.write(C); sys.exit(C)", "derm stopped"),
+                           ("print(C, flush=True)", "derm stopped"),
+                           ("a['action'] = C", "derm refused the request"),
+                           ("a['id'] = C", "derm stopped")):
+            code, out, err = self.run_script(derm=self.fake(self.GOOD_START.replace("BODY", body)))
+            self.assertEqual((code, err), (0, ""), body)
+            self.assertNotIn(CANARY, out)
+            self.assertRegex(out, r"%s +3 +3\n" % kind, body)
+
+    def test_an_unknown_reason_is_other(self):
+        self.session([("bash", {"command": CANARY})])
+        body = "a['action'] = 'ask'; a['reason'] = 'secrets, ' + C + ': `' + C + '`'"
+        code, out, _ = self.run_script(derm=self.fake(self.GOOD_START.replace("BODY", body)))
+        self.assertEqual(code, 0)
+        self.assertNotIn(CANARY, out)
+        self.assertRegex(out, r"other reason +other +1 +1\n")
+
+    def test_a_derm_that_does_not_start_or_uses_another_home_stops_the_replay(self):
+        self.session([("ls", {})])
+        for body in ("sys.exit(C)", self.GOOD_START.replace("os.makedirs", "str").replace(", exist_ok=True", "")):
+            code, out, err = self.run_script(derm=self.fake(body))
+            self.assertEqual((code, out, err.strip()), (1, "", R.TEXT["stop-probe"]))
+
+    def test_an_error_of_the_scripts_own_names_no_data(self):
+        with mock.patch.object(R, "work", side_effect=RuntimeError(CANARY)), \
+                mock.patch.object(R.os, "nice"), mock.patch.object(R.signal, "signal"), \
+                contextlib.redirect_stderr(io.StringIO()) as err:
+            hook, mask = sys.unraisablehook, os.umask(0o022)
+            try:
+                self.assertEqual(R.main(["x", "--test-home", str(self.home)]), 1)
+            finally:
+                sys.unraisablehook = hook
+                os.umask(mask)
+        self.assertIn("RuntimeError", err.getvalue())
+        self.assertNotIn(CANARY, err.getvalue())
+
+    def test_wrong_arguments_are_not_repeated(self):
+        for args in (["--" + CANARY], ["--from", CANARY], ["--jobs", CANARY], ["--sessions", "/" + CANARY]):
+            code, out, err = self.run_script(*args)
+            self.assertEqual((code, out), (1, ""))
+            self.assertNotIn(CANARY, err)
+
+
+if __name__ == "__main__":
+    unittest.main()
