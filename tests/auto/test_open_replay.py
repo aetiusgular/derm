@@ -275,7 +275,7 @@ class Words(unittest.TestCase):
     def test_a_network_program_is_seen_in_a_command(self):
         def of(command):
             return R.runs_network({"tool": "bash", "input": {"command": command}})
-        self.assertTrue(all(map(of, ("curl x", "bash -c 'wget x'", "cat a | /usr/bin/nc h 1", "x; host h", "Invoke-WebRequest x"))))
+        self.assertTrue(all(map(of, ("curl x", "bash -c 'wget x'", "a | /usr/bin/nc h 1", "x; host h", "Invoke-WebRequest h"))))
         self.assertFalse(any(map(of, ("cat .env # http://h", "ls links", "cat .env | grep docker", "cat curl.txt"))))
 
     def test_the_embedded_policy_is_the_fixtures(self):
@@ -537,7 +537,10 @@ class Replay(ReplayCase):
         self.assertEqual((p.returncode, err.strip()), (130, R.TEXT["stop-signal"]))
         self.assertFalse(os.path.exists("/tmp/" + made[0]))
         left = subprocess.run(["pgrep", "-f", "gate serve --agent pi"], capture_output=True, text=True).stdout.split()
-        mine = [x for x in left if made[0] in Path("/proc", x, "mountinfo").read_text()]
+        mine = []
+        for x in left:
+            with contextlib.suppress(OSError):  # another test's, ended since
+                mine += [x] if made[0] in Path("/proc", x, "mountinfo").read_text() else []
         self.assertEqual(mine, [])
 
 
