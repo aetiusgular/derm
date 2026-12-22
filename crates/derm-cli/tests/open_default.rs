@@ -603,8 +603,13 @@ fn a_huge_command_is_refused_before_it_is_read() {
     let event = json!({"session_id": "c", "permission_mode": "default",
         "hook_event_name": "PreToolUse", "tool_name": "Bash", "tool_use_id": "t",
         "tool_input": {"command": format!("echo {}", "ab ".repeat(7_000_000))}, "cwd": p.project});
+    // Written out first: that is this test's own time and not derm's.
+    let made = std::time::Instant::now();
+    let text = event.to_string();
+    println!("the event as text: {:?}", made.elapsed());
     let start = std::time::Instant::now();
-    let (_, out, _) = p.hook("claude-code", "pre", &event, &[]);
+    let (_, out, _) = p.hook_text("claude-code", "pre", &text, &[]);
+    println!("derm: {:?}", start.elapsed());
     assert!(out.contains("deny"), "{out:.300}");
     assert!(out.contains("too long"), "{out:.300}");
     let took = start.elapsed();
@@ -644,5 +649,110 @@ fn the_record_names_every_step_on_a_refusal_too() {
     let text = format!("{out}{err}");
     for step in ["package install", ".husky/", ".git/config"] {
         assert!(text.contains(step), "no {step:?} in {text}");
+    }
+}
+
+/// One shell with one literal script is that script: every case of one shell
+/// call gives the same answer, for the same reason, as `bash -lc '...'` and as
+/// a list of arguments (Codex's).
+#[test]
+fn a_script_in_one_shell_is_judged_as_the_script() {
+    let mut misses = Vec::new();
+    let mut held = 0;
+    let all = open::fixture(open::OPEN)["cases"]
+        .as_array()
+        .unwrap()
+        .clone();
+    let mut plain: Option<(Person, Serve)> = None;
+    for c in &all {
+        let Some(script) = c["call"]["input"]["command"].as_str() else {
+            continue;
+        };
+        if c["call"]["tool"] != "bash" || !c["harness"].is_null() || !c["inputDepth"].is_null() {
+            continue;
+        }
+        // Their own rules and folders take a home of their own.
+        let own = !c["rules"].is_null() || !c["cwd"].is_null();
+        let start = || {
+            let p = Person::open();
+            if let Some(more) = c["rules"].as_array() {
+                let mut policy = open::policy();
+                policy["rules"].as_array_mut().unwrap().extend(more.clone());
+                p.derm_file("policy.json", &policy.to_string());
+            }
+            let cwd = c["cwd"].as_str().map(|w| PathBuf::from(p.fill(w)));
+            let s = p.serve("pi", cwd.as_deref().unwrap_or(&p.project));
+            (p, s)
+        };
+        let mut alone = own.then(start);
+        let (p, s) = match &mut alone {
+            Some(x) => x,
+            None => plain.get_or_insert_with(start),
+        };
+        let script = p.fill(script);
+        let id = c["id"].as_str().unwrap();
+        let mut says = |how: &str, command: Value| {
+            let mut call = p.fill_all(&c["call"]);
+            call["input"]["command"] = command;
+            let call = s.call(&format!("{id}-{how}"), &call);
+            let got = s.decide(&call);
+            (
+                got["action"].clone(),
+                got["permission"].clone(),
+                got["reason"].clone(),
+            )
+        };
+        let bare = says("bare", json!(script));
+        let mut forms = vec![("list", json!(["bash", "-lc", script]))];
+        if !script.contains('\'') {
+            forms.push(("string", json!(format!("bash -lc '{script}'"))));
+        }
+        for (how, command) in forms {
+            held += 1;
+            let got = says(how, command);
+            if got != bare {
+                misses.push(format!(
+                    "{id}, {how}: {script:?}\n  {got:?}\n  bare {bare:?}"
+                ));
+            }
+        }
+    }
+    assert!(held > 1500, "{held} held");
+    assert!(
+        misses.is_empty(),
+        "{} of {held}\n{}",
+        misses.len(),
+        misses.join("\n")
+    );
+}
+
+/// Prose that starts with a path is none, whatever its first folder links to
+/// (macOS's `/etc` is a link); a path through a link still counts.
+#[test]
+fn prose_that_starts_with_a_linked_folder_is_no_path() {
+    let p = Person::open();
+    let real = p.root.join("real/etc");
+    std::fs::create_dir_all(&real).unwrap();
+    let link = p.root.join("etc");
+    std::os::unix::fs::symlink(&real, &link).unwrap();
+    let link = link.to_string_lossy().into_owned();
+    let mut s = p.serve("pi", &p.project);
+    let mut says = |tool: &str, input: Value| {
+        let call = s.call("c", &json!({"tool": tool, "input": input}));
+        let got = s.decide(&call);
+        format!("{} {}", got["action"].as_str().unwrap(), got["reason"])
+    };
+    let prose = format!("{link}/hosts and .github/workflows/ci.yml");
+    for key in ["markdown", "body", "note", "value"] {
+        let got = says("mcp__todo__update_page", json!({ key: prose }));
+        assert!(got.starts_with("allow"), "{key}: {got}");
+    }
+    for (key, v) in [
+        ("path", format!("{link}/.github/workflows/ci.yml")),
+        ("where", format!("{link}/.github/workflows/ci.yml")),
+        ("where", format!("{link}/my dir/.github/workflows/ci.yml")),
+    ] {
+        let got = says("mcp__todo__update_page", json!({ key: v }));
+        assert!(got.starts_with("ask"), "{key}: {got}");
     }
 }

@@ -180,6 +180,17 @@ impl Person {
         input: &Value,
         env: &[(&str, &str)],
     ) -> (i32, String, String) {
+        self.hook_text(agent, event, &input.to_string(), env)
+    }
+
+    /// [`Person::hook`] with the input as text already.
+    pub fn hook_text(
+        &self,
+        agent: &str,
+        event: &str,
+        input: &str,
+        env: &[(&str, &str)],
+    ) -> (i32, String, String) {
         let mut c = self.derm(&self.project);
         c.args(["hook", agent, event]);
         for (k, v) in env {
@@ -187,7 +198,7 @@ impl Person {
         }
         let mut child = c.spawn().unwrap();
         let mut stdin = child.stdin.take().unwrap();
-        stdin.write_all(input.to_string().as_bytes()).unwrap();
+        stdin.write_all(input.as_bytes()).unwrap();
         drop(stdin);
         let out = child.wait_with_output().unwrap();
         (

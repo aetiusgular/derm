@@ -591,3 +591,19 @@ fn a_refusal_names_what_would_answer_and_not_the_daemon() {
         run.1
     );
 }
+
+/// A skill or an agent folder may have any name.
+#[test]
+fn a_skill_named_as_a_folder_that_is_not_read_is_read() {
+    for name in ["venv", ".venv", "node_modules", "site-packages"] {
+        for at in ["skills/{}/SKILL.md", "agents/{}/a.md"] {
+            let p = person();
+            put(
+                &p,
+                &format!("{HOME}/.claude/{}", at.replace("{}", name), HOME = "{HOME}"),
+                FRONT,
+            );
+            claude_code_says(&p, "deny");
+        }
+    }
+}
