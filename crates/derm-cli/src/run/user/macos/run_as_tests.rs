@@ -169,6 +169,9 @@ fn run_as_runs_only_the_installers_programs() {
         vec!["/usr/bin/security", "default-keychain", "-d", "user"],
         vec!["/usr/bin/security", "show-keychain-info", KC],
         vec![ROOT_DERM, "agents", "macos-probe"],
+        // G2b PA-3 (changed assertion, recorded): Codex's forced
+        // preferences, read as the account.
+        vec![ROOT_DERM, "agents", "macos-codex-prefs"],
     ];
     let want: Vec<Vec<String>> = ok.iter().map(|v| s(v)).collect();
     assert_eq!(allowed_argvs(HOME), want);

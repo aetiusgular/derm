@@ -66,21 +66,34 @@ pub(crate) struct ProfileSpec<'a> {
     /// program, is not walled by Seatbelt, are NF; the sweep's `bootout`
     /// at the next idle start and M1 step 8 cover it).
     pub account_home: &'a str,
+    /// G2a line 6: the chat's daemon bridge folder,
+    /// `<MAC_BRIDGES>/<person uid>/<chat part>-<16 hex>`, when it has one.
+    /// The profile then admits one connect, to `<folder>/daemon.sock`, by
+    /// its literal path, and denies reads of every other chat's bridge
+    /// folder (the bridge note section 5 (A)); the helper checked the folder.
+    pub bridge: Option<&'a str>,
 }
+
+/// The macOS bridge base, root's, with one folder per person under it
+/// (`/private/var/lib/derm/bridges/<uid>`, 0711, the person's; made by
+/// `packaging/macos/agent-user/install.sh`). `derm_core::owner::BRIDGES` on
+/// macOS and `run::user::bridge::BASE_ROOT` there name the same folder.
+pub(crate) const MAC_BRIDGES: &str = "/private/var/lib/derm/bridges";
 
 /// The profile's SBPL text (contract C7), srt 0.0.81's base
 /// (`generateSandboxProfile`, `macos-sandbox-utils.js:753-1045`) with
 /// derm's walls, in this order, since the last matching rule wins (srt
 /// `:665-690`, `:683`; I): `(deny default)`; process, Mach, sysctl and
-/// device rules as srt's (process info, signals and the task port only
-/// `(target same-sandbox)`); POSIX shm and semaphores closed, then the
+/// device rules as srt's (process info and signals only `(target
+/// same-sandbox)`, and no task port: G2b decisions 39 and 49); POSIX shm and semaphores closed, then the
 /// chat's own `/derm-<chat>` prefix; Unix sockets inside the write roots
 /// only; loopback outbound to each given port by `(remote ip
 /// "localhost:<port>")`; reads allowed but `deny_read`; writes in the write
 /// roots, the store and the pty; then, after every allow, the account
 /// home's write deny with its carve-outs (RCHK6-2), the store gate in
 /// `require-all` (C-1 (c)), the store's rename guard and the `launchctl`
-/// exec deny. No `(allow file*` after the home deny (RCHK7-3). `Err` for a
+/// exec deny, with the four task-port denies ([`TASK_PORT_DENIES`]) before
+/// it. No `(allow file*` after the home deny (RCHK7-3). `Err` for a
 /// path that is not plain and absolute, a chat id outside `[A-Za-z0-9_-]`,
 /// port 0, a store outside the account home, or a write root that is the
 /// home itself or its `Library`.
@@ -89,3 +102,4 @@ pub(crate) fn chat_profile(spec: &ProfileSpec<'_>) -> Result<String, String> {
 }
 
 mod profile;
+pub(crate) use profile::{AFTER_EVERY_ALLOW, TASK_PORT_DENIES};

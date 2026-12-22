@@ -83,6 +83,9 @@ impl Host for NoDrop {
     fn lstat(&self, path: &str) -> Option<Stat> {
         self.0.lstat(path)
     }
+    fn lstat_checked(&self, path: &str) -> Result<Option<Stat>, String> {
+        self.0.lstat_checked(path)
+    }
     fn read(&self, path: &str) -> Option<String> {
         self.0.read(path)
     }
@@ -705,6 +708,9 @@ fn n4_a_failed_registry_write_takes_out_the_person_record_it_just_wrote() {
         fn lstat(&self, path: &str) -> Option<Stat> {
             self.0.lstat(path)
         }
+        fn lstat_checked(&self, path: &str) -> Result<Option<Stat>, String> {
+            self.0.lstat_checked(path)
+        }
         fn read(&self, path: &str) -> Option<String> {
             self.0.read(path)
         }
@@ -863,4 +869,117 @@ fn m12_an_install_again_of_a_whole_account_names_no_undo() {
         assert_eq!(said.code, 1, "case {i}: {said:?}");
         assert!(said.err.join("\n").contains("undo it first"), "case {i}");
     }
+}
+
+/// G2a item 5 (review L3): an install again reads the deny lines as the
+/// programs do. A line with `\r\n`, or `at.deny`'s last line with no
+/// newline, does not count as derm's line, so the account is not whole.
+#[test]
+fn e5b_an_install_again_reads_the_deny_lines_as_the_programs_do() {
+    for (file, text) in [
+        ("/usr/lib/cron/cron.deny", "Guest\nderm-max\r\n"),
+        ("/usr/lib/cron/at.deny", "derm-max"),
+    ] {
+        let mut h = mac();
+        assert_eq!(install_max(&Env::good(), &mut h).code, 0);
+        h.files.insert(file.into(), text.into());
+        let said = install_max(&Env::good(), &mut h);
+        assert_eq!(said.code, 1, "{file} {text:?}: {said:?}");
+    }
+}
+
+/// G2a item 5 (E5 (b)): a crontab left for the account's name, or an `at`
+/// job left for its uid, refuses the install before any change: cron finds
+/// the user by the file's name, so it would run for the new account.
+#[test]
+fn e5b_an_install_refuses_a_crontab_or_job_left_for_the_name_or_uid() {
+    let mut h = mac();
+    h.put("/usr/lib/cron/tabs/derm-max", file(0, 0o600));
+    let said = install_max(&Env::good(), &mut h);
+    assert_eq!(said.code, 1, "{said:?}");
+    let err = said.err.join("\n");
+    assert!(
+        err.contains("/usr/lib/cron/tabs/derm-max") && err.contains("nothing changed"),
+        "{err}"
+    );
+    assert!(read_registry(&h).unwrap().is_none(), "no registry");
+    assert!(!h.calls.iter().any(|c| c.contains("sysadminctl")));
+
+    let mut h = mac();
+    h.put(
+        "/usr/lib/cron/jobs",
+        super::super::apply::tests::dir(1, 0o755),
+    );
+    h.put("/usr/lib/cron/jobs/a0000101c9101b", file(601, 0o700));
+    let said = install_max(&Env::good(), &mut h);
+    assert_eq!(said.code, 1, "{said:?}");
+    assert!(
+        said.err
+            .join("\n")
+            .contains("/usr/lib/cron/jobs/a0000101c9101b"),
+        "{said:?}"
+    );
+}
+
+/// G2a item 5, review M1: an install that cannot read `tabs/<name>`, the
+/// `jobs/` folder or one job refuses before any change, naming the path and
+/// the error. Only "not found" means nothing is left for the name or uid.
+#[test]
+fn e5b_m1_an_install_refuses_when_it_cannot_read_the_crontab_or_jobs() {
+    const EPERM: &str = "Operation not permitted (os error 1)";
+    let jobs = "/usr/lib/cron/jobs";
+    for path in [
+        "/usr/lib/cron/tabs/derm-max",
+        jobs,
+        "/usr/lib/cron/jobs/a0000101c9101b",
+    ] {
+        let mut h = mac();
+        h.put(jobs, super::super::apply::tests::dir(1, 0o755));
+        // Another uid's job: readable, it holds nothing back.
+        h.put("/usr/lib/cron/jobs/a0000101c9101b", file(602, 0o700));
+        h.denied.insert(path.into(), EPERM.into());
+        let said = install_max(&Env::good(), &mut h);
+        assert_eq!(said.code, 1, "{path}: {said:?}");
+        let err = said.err.join("\n");
+        assert!(
+            err.contains(path)
+                && err.contains("Operation not permitted")
+                && err.contains("nothing changed"),
+            "{path}: {err}"
+        );
+        assert!(read_registry(&h).unwrap().is_none(), "{path}: no registry");
+        assert!(
+            !h.calls.iter().any(|c| c.contains("sysadminctl")),
+            "{path}: no account made"
+        );
+    }
+}
+
+/// G2a item 5, review round 2 R2-N1: `other_rules` lists `sudoers.d`
+/// through `Host::list_dir`, which since review round 1's M1 refuses on an
+/// error that is not "not found". An install that cannot read `sudoers.d`
+/// refuses before any change, naming the folder and the error, rather than
+/// reading it as holding no other person's rule.
+#[test]
+fn e5b_r2_n1_an_install_refuses_when_it_cannot_read_sudoers_d() {
+    let mut h = mac();
+    h.denied.insert(
+        SUDOERS_D.into(),
+        "Operation not permitted (os error 1)".into(),
+    );
+    let said = install_max(&Env::good(), &mut h);
+    assert_eq!(said.code, 1, "{said:?}");
+    let err = said.err.join("\n");
+    assert!(
+        err.contains(SUDOERS_D)
+            && err.contains("Operation not permitted")
+            && err.contains("nothing changed"),
+        "{err}"
+    );
+    assert!(read_registry(&h).unwrap().is_none(), "no registry");
+    assert!(
+        !h.calls.iter().any(|c| c.contains("sysadminctl")),
+        "no account made"
+    );
+    assert!(h.writes.is_empty(), "nothing written: {:?}", h.writes);
 }

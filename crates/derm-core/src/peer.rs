@@ -43,6 +43,18 @@ pub fn pidfd_of(stream: &UnixStream) -> Option<std::os::fd::OwnedFd> {
     os::pidfd(stream.as_raw_fd())
 }
 
+/// The audit token's pid and pid version of the process that **now**
+/// holds the peer socket's `last_pid` (macOS `LOCAL_PEERTOKEN`: XNU
+/// `xnu-12377.121.6` `bsd/kern/uipc_usrreq.c:902-935` takes
+/// `proc_find(last_pid)`, then `task_info(TASK_AUDIT_TOKEN)`; `EINVAL`, so
+/// `None` here, when no process holds that pid). Read it twice around a
+/// walk of the pid's ancestry and require the same pair, so the process did
+/// not change under the walk (G2a line 6, bridge note section 5 (A)). It
+/// cannot tell a pid reused before the first read. `None` off macOS.
+pub fn token_of(stream: &UnixStream) -> Option<(u32, u32)> {
+    os::token(stream.as_raw_fd())
+}
+
 /// Whether the process a pidfd names still exists. A pid read with
 /// `SO_PEERCRED` names that process only while it runs; once it has exited
 /// and been waited on, `pidfd_send_signal` fails with `ESRCH`
@@ -198,6 +210,10 @@ mod os {
     pub fn start_time(pid: u32) -> Option<u64> {
         let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
         parse_start_time(&stat)
+    }
+
+    pub fn token(_fd: i32) -> Option<(u32, u32)> {
+        None
     }
 
     pub fn pidfd(fd: i32) -> Option<std::os::fd::OwnedFd> {
@@ -396,6 +412,28 @@ mod os {
 
     pub fn pidfd(_fd: i32) -> Option<std::os::fd::OwnedFd> {
         None
+    }
+
+    /// `LOCAL_PEERTOKEN` (XNU `bsd/sys/un.h`: 0x006): an `audit_token_t`,
+    /// eight `u32`s, the pid at 5 and the pid version at 7
+    /// (`audit_token_to_pid`, `audit_token_to_pidversion`; V by run on
+    /// macOS 26.7.3 and 27.0.1, probe 3).
+    pub fn token(fd: i32) -> Option<(u32, u32)> {
+        const LOCAL_PEERTOKEN: libc::c_int = 0x006;
+        let mut t = [0u32; 8];
+        let mut len = std::mem::size_of_val(&t) as libc::socklen_t;
+        // SAFETY: `t` is 32 bytes and `len` says so; getsockopt writes at
+        // most that many.
+        let r = unsafe {
+            libc::getsockopt(
+                fd,
+                SOL_LOCAL,
+                LOCAL_PEERTOKEN,
+                t.as_mut_ptr().cast(),
+                &mut len,
+            )
+        };
+        (r == 0 && len as usize == std::mem::size_of_val(&t) && t[5] != 0).then_some((t[5], t[7]))
     }
 
     pub fn pidfd_alive(_pidfd: i32) -> bool {

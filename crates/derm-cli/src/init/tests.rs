@@ -933,6 +933,8 @@ fn fix1a_on_macos_inits_yes_prints_the_installer_line_through_adds_real_route_an
         lib_root: home.clone(),
         lib_owner: me,
         plans: home.join("plans"),
+        pins: vec![],
+        standins: &[],
     };
     let (mut out, mut err) = (Vec::new(), Vec::new());
     let mut asked = Asked;

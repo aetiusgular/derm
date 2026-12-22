@@ -664,6 +664,8 @@ fn b3r1_off_linux_the_verbs_go_to_the_macos_commands_on_its_host() {
         lib_root: d.0.clone(),
         lib_owner: me(),
         plans: d.0.join("plans"),
+        pins: vec![],
+        standins: &[],
     };
     let (mut out, mut err) = (Vec::new(), Vec::new());
     let mut y = Yes(false, 0);
@@ -2602,4 +2604,31 @@ fn f3b_linux_root_step_reads_at_most_each_size() {
     assert!(ROOT_STEP.contains(r#"[ -f "$src/$n" ] && [ ! -L "$src/$n" ]"#));
     assert!(!ROOT_STEP.contains("cp "), "{ROOT_STEP}");
     assert!(ROOT_STEP.contains("trap 'out 130' INT"));
+}
+
+/// G2b L-E fix 1 (review B F-7): `derm agents macos-ready` reaches the
+/// readiness table through `run`'s dispatch, in every build: this build's
+/// table, exit 0, nothing run; with a word more it is `derm agents`'s usage,
+/// which names the verb.
+#[cfg(unix)]
+#[test]
+fn g2b_e_macos_ready_prints_this_builds_table_and_usage_names_it() {
+    let st = setup("macos-ready", false);
+    let r = go(&st, &["macos-ready"], |_| {});
+    assert_eq!((r.code, r.err.as_str()), (0, ""), "{}", r.out);
+    assert_eq!(r.out, macos::off::THIS.table());
+    assert_eq!(
+        r.out
+            .lines()
+            .filter(|l| l.contains(": stage ") && (l.contains(", on (") || l.contains(", off (")))
+            .count(),
+        3,
+        "{}",
+        r.out
+    );
+    assert_eq!(sudo_log(&st), "", "nothing runs");
+    let r = go(&st, &["macos-ready", "claude-code"], |_| {});
+    assert_eq!(r.code, 2, "{}", r.out);
+    assert!(r.err.contains("derm agents macos-ready"), "{}", r.err);
+    assert!(USAGE.contains("derm agents macos-ready"), "{USAGE}");
 }

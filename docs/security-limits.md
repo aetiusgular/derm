@@ -81,3 +81,37 @@ If two Claude Code chats run on the same agent account at the same time, one can
 A Claude Code or Codex chat that another program drives does not start on an agent account. Your own Claude Code chats on an account are as before: a chat beside one can still leave an organization's settings file there, and derm sees it only at the next start.
 
 **What you can do.** Run one chat at a time on an agent account.
+
+## On a Mac agent account, a project's cache folder can hold tool settings that later chats run
+
+On macOS, a chat on an agent account cannot write its HOME. Each project has a cache folder instead, `<project>/cache`, beside the project's working folder, and every chat of the project can write it. derm points the chat's caches and tool homes there: `XDG_CACHE_HOME`, `XDG_STATE_HOME`, `XDG_DATA_HOME`, `npm_config_cache`, `PIP_CACHE_DIR`, `CARGO_HOME`, `RUSTUP_HOME`, `GOPATH`, `GOCACHE`, `GOMODCACHE`, `GEM_HOME` and `PYTHONUSERBASE`.
+
+Some tools read their own settings from these folders, or run code from them. A chat can leave, for example:
+
+- `CARGO_HOME/config.toml`, which can change what `cargo` runs;
+- `RUSTUP_HOME/settings.toml`, which chooses the Rust toolchain;
+- a `.pth` file under `PYTHONUSERBASE`, which Python can run when it starts;
+- a gem's plugin under `GEM_HOME`, which RubyGems loads.
+
+The folder stays from one chat to the next, so every later chat of the project reads what an earlier one left there, whatever its harness: a Codex chat can leave a file that a later Claude Code chat's approved command runs. The project's working folder is the same: its own settings (`.git/config`, `.git/hooks`, an `.npmrc`, `package.json` scripts, a Makefile) are written by its chats and read by later commands.
+
+What runs this way runs inside the chat's sandbox, as the agent account, with the reach any command in the chat already has. Another project's chats cannot read or write the folder, and derm's gate does not run through these tools.
+
+**What you can do.** Treat the cache folder as part of the project, as you treat its working folder. Before you approve a build, install or test command in a project, remember that an earlier chat of any harness may have changed what it runs.
+
+## On a Mac agent account, what derm does not wall off
+
+**macOS agent accounts are not ready** (agent accounts not ready yet; goal G2): this derm lifts no stage, so it makes no Mac agent account, signs none in and starts no chat on one, and the list below is what stays open once a stage lifts. An account chat starts only for the harnesses a build lifts, each G2b stage on its own yes: stage 1 Claude Code, stage 2 Codex, stage 3 Pi (which also needs derm's gate in a macOS account chat first). The numbers name the stages; they are not the order the stages lift in. `derm agents macos-ready` prints the table for the derm you run. In a chat on a Mac agent account, these stay open:
+
+- **Chats of one project see each other.** Every chat of a project runs as the same account, so a command in one chat can read another chat's process arguments, environment and open files. derm runs one project's chats at a time on an account, so what a chat can see this way is its own project's.
+- **DNS and ICMP are not held by the account's firewall.** The pf table keeps the account to loopback, but ICMP and the system's resolver are not covered, and a network extension in front of pf (a VPN client, say) may answer a DNS lookup. `derm run`'s start line says when DNS is open past pf.
+- **The harness's own process can carry its sign-in out.** In a chat, only `sandbox-exec` or the harness itself may run the harness program, so no other command can read the sign-in store through it. The harness's own process still reads the store, and what it does with what it read is held only by derm's gate on its tool calls.
+- **Codex's own edits.** Codex's `apply_patch` runs inside Codex itself, so it can write Codex's home (`.env`, `config.toml`) or move a sign-in file, and only derm's gate on its paths stands there, which lets a call through when it cannot ask you. Another chat of the same project can write Codex's `.env` in the moment between derm's check at the start and Codex's read of it.
+- **Codex's search of past sessions does not work:** it needs an `rg` program that the chat does not have.
+- **Managed settings that arrive during a chat are not seen.** derm refuses the start when Claude Code's or Codex's managed preferences are present, but one that arrives while a chat runs is read only at the next start.
+- **Claude Code's own `rg` can read the project's Claude Code config folder.** Claude Code runs its embedded `rg` as itself, which the rule above allows, so its Grep and Glob tools can read that folder, which no other command in the chat can.
+- **Claude Code's command shadows are gone.** The chat's shell snapshot folder is read-only, so Claude Code cannot save its `rg`, `find`, `grep`, `pkill` and `pgrep` shadows, and commands run the system's programs instead.
+- **A project's working folder and its cache folder hold tool settings that later chats run.** A chat can leave the working folder's `.git/config`, `.git/hooks`, an `.npmrc` or `package.json` scripts, and the cache folder's `CARGO_HOME/config.toml`, a `.pth` file or a gem's plugin; a later chat of the project, whatever its harness, runs them through the commands you approve. The cache folder's section above has the list.
+- **Tools that write the account's own temporary or cache folder fail.** `mktemp` with no template, or with `-t`, writes the folder `confstr(_CS_DARWIN_USER_TEMP_DIR)` names whatever `TMPDIR` says, and the chat's sandbox refuses it, as it refuses any tool that writes that folder or `_CS_DARWIN_USER_CACHE_DIR`'s. derm sets `TMPDIR` to the chat's own folder: `mktemp "$TMPDIR/x.XXXXXX"` and tools that read `TMPDIR` work. derm does not widen the sandbox for it.
+
+**What you can do.** Run one project's chats at a time on an account, keep an account's projects to work you would let any of its chats see, and answer derm's asks about paths in a Codex chat's own home with care.

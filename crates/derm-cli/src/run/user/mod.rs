@@ -54,12 +54,33 @@ pub(crate) mod anchor;
 pub(crate) mod bridge;
 #[cfg(target_os = "linux")]
 pub(crate) mod chat;
+/// G2b (design section 3.2, "Code location"): derm's gate words on Codex's
+/// line, OS-free, for Linux's account route and macOS's.
+#[cfg(unix)]
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+pub(crate) mod codex_gate;
+/// G2b PA-6 and PA-6b: a macOS account Codex chat's own Codex home, made
+/// ready as the account (its `.env` refusal, its project layers, its links
+/// into the store); the `.env` refusal is Linux's too.
+#[cfg(unix)]
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+pub(crate) mod codex_home;
 /// N-1 (d), review condition C-4: a project's own `.codex/config.toml`
-/// that reaches an account Codex chat's own domain stops its start.
-#[cfg(target_os = "linux")]
+/// that reaches an account Codex chat's own domain stops its start. G2b:
+/// on every Unix; the macOS helper reads the project layers as the account.
+#[cfg(unix)]
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 pub(crate) mod codex_project;
-#[cfg(target_os = "linux")]
-mod codex_words;
+/// G2b (design section 3.2, "Code location"): OS-free, so on every Unix;
+/// macOS reads Codex's driver words from here (PA-1) and L-B its gate words.
+#[cfg(unix)]
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+pub(crate) mod codex_words;
+/// G2b PA-1: the refusals of a driven chat on an agent account, one copy
+/// for Linux and macOS.
+#[cfg(unix)]
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+pub(crate) mod driven;
 /// The chat's Landlock domain (accounts lane L1). Declared here, not in
 /// `run/mod.rs`, which no lane owns; integration may move the line
 /// (`plans/parallel/acct_L1.md`, request L1-1).
@@ -80,6 +101,9 @@ mod pi_words;
 pub(crate) mod policy_file;
 #[cfg(target_os = "linux")]
 pub(crate) mod project;
+/// An account chat's sign-in route (case 283; G2b PA-10 on macOS).
+#[cfg(unix)]
+pub(crate) mod sign_in;
 pub(crate) mod slug;
 
 /// What `wrap_with` needs from `run_io` (lane V's request V-1).
@@ -162,6 +186,16 @@ pub fn bridge_refused() -> usize {
     0
 }
 
+/// G2a line 6: [`bridge::Bridge::counts`] of the open bridge, `None` with
+/// none: how its relay placed and dropped connections.
+pub fn bridge_counts() -> Option<serde_json::Value> {
+    #[cfg(unix)]
+    if let Ok(slot) = BRIDGE.lock() {
+        return slot.as_ref().map(bridge::Bridge::counts);
+    }
+    None
+}
+
 /// The agent account a chat will run as, decided once before the broker
 /// and the launch (lane L4's request R4: the broker needs it, and the
 /// trust files must be where the account can read them): `--account`, else
@@ -178,10 +212,7 @@ pub(crate) fn chat_account(
     // C34 (a): the variable does not take a named account's chat off its
     // account, where it would run with no domain at all.
     if let (true, Some(slug)) = (run_as_you(), flag) {
-        return Err((
-            1,
-            format!("{RUN_AS_VAR}=you runs a chat as you, and --account {slug} names an agent account; leave one out; not starting the harness"),
-        ));
+        return Err(run_as_you_beside(slug));
     }
     if boundary != "none" || run_as_you() {
         return Ok(None);
@@ -249,6 +280,13 @@ pub(crate) fn wrap_with(launch: &mut Plan, ctx: &Context) -> Result<Option<Value
                 daemon_socket: ctx.daemon_socket,
                 daemon_token: ctx.daemon_token,
                 chat_token: ctx.token,
+                policy: ctx.policy,
+                own_prompt: ctx.own_prompt,
+                words: ctx.words,
+                harness_args_at: ctx.harness_args_at,
+                sign_in_sink: ctx.sign_in_sink.clone(),
+                renewal: ctx.renewal.clone(),
+                build: crate::agents::macos::off::THIS,
             },
         )
         .map(Some);
@@ -419,8 +457,8 @@ pub(crate) fn finish() {
     if let Ok(mut slot) = BRIDGE.lock() {
         slot.take();
     }
-    #[cfg(target_os = "linux")]
-    chat::finish_sign_in_route();
+    // Case 283's lines at the chat's end, on Linux and (G2b PA-10) macOS.
+    sign_in::finish_sign_in_route();
     #[cfg(target_os = "macos")]
     macos::wire::finish();
 }
@@ -434,10 +472,21 @@ pub(super) extern "C" fn finish_at_exit() {
     if let Ok(mut slot) = BRIDGE.lock() {
         slot.take();
     }
-    #[cfg(target_os = "linux")]
-    chat::finish_sign_in_route();
+    sign_in::finish_sign_in_route();
     #[cfg(target_os = "macos")]
     macos::wire::finish_at_exit();
+}
+
+/// C34 (a)'s refusal of `DERM_RUN_AS=you` beside `--account <slug>`: the
+/// chat names an agent account, and the variable would run it as the
+/// person. Linux's `chat_account` and macOS's `wire::chat_account` (G2b
+/// L-E fix 2, N-1) say the same words.
+#[cfg(unix)]
+pub(crate) fn run_as_you_beside(slug: &str) -> (u8, String) {
+    (
+        1,
+        format!("{RUN_AS_VAR}=you runs a chat as you, and --account {slug} names an agent account; leave one out; not starting the harness"),
+    )
 }
 
 #[cfg(unix)]

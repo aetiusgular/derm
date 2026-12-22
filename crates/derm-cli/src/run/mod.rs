@@ -29,8 +29,14 @@ mod exec;
 #[cfg(windows)]
 use crate::platform::windows::exec;
 mod codex_store;
-// Tony's contract changes to G4 (13 Dec 09:54, 15:48): a driven chat of your own.
+// Claude Code's `.claude.json` merge, shared by the Linux chat set-up and
+// the macOS account helper (G2a line 5).
+#[cfg(unix)]
+pub(crate) mod claude_json;
 pub(crate) mod harness;
+// G2a line 6: the bridge's mutation switches, read only in the test build.
+pub(crate) mod mutation;
+// Tony's contract changes to G4 (13 Dec 09:54, 15:48): a driven chat of your own.
 pub(crate) mod own_driven;
 pub(crate) mod plan;
 mod policy_log;
@@ -1742,8 +1748,10 @@ fn run_io(argv: &[String], env: &RunEnv, filter: Option<StdioFilter>) -> Result<
             .iter()
             .take_while(|a| *a != "--")
             .any(|a| a == "--help" || a == "-h");
-        if !off::TEST_BUILD && !help && off::named(argv) {
-            return Err((1, format!("{}; not starting the harness", off::NOT_READY)));
+        if !help {
+            if let Some(why) = off::run_refusal(&off::THIS, argv) {
+                return Err((1, why));
+            }
         }
     }
     if let Some(early) = before_the_probes(argv) {
@@ -1780,6 +1788,16 @@ fn run_io(argv: &[String], env: &RunEnv, filter: Option<StdioFilter>) -> Result<
     let account = user::chat_account(a.boundary.name(), a.account.as_deref(), &home)?;
     // P3B-R4: on macOS the account comes from C1 the same way, before the
     // gate and the export, which both change for an account chat.
+    // G2b PA-13: a chat that names an account, for a harness this build
+    // does not open (in a build that opens some).
+    #[cfg(target_os = "macos")]
+    if let Some(why) = crate::agents::macos::off::harness_refusal(
+        &crate::agents::macos::off::THIS,
+        a.harness.id,
+        crate::agents::macos::off::named(argv),
+    ) {
+        return Err((1, why));
+    }
     #[cfg(target_os = "macos")]
     let mac_account = user::macos::wire::chat_account(
         a.boundary.name(),
@@ -2087,9 +2105,23 @@ fn run_io(argv: &[String], env: &RunEnv, filter: Option<StdioFilter>) -> Result<
     plan::deny_real_paths(&mut p, &|s: &str| {
         real_path_lenient(Path::new(s)).and_then(|r| r.to_str().map(str::to_string))
     });
+    // G2b L-F, decision 48: in a test build only, a macOS account chat may
+    // take its model from a loopback stand-in in place of the tap
+    // (`user::macos::model_seam`, compiled out of a default build).
+    #[cfg(all(target_os = "macos", feature = "macos-accounts-test"))]
+    let seam_tap = if mac_account.is_some() {
+        user::macos::model_seam::apply(&mut p.env_set, &|k| std::env::var(k).ok())
+            .map_err(|e| (1, e))?
+    } else {
+        None
+    };
+    #[cfg(not(all(target_os = "macos", feature = "macos-accounts-test")))]
+    let seam_tap: Option<serde_json::Value> = None;
     // The model tap's launch environment (lane S's seam), unless `--no-tap`
     // (lane S's request 2, case 127): then the chat says it runs untapped.
-    let tap_record = if a.no_tap {
+    let tap_record = if seam_tap.is_some() {
+        seam_tap
+    } else if a.no_tap {
         eprintln!(
             "derm run: --no-tap: this chat runs untapped; its gate and the OS feed still record it"
         );
@@ -2341,12 +2373,30 @@ fn run_io(argv: &[String], env: &RunEnv, filter: Option<StdioFilter>) -> Result<
             signin_in_chat.is_some(),
         )
     });
+    // G2b PA-12 (L-D): the sign-in asks name the account the chat runs as:
+    // Linux's, or the macOS account decided above (`derm-<slug>`), so the
+    // daemon's one card and quiet window are that account's (S-C3, call
+    // 30). `account_name` stays Linux's: it also decides the broker.
+    #[cfg(target_os = "macos")]
+    let (mac_account_name, mac_slug) = (
+        mac_account.as_ref().map(|x| x.name.clone()),
+        mac_account.as_ref().map(|x| x.slug().to_string()),
+    );
+    #[cfg(not(target_os = "macos"))]
+    let (mac_account_name, mac_slug): (Option<String>, Option<String>) = (None, None);
+    let ask_account = sign_in_ask_account(account_name.as_deref(), mac_account_name.as_deref());
+    // G2b PA-12f: where PR-10 showed a harness's renewal lost inside a
+    // macOS account chat, the chat's tunnel refuses each renewal, in either
+    // mode, with no card, and says to renew with `derm agents login`.
+    let renewal_refused =
+        signin_service.and_then(|svc| crate::signin::pa_12f(svc, mac_slug.as_deref()));
     // Step S3: a renewal in ask mode waits for the approver on derm's own
     // routes (the account chat's tunnel, derm-egress's pass-through), only
     // for a harness shown to keep its store through a refused renewal.
     let renewal_gate: Option<derm_egress::PassGate> = match (signin_service, signin_mode, &daemon) {
         (Some(svc), Some(m), Some(d))
-            if m.mode == crate::signin::Mode::Ask
+            if renewal_refused.is_none()
+                && m.mode == crate::signin::Mode::Ask
                 && crate::signin::renewal_ask_built(svc).is_ok() =>
         {
             crate::signin::answer_by(svc).map(|by| {
@@ -2355,13 +2405,19 @@ fn run_io(argv: &[String], env: &RunEnv, filter: Option<StdioFilter>) -> Result<
                     d.token.clone(),
                     chat.clone(),
                     a.harness.id.to_string(),
-                    account_name.clone(),
+                    ask_account.clone(),
                     by,
                 )
             })
         }
         _ => None,
     };
+    // What the chat's own sign-in tunnel holds a CONNECT for: PA-12f's
+    // refusal, else step S3's ask.
+    let tunnel_gate: Option<derm_egress::PassGate> = renewal_refused
+        .as_ref()
+        .map(|why| refused_renewal_gate(a.harness.id.to_string(), why.clone()))
+        .or_else(|| renewal_gate.clone());
     let broker_chat = |approved: bool| broker::Chat {
         chat: &chat,
         harness: a.harness.id,
@@ -2390,7 +2446,7 @@ fn run_io(argv: &[String], env: &RunEnv, filter: Option<StdioFilter>) -> Result<
         service: signin_service
             .filter(|_| signin_mode.is_some_and(|m| m.mode == crate::signin::Mode::Ask))
             .map(str::to_string),
-        account: account_name.clone(),
+        account: ask_account.clone(),
         secrets: chat_broker
             .record
             .as_ref()
@@ -2469,7 +2525,12 @@ fn run_io(argv: &[String], env: &RunEnv, filter: Option<StdioFilter>) -> Result<
             }
         }
     }
-    let on_route = (account_name.is_some() && !harness::sign_in_hosts(a.harness.id).is_empty())
+    // G2b PA-10: a macOS account chat has derm's route too, its own tunnel.
+    #[cfg(target_os = "macos")]
+    let mac_on_route = mac_account.is_some();
+    #[cfg(not(target_os = "macos"))]
+    let mac_on_route = false;
+    let on_route = account_on_sign_in_route(account_name.is_some(), mac_on_route, a.harness.id)
         || chat_broker
             .record
             .as_ref()
@@ -2483,6 +2544,7 @@ fn run_io(argv: &[String], env: &RunEnv, filter: Option<StdioFilter>) -> Result<
         let renewal_asks = renewal_gate.is_some()
             || (a.dry_run
                 && !a.no_daemon
+                && renewal_refused.is_none()
                 && m.mode == crate::signin::Mode::Ask
                 && crate::signin::renewal_ask_built(svc).is_ok());
         p.notes.push(signin_start_line(
@@ -2493,6 +2555,7 @@ fn run_io(argv: &[String], env: &RunEnv, filter: Option<StdioFilter>) -> Result<
             a.boundary.name(),
             a.dry_run,
             asked_about.as_deref(),
+            renewal_refused.as_deref(),
         ));
     }
     let signin_record = signin_service
@@ -2763,7 +2826,7 @@ fn run_io(argv: &[String], env: &RunEnv, filter: Option<StdioFilter>) -> Result<
             mac_account: None,
             project: chat_project.as_ref().map(|(id, _)| id.as_str()),
             daemon_token: daemon.as_ref().map(|d| d.token.as_str()),
-            renewal: renewal_gate.clone(),
+            renewal: tunnel_gate.clone(),
             sign_in_sink: daemon.as_ref().map(|d| {
                 let d = RunPoster::new(d);
                 let sink: derm_egress::Sink = Arc::new(move |events: Vec<Event>| {
@@ -3053,7 +3116,9 @@ fn run_io(argv: &[String], env: &RunEnv, filter: Option<StdioFilter>) -> Result<
     // on only once the daemon lists its own row alive; else it is stopped
     // (SIGTERM to sudo, which passes it to the helper's harness) and
     // refused after its `run.stop`. The account's lock goes here once the
-    // row is listed (and an idle start's helper is past its sweep).
+    // row is listed (and an idle start's helper is past its sweep). A chat
+    // that already ended (its pid is still this run's unreaped child, G2b-F3)
+    // is not refused: it is waited on below and reports its own exit.
     #[cfg(target_os = "macos")]
     let refused_after_start: Option<String> = match user::macos::wire::confirm_started(pid) {
         Ok(()) => None,
@@ -3175,6 +3240,8 @@ fn run_io(argv: &[String], env: &RunEnv, filter: Option<StdioFilter>) -> Result<
     // The agents' user's bridge (lane V) ends with the harness.
     // LOG-1: read before the bridge goes.
     let bridge_refused = user::bridge_refused();
+    // G2a line 6 (R3-L1): how the bridge placed and dropped connections.
+    let bridge_counts = user::bridge_counts();
     user::finish();
     // The sandbox goes before `run.stop`, so no VM writes into the project
     // after its chat has stopped (SB3).
@@ -3238,6 +3305,9 @@ fn run_io(argv: &[String], env: &RunEnv, filter: Option<StdioFilter>) -> Result<
         if bridge_refused > 0 {
             detail["bridgeRefused"] = json!(bridge_refused);
             eprintln!("derm run: this chat's bridge turned away {bridge_refused} connections (too many at once), so some of its gate records may be missing from the log");
+        }
+        if let Some(c) = &bridge_counts {
+            detail["bridge"] = c.clone();
         }
         detail["durationMs"] = json!(started.elapsed().as_millis() as u64);
         if let Some(removed) = sandbox_removed {
@@ -3309,6 +3379,33 @@ fn renewal_gate(
     })
 }
 
+/// G2b PA-12 (L-D): the agent account a chat's sign-in asks name (the start
+/// ask and step S3's renewal ask): Linux's (`linux`), or the macOS account
+/// `run_io` decided (`mac`), both `derm-<slug>`. The daemon keys a
+/// renewal's one card and its quiet window by service and account
+/// (`derm-daemon/src/approver/signin.rs`), and its card names the account.
+pub(crate) fn sign_in_ask_account(linux: Option<&str>, mac: Option<&str>) -> Option<String> {
+    linux.or(mac).map(str::to_string)
+}
+
+/// G2b PA-12f: the gate a macOS account chat's tunnel holds when PR-10
+/// showed its harness's renewal lost there. Every CONNECT to the harness's
+/// own sign-in host is refused before any dial, with no card (no one is
+/// asked), for `why` (PA-12f's line); any other host the route passes
+/// (Codex's ChatGPT backend, BT-13) goes by, as with step S3's ask.
+pub(crate) fn refused_renewal_gate(harness_id: String, why: String) -> derm_egress::PassGate {
+    Arc::new(move |host: &str, port: u16| {
+        let target = format!("{host}:{port}");
+        if !harness::sign_in_hosts(&harness_id).contains(&target.as_str()) {
+            return Ok(false);
+        }
+        Err(derm_egress::Refused {
+            why: format!("derm: {why}"),
+            asked: false,
+        })
+    })
+}
+
 /// P2B-7 (P2 box test): whether a renewal's ask put a card to anyone. The
 /// quiet window refuses with no card, no approver means no one saw one, and
 /// an ask that did not reach the daemon showed nothing; the approver's no, a
@@ -3373,12 +3470,26 @@ pub(crate) fn decide_renewal(
     }
 }
 
+/// Whether an agent account's chat renews its sign-in on derm's own route,
+/// its tunnel (case 283): a Linux account chat, and since G2b's PA-10 a
+/// macOS one (`user::macos::wire::sign_in_into`), for a harness with a
+/// sign-in host.
+pub(crate) fn account_on_sign_in_route(
+    linux_account: bool,
+    mac_account: bool,
+    harness_id: &str,
+) -> bool {
+    (linux_account || mac_account) && !harness::sign_in_hosts(harness_id).is_empty()
+}
+
 /// Step S's start line for a chat that uses a sign-in: its mode and why,
 /// and what derm can gate. Where derm is not on the renewal's route (a
 /// person's own unbrokered chat, srt's proxy, sbx), it says derm gates only
 /// the start (S-C7); where a harness is not shown to keep its store through
 /// a refused renewal, it says its renewals run in auto mode, and why (call
-/// 31).
+/// 31). `renewal_refused`: G2b PA-12f's line, where the route refuses each
+/// renewal.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn signin_start_line(
     service: &str,
     m: crate::signin::Resolved,
@@ -3387,6 +3498,7 @@ pub(crate) fn signin_start_line(
     boundary: &str,
     dry_run: bool,
     start_asked: Option<&str>,
+    renewal_refused: Option<&str>,
 ) -> String {
     use crate::signin::Mode;
     let head = format!(
@@ -3410,6 +3522,9 @@ pub(crate) fn signin_start_line(
     };
     let tail = if !on_route {
         format!("; derm could gate only its start here: this chat renews its sign-in {route}, a route derm is not on")
+    } else if let Some(line) = renewal_refused {
+        // G2b PA-12f: in either mode.
+        format!("; each renewal through derm's route is refused: {line}")
     } else if m.mode == Mode::Auto {
         "; its renewals pass derm's route with no ask".to_string()
     } else if renewal_asks {
@@ -4617,6 +4732,284 @@ mod end_to_end {
         // P2B-7: an ask that never reached the daemon showed no card.
         assert!(!e.asked, "{e:?}");
         assert!(t.elapsed() < std::time::Duration::from_secs(5));
+    }
+
+    /// G2b L-D (PA-12; acceptance line 4): a renewal inside a macOS account
+    /// chat in ask mode is held at the chat's own tunnel for the daemon's
+    /// card, and the ask names the account, as a Linux account chat's does
+    /// (`sign_in_ask_account`). The fake daemon gives the real reply's shape
+    /// (`derm-daemon/src/approver/signin.rs:395-403`), holds its answer
+    /// 1.5 s as a card would, then says the approver's no.
+    #[cfg(unix)]
+    #[test]
+    fn g2b_d_a_renewal_in_ask_mode_waits_for_the_card_on_macos() {
+        use std::io::{BufRead, BufReader, Read, Write};
+        use std::sync::{Arc, Mutex};
+        use std::time::{Duration, Instant};
+        let mac = crate::run::user::accounts::Account {
+            name: "derm-cim15".into(),
+            uid: 501,
+            subscription: "CI".into(),
+            home: "/private/var/lib/derm/agents/cim15".into(),
+        };
+        assert_eq!(
+            super::sign_in_ask_account(Some("derm-box"), None).as_deref(),
+            Some("derm-box"),
+            "Linux's account, as before"
+        );
+        assert_eq!(super::sign_in_ask_account(None, None), None);
+        let account = super::sign_in_ask_account(None, Some(&mac.name));
+        // The fake daemon.
+        let dir = std::env::temp_dir().join(format!("derm-g2bd-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let sock = dir.join("d.sock");
+        let listener = std::os::unix::net::UnixListener::bind(&sock).unwrap();
+        let got: Arc<Mutex<Vec<serde_json::Value>>> = Arc::new(Mutex::new(Vec::new()));
+        let g = got.clone();
+        std::thread::spawn(move || {
+            let Ok((s, _)) = listener.accept() else {
+                return;
+            };
+            let mut w = s.try_clone().unwrap();
+            for line in BufReader::new(s).lines() {
+                let Ok(line) = line else { return };
+                let v: serde_json::Value = serde_json::from_str(&line).unwrap();
+                g.lock().unwrap().push(v.clone());
+                let reply = if v["op"] == "hello" {
+                    serde_json::json!({"ok": true, "scope": "daemon", "daemon": {"version": "0.0.0", "pid": 1, "protocol": 1}})
+                } else {
+                    std::thread::sleep(Duration::from_millis(1500));
+                    serde_json::json!({"ok": true, "id": "signin-d", "answer": "no", "by": "approver", "result": {"quiet": false, "joined": false}})
+                };
+                if writeln!(w, "{reply}").is_err() {
+                    return;
+                }
+            }
+        });
+        let gate = super::renewal_gate(
+            sock.clone(),
+            "0".repeat(64),
+            "chat-d1".into(),
+            "claude-code".into(),
+            account,
+            Duration::from_secs(20),
+        );
+        let records: Arc<Mutex<Vec<derm_core::event::Event>>> = Arc::new(Mutex::new(Vec::new()));
+        let r = records.clone();
+        let sink: derm_egress::Sink = Arc::new(move |ev| r.lock().unwrap().extend(ev));
+        // The chat's own tunnel, as `run::user::sign_in` opens it on macOS.
+        let t = crate::agents::tunnel::Tunnel::start_with(
+            &["platform.claude.com"],
+            None,
+            Some(crate::agents::tunnel::Recorder {
+                sink,
+                chat: "chat-d1".into(),
+                harness: "claude-code".into(),
+            }),
+            Some(gate),
+        )
+        .unwrap();
+        let mut c = std::net::TcpStream::connect(("127.0.0.1", t.port)).unwrap();
+        c.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+        let t0 = Instant::now();
+        c.write_all(
+            format!(
+                "CONNECT platform.claude.com:443 HTTP/1.1\r\nHost: platform.claude.com:443\r\nProxy-Authorization: {}\r\n\r\n",
+                t.authorization()
+            )
+            .as_bytes(),
+        )
+        .unwrap();
+        let mut reply = String::new();
+        let _ = c.read_to_string(&mut reply);
+        let took = t0.elapsed();
+        assert!(reply.starts_with("HTTP/1.1 403"), "{reply}");
+        assert!(
+            took >= Duration::from_millis(1400),
+            "the CONNECT was answered before the card's answer: {took:?}"
+        );
+        let asks: Vec<serde_json::Value> = got
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|l| l["op"] == "signin.ask")
+            .cloned()
+            .collect();
+        assert_eq!(asks.len(), 1, "{asks:?}");
+        assert_eq!(asks[0]["at"], "renewal");
+        assert_eq!(asks[0]["service"], "claude-code");
+        assert_eq!(asks[0]["chat"], "chat-d1");
+        assert_eq!(asks[0]["timeoutSeconds"], 18);
+        assert_eq!(
+            asks[0]["account"], "derm-cim15",
+            "the renewal's card names the macOS account: {}",
+            asks[0]
+        );
+        // The tunnel's record of the held CONNECT.
+        let until = Instant::now() + Duration::from_secs(3);
+        let rec = loop {
+            if let Some(e) = records.lock().unwrap().first().cloned() {
+                break e;
+            }
+            assert!(Instant::now() < until, "no signin.connect record");
+            std::thread::sleep(Duration::from_millis(20));
+        };
+        assert_eq!(rec.kind, "signin.connect");
+        assert_eq!(rec.detail["connectHost"], "platform.claude.com");
+        assert_eq!(rec.detail["verdict"], "refused");
+        assert_eq!(rec.detail["asked"], true, "{}", rec.detail);
+        assert_eq!(rec.detail["answer"], "no");
+        assert!(
+            rec.detail["reason"]
+                .as_str()
+                .unwrap_or("")
+                .contains("the approver said no"),
+            "{}",
+            rec.detail
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// G2b L-D (PA-12f; acceptance lines 4 and 6): where PR-10 showed a
+    /// harness's renewal lost inside a macOS account chat, the chat's
+    /// tunnel refuses each renewal before any dial, with no card, and the
+    /// reason and the start line say to renew with `derm agents login`.
+    /// PR-10 has not run, so no harness has PA-12f in force today.
+    #[cfg(unix)]
+    #[test]
+    fn g2b_d_pa_12f_refuses_a_renewal_with_the_login_line() {
+        use crate::signin::{
+            mac_chat_renewal, pa_12f, pa_12f_with, MacChatRenewal, Mode, Resolved, Why,
+        };
+        use std::io::{Read, Write};
+        const LOGIN: &str = "renew with `derm agents login`";
+        // The gate, through the tunnel's own serve: refused, no dial, no card.
+        let why = "renewals of the claude-code sign-in inside a macOS account chat are refused: renew with `derm agents login`".to_string();
+        let gate = super::refused_renewal_gate("claude-code".into(), why.clone());
+        let allow = vec!["platform.claude.com:443".to_string()];
+        let cred = derm_egress::auth::ProxyCredential::mint().unwrap();
+        let refused = std::sync::Mutex::new(Vec::new());
+        let front = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = front.local_addr().unwrap();
+        let dialed = std::sync::atomic::AtomicBool::new(false);
+        let (out, reply) = std::thread::scope(|sc| {
+            let srv = sc.spawn(|| {
+                let (c, _) = front.accept().unwrap();
+                crate::agents::tunnel::serve_gated(
+                    c,
+                    &allow,
+                    &refused,
+                    Some(&cred),
+                    &|_: &str| -> Result<std::net::TcpStream, String> {
+                        dialed.store(true, std::sync::atomic::Ordering::SeqCst);
+                        Err("dialed".into())
+                    },
+                    Some(&gate),
+                )
+            });
+            let mut c = std::net::TcpStream::connect(addr).unwrap();
+            c.write_all(
+                format!(
+                    "CONNECT platform.claude.com:443 HTTP/1.1\r\nHost: platform.claude.com:443\r\nProxy-Authorization: {}\r\n\r\n",
+                    cred.header_value()
+                )
+                .as_bytes(),
+            )
+            .unwrap();
+            let mut r = String::new();
+            let _ = c.read_to_string(&mut r);
+            (srv.join().unwrap(), r)
+        });
+        assert!(
+            !dialed.load(std::sync::atomic::Ordering::SeqCst),
+            "dialed on PA-12f"
+        );
+        assert!(reply.starts_with("HTTP/1.1 403"), "{reply}");
+        assert_eq!(out.verdict, "refused", "{out:?}");
+        assert_eq!(out.asked, Some(false), "{out:?}");
+        assert!(!out.shown, "no card is put to anyone: {out:?}");
+        assert!(
+            out.reason.as_deref().unwrap_or("").contains(LOGIN),
+            "{out:?}"
+        );
+        // Codex's ChatGPT backend (BT-13) passes; its sign-in host does not.
+        let cg = super::refused_renewal_gate("codex".into(), why.clone());
+        assert_eq!(cg("chatgpt.com", 443), Ok(false));
+        assert!(cg("auth.openai.com", 443).is_err());
+        // The start line, in either mode, says the refusal and never "auto
+        // mode" or "no ask".
+        for m in [
+            Resolved {
+                mode: Mode::Ask,
+                why: Why::NoTerminal,
+            },
+            Resolved {
+                mode: Mode::Auto,
+                why: Why::AtTerminal,
+            },
+        ] {
+            let l = super::signin_start_line(
+                "claude-code",
+                m,
+                true,
+                false,
+                "none",
+                false,
+                None,
+                Some(&why),
+            );
+            assert!(
+                l.contains("each renewal through derm's route is refused"),
+                "{l}"
+            );
+            assert!(l.contains(LOGIN), "{l}");
+            // The head names the mode; the tail never says the renewals run
+            // in auto mode or pass with no ask.
+            assert!(
+                !l.contains("renewals run in auto mode") && !l.contains("with no ask"),
+                "{l}"
+            );
+        }
+        // Without PA-12f the line is as before.
+        let ask = Resolved {
+            mode: Mode::Ask,
+            why: Why::Set,
+        };
+        let l = super::signin_start_line("claude-code", ask, true, true, "none", false, None, None);
+        assert!(
+            l.contains("each renewal through derm's route asks too"),
+            "{l}"
+        );
+        // PA-12f's line: a macOS account chat whose harness's renewal PR-10
+        // showed lost, and no other.
+        let line = pa_12f_with(MacChatRenewal::Lost, "claude-code", Some("cim15"))
+            .expect("PA-12f's line for a macOS account chat");
+        assert!(line.contains(LOGIN), "{line}");
+        assert!(
+            line.contains("derm agents login claude-code --account cim15"),
+            "{line}"
+        );
+        assert!(pa_12f_with(MacChatRenewal::Lost, "codex", Some("cim15")).is_some());
+        assert_eq!(
+            pa_12f_with(MacChatRenewal::Lost, "claude-code", None),
+            None,
+            "not on Linux"
+        );
+        assert_eq!(pa_12f_with(MacChatRenewal::Lost, "pi", Some("cim15")), None);
+        assert_eq!(
+            pa_12f_with(MacChatRenewal::Kept, "claude-code", Some("cim15")),
+            None
+        );
+        assert_eq!(
+            pa_12f_with(MacChatRenewal::NotRun, "claude-code", Some("cim15")),
+            None
+        );
+        // PR-10 has not run (D-2): nothing is in force.
+        for svc in ["claude-code", "codex"] {
+            assert_eq!(mac_chat_renewal(svc), MacChatRenewal::NotRun);
+            assert_eq!(pa_12f(svc, Some("cim15")), None);
+        }
     }
 
     #[cfg(unix)]

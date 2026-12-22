@@ -150,16 +150,18 @@ pub(super) fn chat_profile(spec: &super::ProfileSpec<'_>) -> Result<String, Stri
             ));
         }
     }
+    if let Some(b) = spec.bridge {
+        let base = super::MAC_BRIDGES;
+        let uid_dir = b.rsplit_once('/').map(|(a, _)| a).unwrap_or_default();
+        if !plain_abs(b) || uid_dir.rsplit_once('/').map(|(a, _)| a) != Some(base) {
+            return refuse(format!(
+                "the bridge folder {b:?} is not {base}/<uid>/<name>"
+            ));
+        }
+    }
     if spec.loopback_ports.contains(&0) {
         return refuse("port 0".into());
     }
-    let store_parent = spec
-        .store
-        .rsplit_once('/')
-        .map(|(a, _)| a)
-        .filter(|a| !a.is_empty())
-        .unwrap_or("/");
-
     let mut t = String::new();
     let mut line = |s: &str| {
         t.push_str(s);
@@ -171,12 +173,14 @@ pub(super) fn chat_profile(spec: &super::ProfileSpec<'_>) -> Result<String, Stri
         spec.chat
     ));
     line("");
-    line("; Processes: info, signals and the task port inside this sandbox only");
+    // G2b decisions 39 and 49 (design `g2b_settings_port_design.md` 2.8):
+    // no task port, not even inside this sandbox; the four denies come
+    // after every allow, below ([`TASK_PORT_DENIES`]).
+    line("; Processes: info and signals inside this sandbox only; no task port");
     line("(allow process-exec)");
     line("(allow process-fork)");
     line("(allow process-info* (target same-sandbox))");
     line("(allow signal (target same-sandbox))");
-    line("(allow mach-priv-task-port (target same-sandbox))");
     line("(allow user-preference-read)");
     line("");
     line("(allow mach-lookup");
@@ -243,6 +247,21 @@ pub(super) fn chat_profile(spec: &super::ProfileSpec<'_>) -> Result<String, Stri
             q(w)
         ));
     }
+    // G2a line 6: the chat's daemon bridge, by the socket's literal path
+    // (V under derm's profile on macOS 26.7.3 and 27.0.1: probe 3's P-3).
+    if let Some(b) = spec.bridge {
+        if crate::run::mutation::on(crate::run::mutation::LITERAL_WIDE) {
+            line(&format!(
+                "(allow network-outbound (remote unix-socket (subpath {})))",
+                q(super::MAC_BRIDGES)
+            ));
+        } else {
+            line(&format!(
+                "(allow network-outbound (remote unix-socket (path-literal {})))",
+                q(&format!("{b}/daemon.sock"))
+            ));
+        }
+    }
     let mut ports: Vec<u16> = spec.loopback_ports.to_vec();
     ports.sort_unstable();
     ports.dedup();
@@ -257,6 +276,24 @@ pub(super) fn chat_profile(spec: &super::ProfileSpec<'_>) -> Result<String, Stri
     for d in spec.deny_read {
         line(&format!("(deny file-read* (subpath {}))", q(d)));
     }
+    // G2a line 6 (bridge note section 5 (A), R2-L2): no read of another
+    // chat's bridge folder, so a sibling chat cannot read its `chat.token`.
+    // The base's own listing and this person's folder's own name stay
+    // readable for the gate's `bridge_owners` (`owner.rs:275-313`).
+    if let Some(b) = spec
+        .bridge
+        .filter(|_| !crate::run::mutation::on(crate::run::mutation::READ_DENY_OFF))
+    {
+        let base = super::MAC_BRIDGES;
+        let uid_dir = b.rsplit_once('/').map(|(a, _)| a).unwrap_or_default();
+        line(&format!(
+            "(deny file-read* (require-all (subpath {}) (require-not (literal {})) (require-not (literal {})) (require-not (subpath {}))))",
+            q(base),
+            q(base),
+            q(uid_dir),
+            q(b)
+        ));
+    }
     line("");
     line("; File write: the chat's own folders, the store (gated below), the terminal");
     for w in spec.write_roots {
@@ -265,7 +302,7 @@ pub(super) fn chat_profile(spec: &super::ProfileSpec<'_>) -> Result<String, Stri
     line(&format!("(allow file-write* (subpath {}))", q(spec.store)));
     line("(allow file-write* (literal \"/dev/null\") (literal \"/dev/tty\") (literal \"/dev/ptmx\") (regex #\"^/dev/ttys\"))");
     line("");
-    line("; After every allow (the last match wins): the account home, the store, launchctl");
+    line(AFTER_EVERY_ALLOW);
     let mut carve = String::new();
     for w in spec.write_roots.iter().filter(|w| inside_or_at(w, home)) {
         let _ = write!(carve, " (require-not (subpath {}))", q(w));
@@ -275,19 +312,76 @@ pub(super) fn chat_profile(spec: &super::ProfileSpec<'_>) -> Result<String, Stri
         "(deny file-write* (require-all (subpath {}){carve}))",
         q(home)
     ));
-    line(&format!(
-        "(deny file-read* file-write* (require-all (subpath {}) (require-not (process-path {}))))",
-        q(spec.store),
-        q(spec.store_reader)
-    ));
-    line(&format!(
-        "(deny file-write-unlink (literal {}) (literal {}))",
-        q(spec.store),
-        q(store_parent)
-    ));
+    t.push_str(&store_gates(spec.store, spec.store_reader));
+    let mut line = |s: &str| {
+        t.push_str(s);
+        t.push('\n');
+    };
+    // G2b decisions 39 and 49: every task-port flavour, the name port
+    // included, between any two processes, after every allow.
+    for rule in TASK_PORT_DENIES {
+        line(rule);
+    }
     line("(deny process-exec (literal \"/bin/launchctl\"))");
     Ok(t)
 }
+
+/// The comment line that starts the profile's tail: every rule after it is
+/// a deny (RCHK7-3); the macOS helper puts its own rules before it.
+pub(crate) const AFTER_EVERY_ALLOW: &str =
+    "; After every allow (the last match wins): the account home, the store, launchctl";
+
+/// The store gate (C-1 (c)), the store's rename guard and PA-16's exec rule,
+/// one per line, for after every allow.
+pub(crate) fn store_gates(store: &str, reader: &str) -> String {
+    let store_parent = store
+        .rsplit_once('/')
+        .map(|(a, _)| a)
+        .filter(|a| !a.is_empty())
+        .unwrap_or("/");
+    let mut t = format!(
+        "(deny file-read* file-write* (require-all (subpath {}) (require-not (process-path {}))))\n",
+        q(store),
+        q(reader)
+    );
+    let _ = writeln!(
+        t,
+        "(deny file-write-unlink (literal {}) (literal {}))",
+        q(store),
+        q(store_parent)
+    );
+    // G2b PA-16 (design section 3.2; Look out for 5): only sandbox-exec,
+    // starting the harness, or the harness itself (Claude Code 2.1.322's
+    // Grep and Glob run its own program as `rg`) may run the harness
+    // program. Any other process of the chat that ran it would pass the
+    // store gate above, and could clone or rename a store file out (PR-4b);
+    // PR-15 tried every route a tool command has (direct, `exec -a rg`, a
+    // link, `sandbox-exec -p`, `posix_spawn`) and this line refused each.
+    let _ = writeln!(
+        t,
+        "(deny process-exec (require-all (literal {0}) (require-not (process-path \"/usr/bin/sandbox-exec\")) (require-not (process-path {0}))))",
+        q(reader)
+    );
+    t
+}
+
+/// G2b decisions 39 and 49 (design `g2b_settings_port_design.md` 2.8): the
+/// four task-port operations a chat's process could use on another process
+/// of the chat, Claude Code included. Under `(allow default)`, `(deny
+/// mach-priv-task-port)` alone refused all four flavours to an unentitled
+/// caller and every read by Apple's entitled `heap` and `vmmap` (probe round
+/// 2, run 49633667356, xcode-27: V there; macos-26 not run); the other
+/// three are written too, so no later allow reopens one. The operation
+/// names compile in a profile (the same probe). Under derm's `(deny
+/// default)` the effect is M13's, on root-macos (I until it runs). Placed
+/// after every allow of [`super::chat_profile`]; the macOS helper writes
+/// them again after its own allows (`run::user::macos::launch`).
+pub(crate) const TASK_PORT_DENIES: [&str; 4] = [
+    "(deny mach-priv-task-port)",
+    "(deny mach-task-read)",
+    "(deny mach-task-inspect)",
+    "(deny mach-task-name)",
+];
 
 #[cfg(test)]
 mod tests {
@@ -304,6 +398,7 @@ mod tests {
             store,
             store_reader: "/usr/local/lib/derm/harness/claude-code/claude",
             account_home: HOME,
+            bridge: None,
         }
     }
 

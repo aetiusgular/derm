@@ -473,6 +473,12 @@ fn install_checked(host: &mut dyn Host, slug: &str, label: &str, person: &str) -
         Ok(u) => u,
         Err(e) => return said.fail(1, format!("{e}; nothing changed")),
     };
+    // G2a item 5 (E5 (b)): a crontab or an `at` job left for this name or
+    // uid would run for the new account (cron finds the user by the file's
+    // name): refuse before the first change.
+    if let Err(e) = apply::cron_left(host, &name, uid) {
+        return said.fail(1, format!("{e}; nothing changed"));
+    }
     accounts.push(Account {
         name: name.clone(),
         uid,

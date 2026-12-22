@@ -141,85 +141,11 @@ pub(crate) struct Routes {
     pub waiting: Vec<String>,
 }
 
-/// glibc's own list of the variables its loader and libc read that it
-/// removes for a set-user-ID program (`UNSECURE_ENVVARS`,
-/// `sysdeps/generic/unsecvars.h`): the variables that must not reach a
-/// program running with rights its caller should not lend, which is derm
-/// as the prefix's interpreter before it makes the tool domain (review
-/// R1-1). The 34 names of glibc-2.39 (CI's and the cloud's ubuntu-24.04),
-/// with `LD_PROFILE_OUTPUT`, which the 2.43 line adds (it drops
-/// `LD_HWCAP_MASK`, kept here; Ubuntu 26.04, the VM's, ships 2.43), and the
-/// tunable alias `MALLOC_CHECK_` (`elf/dl-tunables.list:32`), which glibc
-/// does not list (fix round 2, review RR-5). Every `LD_` name is treated
-/// the same ([`loader_var`]).
-pub(crate) const LOADER_VARS: &[&str] = &[
-    "GCONV_PATH",
-    "GETCONF_DIR",
-    "GLIBC_TUNABLES",
-    "HOSTALIASES",
-    "LD_AUDIT",
-    "LD_BIND_NOT",
-    "LD_BIND_NOW",
-    "LD_DEBUG",
-    "LD_DEBUG_OUTPUT",
-    "LD_DYNAMIC_WEAK",
-    "LD_HWCAP_MASK",
-    "LD_LIBRARY_PATH",
-    "LD_ORIGIN_PATH",
-    "LD_PRELOAD",
-    "LD_PROFILE",
-    "LD_PROFILE_OUTPUT",
-    "LD_SHOW_AUXV",
-    "LD_VERBOSE",
-    "LD_WARN",
-    "LOCALDOMAIN",
-    "LOCPATH",
-    "MALLOC_ARENA_MAX",
-    "MALLOC_ARENA_TEST",
-    "MALLOC_CHECK_",
-    "MALLOC_MMAP_MAX_",
-    "MALLOC_MMAP_THRESHOLD_",
-    "MALLOC_PERTURB_",
-    "MALLOC_TOP_PAD_",
-    "MALLOC_TRACE",
-    "MALLOC_TRIM_THRESHOLD_",
-    "NIS_PATH",
-    "NLSPATH",
-    "RESOLV_HOST_CONF",
-    "RES_OPTIONS",
-    "TMPDIR",
-    "TZDIR",
-];
-
-/// Whether a server's `env` variable `name` is one the dynamic loader or
-/// libc may act on in derm before its domain: glibc's list above, or any
-/// `LD_` name. Codex sets a server's `env` on the prefix's process, whose
-/// interpreter is derm, so for a dynamically linked derm `ld.so` reads
-/// these first (`LD_PRELOAD`, `LD_AUDIT` and `LD_LIBRARY_PATH` load code;
-/// `elf/rtld.c` `process_envvars_default` at glibc-2.39; V, run:
-/// `preloadRead=1` from derm before the fix). derm sets each one found to
-/// the empty string on Codex's line (`-c mcp_servers.<n>.env.<NAME>=""`):
-/// glibc loads nothing for an empty `LD_PRELOAD` (`handle_preload_list`,
-/// `while (*p != '\0')`), `LD_AUDIT` (`audit_list_add_string`, "Empty
-/// strings do not load anything") or `LD_LIBRARY_PATH` (`_dl_init_paths`,
-/// `*llp != '\0'`); and sets it again inside the tool domain, for the
-/// server alone ([`command_line`]).
-/// Only a name `export` takes is one of these; a name it does not take is
-/// never left as inert: glibc's loader ends a name at its first `=`
-/// (`process_envvars_default`, `while (envline[len] != '\0' && envline[len]
-/// != '=')`), so the key `LD_PRELOAD=/p/x.so:` is `LD_PRELOAD` to it (fix
-/// round 2, review RR-1, run). Such a server is not started ([`env_check`]).
-pub(crate) fn loader_var(name: &str) -> bool {
-    shell_name(name) && (name.starts_with("LD_") || LOADER_VARS.contains(&name))
-}
-
-/// A name `export` takes as it is (`[A-Za-z_][A-Za-z0-9_]*`).
-pub(crate) fn shell_name(name: &str) -> bool {
-    let mut b = name.bytes();
-    b.next()
-        .is_some_and(|c| c.is_ascii_alphabetic() || c == b'_')
-        && b.all(|c| c.is_ascii_alphanumeric() || c == b'_')
-}
+// G2b: the loader names and `shell_name` are OS-free and live in
+// `codex_project`, which macOS reads too; these paths stay.
+#[cfg(test)]
+use crate::run::user::codex_project::LOADER_VARS;
+pub(crate) use crate::run::user::codex_project::{loader_var, shell_name};
 
 /// The server names Codex 0.167.2 starts: `^[a-zA-Z0-9_:@/.-]+$`, checked
 /// before every start of a server from its config, and a name that does

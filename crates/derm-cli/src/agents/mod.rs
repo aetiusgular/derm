@@ -10,6 +10,7 @@
 //! derm agents logout <harness> [--account <slug>]
 //! derm agents installer <folder>
 //! sudo derm agents policy <slug> --write
+//! derm agents macos-ready
 //! ```
 //!
 //! - `add` prints the installer line and runs it under `sudo` only after a
@@ -62,14 +63,16 @@ use std::process::{Command, Stdio};
 use crate::connect::write::{Confirm, Tty};
 use registry::Account;
 
-pub const USAGE: &str = "usage: derm agents <add|list|login|status|logout|installer|policy> ...
+pub const USAGE: &str =
+    "usage: derm agents <add|list|login|status|logout|installer|policy|macos-ready> ...
   derm agents add <slug> --subscription <label> [--print]
   derm agents list
   derm agents login <claude-code|codex> [--account <slug>]
   derm agents status [--account <slug>]
   derm agents logout <claude-code|codex> [--account <slug>]
   derm agents installer <folder>
-  sudo derm agents policy <slug> --write   (Linux)";
+  sudo derm agents policy <slug> --write   (Linux)
+  derm agents macos-ready   (macOS agent accounts: the stages this derm lifts, G2b)";
 
 /// The installer this derm runs: lane L2's package
 /// (`packaging/linux/agent-user/`, plans/parallel_build_accounts.md section
@@ -241,13 +244,16 @@ pub type Record = std::sync::Arc<dyn Fn(&derm_core::event::Event) -> Result<(), 
 
 pub fn main(args: &[String]) -> u8 {
     let verb = args.first().map(String::as_str);
-    if verb == Some(macos::off::ASK) && args.len() == 1 && macos::off::TEST_BUILD {
+    // G2b PA-13: a build that opens a macOS account for some harness (a
+    // test build, or a default build with a lifted stage) answers the
+    // installer's ask.
+    if verb == Some(macos::off::ASK) && args.len() == 1 && macos::off::THIS.any() {
         println!("{}", macos::off::ASK);
         return 0;
     }
     #[cfg(target_os = "macos")]
-    if !macos::off::TEST_BUILD && macos::off::verb(verb) {
-        eprintln!("derm agents: {}", macos::off::NOT_READY);
+    if let Some(why) = macos::off::agents_refusal(&macos::off::THIS, args) {
+        eprintln!("derm agents: {why}");
         return 1;
     }
     let home = std::env::var("HOME").unwrap_or_default();
@@ -296,7 +302,7 @@ pub fn main(args: &[String]) -> u8 {
 /// password itself).
 pub(crate) fn add_asked(slug: &str, label: &str) -> u8 {
     #[cfg(target_os = "macos")]
-    if !macos::off::TEST_BUILD {
+    if !macos::off::THIS.any() {
         eprintln!("derm agents: {}", macos::off::NOT_READY);
         return 1;
     }
@@ -614,6 +620,33 @@ pub(crate) fn run(ctx: &mut Ctx<'_>, args: &[String]) -> u8 {
             )
         };
         return macos_probe_why(&args[1..], ctx.out, ctx.err, &report);
+    }
+    // G2b PA-3: Codex's forced managed preferences, read as whoever runs it
+    // (the root helper runs it as the account, through `macos-run-as`).
+    #[cfg(target_os = "macos")]
+    if verb == Some("macos-codex-prefs") && args.len() == 1 {
+        let _ = writeln!(
+            ctx.out,
+            "{}",
+            crate::run::user::macos::managed::codex_prefs_line()
+        );
+        return 0;
+    }
+    // G2a line 4: the pins the installer takes from derm's root copy (the
+    // real ones only, S4), and its bounded copy (root only; refused in a
+    // default build on macOS by `off::verb` in `main`, and by itself).
+    if verb == Some("macos-harness-pins") && args.len() == 1 {
+        use macos::harness_pins::{pins_here, pins_text};
+        let _ = write!(ctx.out, "{}", pins_text(&pins_here()));
+        return 0;
+    }
+    // G2b PA-13: the readiness table, a line per stage, in every build.
+    if verb == Some("macos-ready") && args.len() == 1 {
+        let _ = write!(ctx.out, "{}", macos::off::THIS.table());
+        return 0;
+    }
+    if verb == Some("macos-harness-take") {
+        return macos::harness_pins::take_main(&args[1..], ctx.err);
     }
     if matches!(verb, Some("macos-install" | "macos-uninstall"))
         || (verb == Some("check") && !ctx.linux)

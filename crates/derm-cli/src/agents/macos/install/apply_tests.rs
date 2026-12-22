@@ -51,6 +51,11 @@ pub(crate) struct Stub {
     pf_rules: String,
     pf_daemon_prints: Option<String>,
     pauses: u32,
+    /// G2a item 5 (review M1): paths whose `lstat` fails with this error
+    /// (as root's does behind Full Disk Access). [`Host::lstat`] answers
+    /// `None` for them, as `SystemHost::lstat`'s `.ok()?` does;
+    /// [`Host::lstat_checked`] and [`Host::list_dir`] answer the error.
+    pub(crate) denied: BTreeMap<String, String>,
 }
 
 /// The token the stand-in's LaunchDaemon gets.
@@ -231,6 +236,13 @@ impl Stub {
             };
         }
         if argv[0] == "/bin/rm" {
+            // A reply set for this `rm` is its failure: nothing goes.
+            if let Some(r) = self.replies.get(&joined) {
+                return Ran {
+                    code: r.0,
+                    out: r.1.clone(),
+                };
+            }
             let p = argv[2].clone();
             let under = format!("{p}/");
             self.stat.retain(|k, _| *k != p && !k.starts_with(&under));
@@ -419,12 +431,24 @@ impl Host for Stub {
         self.answer(argv, stdin)
     }
     fn lstat(&self, path: &str) -> Option<Stat> {
+        if self.denied.contains_key(path) {
+            return None;
+        }
         self.stat.get(path).copied()
+    }
+    fn lstat_checked(&self, path: &str) -> Result<Option<Stat>, String> {
+        if let Some(e) = self.denied.get(path) {
+            return Err(format!("{path} could not be read: {e}"));
+        }
+        Ok(self.stat.get(path).copied())
     }
     fn read(&self, path: &str) -> Option<String> {
         self.files.get(path).cloned()
     }
     fn list_dir(&self, path: &str) -> Result<Option<Vec<String>>, String> {
+        if let Some(e) = self.denied.get(path) {
+            return Err(format!("{path}: {e}"));
+        }
         if !self.stat.get(path).is_some_and(|s| s.dir) {
             return Ok(None);
         }
@@ -1001,6 +1025,124 @@ fn p3a_the_installer_takes_the_subscription_and_hands_it_to_the_root_copy() {
     }
 }
 
+/// The installer as a real run (no `--dry-run`), with only `PATH` and,
+/// when given, `SUDO_USER` in its environment.
+#[cfg(unix)]
+fn real_install(path: &str, sudo_user: Option<&str>) -> (Option<i32>, String, String) {
+    let derm = std::env::current_exe().unwrap();
+    let dir =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../packaging/macos/agent-user");
+    let mut c = std::process::Command::new("/bin/sh");
+    c.arg(dir.join("install.sh"))
+        .args(["--account", "max", "--subscription", "CI", "--derm"])
+        .arg(&derm)
+        .arg("--yes")
+        .env_clear()
+        .env("PATH", path)
+        .stdin(std::process::Stdio::null());
+    if let Some(u) = sudo_user {
+        c.env("SUDO_USER", u);
+    }
+    let out = c.output().unwrap();
+    (
+        out.status.code(),
+        String::from_utf8_lossy(&out.stdout).into_owned(),
+        String::from_utf8_lossy(&out.stderr).into_owned(),
+    )
+}
+
+/// This test process's own login name, by `/usr/bin/id -un`.
+#[cfg(unix)]
+fn login_name() -> String {
+    let out = std::process::Command::new("/usr/bin/id")
+        .arg("-un")
+        .output()
+        .unwrap();
+    String::from_utf8_lossy(&out.stdout).trim().to_string()
+}
+
+/// G2a line 6: step 4b makes the person's own daemon bridges folder, so a
+/// real run must come through sudo from a person who is a real user and
+/// not root. With no `SUDO_USER`, `SUDO_USER=root`, an empty one, or one
+/// that names no user (item 4 review N1), it refuses before any change:
+/// before the build is asked (`/private/var/root/.derm-ask.*`) and before
+/// step 1. The check comes first, so it runs on any system. CI's
+/// root-macos-chat.sh runs the same cases as root on macOS.
+///
+/// Changed for review L4, recorded: the test no longer plants `uname` and
+/// `id` on `PATH` to reach the check (the installer now calls them by full
+/// path, which no stub can stand in for); the check moved before them.
+#[cfg(unix)]
+#[test]
+fn g2a_6_a_real_install_refuses_without_a_person_through_sudo() {
+    for sudo_user in [None, Some("root"), Some(""), Some("derm-no-such-user-n1")] {
+        let (code, stdout, err) = real_install("/usr/bin:/bin", sudo_user);
+        assert_eq!(code, Some(1), "{sudo_user:?}: {stdout} {err}");
+        assert!(
+            err.contains("run through sudo as the person"),
+            "{sudo_user:?}: {err}"
+        );
+        assert!(!stdout.contains("== "), "{sudo_user:?}: {stdout}");
+        assert!(!err.contains("could not be asked"), "{sudo_user:?}: {err}");
+    }
+    // A real person passes this check and stops at the next one (not
+    // macOS, or not root): the check refuses only what it names.
+    let me = login_name();
+    if me != "root" {
+        let (code, stdout, err) = real_install("/usr/bin:/bin", Some(&me));
+        assert_eq!(code, Some(1), "{stdout} {err}");
+        assert!(!err.contains("run through sudo as the person"), "{err}");
+        assert!(
+            err.contains("this installer is for macOS") || err.contains("run as root"),
+            "{err}"
+        );
+    }
+}
+
+/// Item 4 review L4: under macOS's sudo the person's `PATH` is kept (rules
+/// case 380), so the installer, run as root, runs nothing from it: it sets
+/// its own `PATH` first (review R2-L2) and calls `uname` and `id` by full
+/// path. None of `uname`, `id`, `dirname`, `stat`, `grep` and `sed`
+/// planted first on `PATH` runs, and the run ends at the system check
+/// (review R2-L3), not before it.
+#[cfg(unix)]
+#[test]
+fn l4_the_installer_runs_no_uname_or_id_from_path() {
+    use std::os::unix::fs::PermissionsExt;
+    let me = login_name();
+    if me == "root" {
+        return; // as root on macOS the run would go on to make changes
+    }
+    let stubs = std::env::temp_dir().join(format!("derm-l4-path-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&stubs);
+    std::fs::create_dir_all(&stubs).unwrap();
+    let ran = stubs.join("ran");
+    for (name, out) in [
+        ("uname", "Darwin"),
+        ("id", "0"),
+        ("dirname", "."),
+        ("stat", "0 755"),
+        ("grep", ""),
+        ("sed", ""),
+    ] {
+        let f = stubs.join(name);
+        let body = format!("#!/bin/sh\necho {name} >>'{}'\necho {out}\n", ran.display());
+        std::fs::write(&f, body).unwrap();
+        std::fs::set_permissions(&f, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    let (code, stdout, err) =
+        real_install(&format!("{}:/usr/bin:/bin", stubs.display()), Some(&me));
+    let planted = std::fs::read_to_string(&ran).unwrap_or_default();
+    let _ = std::fs::remove_dir_all(&stubs);
+    assert_eq!(planted, "", "a planted program ran: {planted}");
+    assert_eq!(code, Some(1), "{stdout} {err}");
+    assert!(!stdout.contains("== "), "{stdout}");
+    assert!(
+        err.contains("this installer is for macOS") || err.contains("run as root"),
+        "the run ended at the system check: {err}"
+    );
+}
+
 #[test]
 fn the_installer_refuses_a_slug_that_is_not_plain_or_is_reserved() {
     let derm = std::env::current_exe().unwrap();
@@ -1045,13 +1187,14 @@ fn the_installer_refuses_a_slug_that_is_not_plain_or_is_reserved() {
         ],
     );
     assert_eq!(code, 1);
+    // Changed set-up, recorded (item 4 review N1): the person check now
+    // comes first, so this run names a real user who is not root
+    // (`nobody`) to reach the system check it is about.
+    #[cfg(unix)]
     if !cfg!(target_os = "macos") {
-        let (code, out, err) = script(
-            "install.sh",
-            &["--account", "max", "--subscription", "Max", "--derm", derm],
-        );
-        assert_eq!(code, 1);
-        assert!(err.contains("for macOS") && !out.contains("== 1."));
+        let (code, out, err) = real_install("/usr/bin:/bin", Some("nobody"));
+        assert_eq!(code, Some(1));
+        assert!(err.contains("for macOS") && !out.contains("== 1."), "{err}");
     }
 }
 
@@ -1373,6 +1516,140 @@ fn removing_one_of_two_accounts_keeps_the_shared_parts_and_drops_its_uid_from_th
     let done = run_uninstall_account(&mut h, &spec_two(&accts), "derm-bob", 601);
     assert!(done.failures[0].starts_with("nothing removed"), "{done:?}");
     assert!(h.calls.is_empty());
+}
+
+/// G2a item 5 (review R2-L1): each account's undo removes its own crontab
+/// (`rm` of `tabs/<name>`) and its own `at` jobs before its deny line goes,
+/// and leaves another account's. One that cannot be removed is named and
+/// the deny line stays, so the wall holds.
+#[test]
+fn e5b_each_accounts_undo_removes_its_own_crontab_and_jobs() {
+    let accts = [("derm-max", 601, HOME), ("derm-ada", 602, ADA)];
+    let jobs = "/usr/lib/cron/jobs";
+    let plant = |h: &mut Stub| {
+        h.put("/usr/lib/cron/tabs/derm-max", file(0, 0o600));
+        h.put("/usr/lib/cron/tabs/derm-ada", file(0, 0o600));
+        h.put(jobs, dir(1, 0o755));
+        h.put(&format!("{jobs}/a00001"), file(601, 0o700));
+        h.put(&format!("{jobs}/a00002"), file(602, 0o700));
+        h.put(&format!("{jobs}/.SEQ"), file(0, 0o644));
+    };
+    let mut h = installed_two();
+    plant(&mut h);
+    let done = run_uninstall_account(&mut h, &spec_two(&accts), "derm-max", 601);
+    assert_eq!(done.failures, Vec::<String>::new(), "{done:?}");
+    assert!(h.lstat("/usr/lib/cron/tabs/derm-max").is_none());
+    assert!(h.lstat(&format!("{jobs}/a00001")).is_none());
+    assert!(
+        h.lstat("/usr/lib/cron/tabs/derm-ada").is_some(),
+        "ada's stays"
+    );
+    assert!(h.lstat(&format!("{jobs}/a00002")).is_some(), "ada's stays");
+    assert!(
+        h.lstat(&format!("{jobs}/.SEQ")).is_some(),
+        "at's own file stays"
+    );
+    assert!(
+        h.calls
+            .iter()
+            .any(|c| c == "root: /bin/rm -f /usr/lib/cron/tabs/derm-max"),
+        "{:?}",
+        h.calls
+    );
+    assert!(!h.files[CRON_DENY].contains("derm-max"));
+    assert!(!h.files[AT_DENY].contains("derm-max"), "review N2");
+
+    // A crontab that is a folder is not removed: named, and the deny line
+    // stays.
+    let mut h = installed_two();
+    plant(&mut h);
+    h.put("/usr/lib/cron/tabs/derm-max", dir(0, 0o700));
+    let done = run_uninstall_account(&mut h, &spec_two(&accts), "derm-max", 601);
+    assert!(
+        done.failures
+            .iter()
+            .any(|f| f.contains("/usr/lib/cron/tabs/derm-max")),
+        "{done:?}"
+    );
+    assert!(h.files[CRON_DENY].contains("derm-max"), "the line stays");
+    assert!(h.files[AT_DENY].contains("derm-max"), "the at line stays");
+
+    // The last account's undo too.
+    let one = [("derm-max", 601, HOME)];
+    let mut h = installed();
+    plant(&mut h);
+    let done = run_uninstall(&mut h, &spec(&one));
+    assert_eq!(done.failures, Vec::<String>::new(), "{done:?}");
+    assert!(h.lstat("/usr/lib/cron/tabs/derm-max").is_none());
+    assert!(h.lstat(&format!("{jobs}/a00001")).is_none());
+}
+
+/// G2a item 5, review M1 and N2: an undo that cannot tell whether the
+/// account's crontab or `at` jobs are gone keeps both deny lines and says
+/// why. Only "not found" means gone: a permission error reading
+/// `tabs/<name>`, the `jobs/` listing or one job, or an `rm` that fails,
+/// is named, with the error, and the lines stay. For one account of two
+/// and for the last.
+#[test]
+fn e5b_m1_the_undo_keeps_the_deny_lines_when_it_cannot_tell() {
+    const EPERM: &str = "Operation not permitted (os error 1)";
+    let accts = [("derm-max", 601, HOME), ("derm-ada", 602, ADA)];
+    let one = [("derm-max", 601, HOME)];
+    let jobs = "/usr/lib/cron/jobs";
+    let tab = "/usr/lib/cron/tabs/derm-max";
+    let job = format!("{jobs}/a00001");
+    let plant = |h: &mut Stub| {
+        h.put(tab, file(0, 0o600));
+        h.put(jobs, dir(1, 0o755));
+        h.put(&job, file(601, 0o700));
+    };
+    let rm_fails = format!("/bin/rm -f {tab}");
+    // (what breaks, the path the failure must name, the words it must hold)
+    let cases: [(&str, &str, &str); 4] = [
+        ("tab", tab, "Operation not permitted"),
+        ("jobs", jobs, "Operation not permitted"),
+        ("job", &job, "Operation not permitted"),
+        ("rm", tab, "Operation not permitted"),
+    ];
+    for last in [false, true] {
+        for (what, path, words) in cases {
+            let mut h = if last { installed() } else { installed_two() };
+            plant(&mut h);
+            match what {
+                "tab" => {
+                    h.denied.insert(tab.into(), EPERM.into());
+                }
+                "jobs" => {
+                    h.denied.insert(jobs.into(), EPERM.into());
+                }
+                "job" => {
+                    h.denied.insert(job.clone(), EPERM.into());
+                }
+                _ => h.reply(&rm_fails, 1, &format!("rm: {tab}: {EPERM}")),
+            }
+            let done = if last {
+                run_uninstall(&mut h, &spec(&one))
+            } else {
+                run_uninstall_account(&mut h, &spec_two(&accts), "derm-max", 601)
+            };
+            let hit = done
+                .failures
+                .iter()
+                .find(|f| f.contains(path) && f.contains(words));
+            assert!(hit.is_some(), "last {last}, {what}: {done:?}");
+            assert!(
+                hit.unwrap().contains("deny lines kept"),
+                "last {last}, {what}: says why: {done:?}"
+            );
+            for deny in [CRON_DENY, AT_DENY] {
+                assert!(
+                    h.files[deny].lines().any(|l| l == "derm-max"),
+                    "last {last}, {what}: {deny} keeps derm-max: {:?}",
+                    h.files[deny]
+                );
+            }
+        }
+    }
 }
 
 #[test]
@@ -1874,6 +2151,9 @@ fn m11_an_add_whose_tool_echoes_the_password_does_not_put_it_in_the_error() {
         fn lstat(&self, path: &str) -> Option<Stat> {
             self.0.lstat(path)
         }
+        fn lstat_checked(&self, path: &str) -> Result<Option<Stat>, String> {
+            self.0.lstat_checked(path)
+        }
         fn read(&self, path: &str) -> Option<String> {
             self.0.read(path)
         }
@@ -2015,6 +2295,9 @@ fn m11_a_read_after_the_delete_that_cannot_be_understood_is_not_gone() {
         }
         fn lstat(&self, path: &str) -> Option<Stat> {
             self.0.lstat(path)
+        }
+        fn lstat_checked(&self, path: &str) -> Result<Option<Stat>, String> {
+            self.0.lstat_checked(path)
         }
         fn read(&self, path: &str) -> Option<String> {
             self.0.read(path)

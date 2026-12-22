@@ -184,6 +184,19 @@ fn sandbox_reason(path: &Path) -> Option<String> {
     None
 }
 
+/// G2b PA-7 (case 195's refusals on a macOS account chat): why the managed
+/// files in `etc` (`/etc/codex`: `requirements.toml` and the legacy
+/// `managed_config.toml`) keep Codex's own sandbox on, if they do. The
+/// account's managed preferences are PA-3's (`macos::managed`).
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub(crate) fn managed_sandbox_in(etc: &Path) -> Option<String> {
+    first(
+        ["requirements.toml", "managed_config.toml"]
+            .iter()
+            .map(|f| sandbox_reason(&etc.join(f))),
+    )
+}
+
 fn first(reasons: impl IntoIterator<Item = Option<String>>) -> Option<String> {
     let all: Vec<String> = reasons.into_iter().flatten().collect();
     (!all.is_empty()).then(|| all.join("; "))

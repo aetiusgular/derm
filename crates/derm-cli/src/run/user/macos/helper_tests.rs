@@ -32,6 +32,12 @@ enum Fail {
     Token,
     Walls,
     Leave,
+    /// G2a line 4: the harness fails its pin.
+    Harness,
+    /// G2a line 5: the project home cannot be made ready.
+    Home,
+    /// G2b PA-6b: the Codex home cannot be made ready (its `.env`).
+    CodexHome,
 }
 
 struct Fake {
@@ -59,6 +65,21 @@ struct Fake {
     cwd: Option<String>,
     /// P3B-R1: what `remove_chats` answers.
     chats: Result<usize, ChatsErr>,
+    /// G2a line 4: the program `harness` was asked about.
+    harness_asked: Option<String>,
+    /// G2a line 5: `prepare_home`'s arguments, and the `HOME` the keychain
+    /// check ran with.
+    home_asked: Option<(String, String, u32, bool)>,
+    keychain_home: Option<String>,
+    settings_asked: Option<(String, String)>,
+    /// G2b PA-3: the managed plists present, and Codex's reading.
+    managed: Vec<String>,
+    prefs: (i32, String),
+    prefs_uid: Option<u32>,
+    /// G2b PA-6: `codex_home`'s arguments.
+    codex_asked: Option<(String, String, String, Vec<String>)>,
+    /// G2b L-E (PA-13): the build the host says it is (a test build).
+    build: crate::agents::macos::off::Build<'static>,
 }
 
 impl Fake {
@@ -76,6 +97,10 @@ impl Fake {
         .unwrap();
         Fake {
             calls: vec![],
+            build: crate::agents::macos::off::Build {
+                test: true,
+                lifted: &[],
+            },
             fail: Fail::None,
             auid: PERSON,
             acct: Account {
@@ -116,6 +141,14 @@ impl Fake {
             script: None,
             cwd: None,
             chats: Ok(2),
+            harness_asked: None,
+            home_asked: None,
+            keychain_home: None,
+            settings_asked: None,
+            managed: vec![],
+            prefs: (0, "codex-prefs sync=ok forced=none\n".into()),
+            prefs_uid: None,
+            codex_asked: None,
         }
     }
     fn step(&mut self, name: &str, f: Fail) -> Result<(), String> {
@@ -129,6 +162,12 @@ impl Fake {
 }
 
 impl Host for Fake {
+    // G2b L-E (PA-13): the test build these tests read (a new method of
+    // the host; no assertion changed).
+    fn build(&self) -> crate::agents::macos::off::Build<'static> {
+        self.build
+    }
+
     fn clear_env(&mut self) {
         self.calls.push("clear_env".into());
     }
@@ -177,9 +216,26 @@ impl Host for Fake {
         assert_eq!((uid, gid), (UID, UID));
         self.step("drop_to", Fail::Drop)
     }
-    fn keychain(&mut self, _home: &str, _expected: &str) -> Result<(String, i32), String> {
+    fn keychain(&mut self, home: &str, expected: &str) -> Result<(String, i32), String> {
+        assert_eq!(
+            expected,
+            expected_keychain(HOME),
+            "the account's own keychain"
+        );
+        self.keychain_home = Some(home.to_string());
         self.step("keychain", Fail::Keychain)?;
         Ok((self.default_kc.clone(), self.kc_exit))
+    }
+    fn prepare_home(
+        &mut self,
+        account_home: &str,
+        project_home: &str,
+        uid: u32,
+        claude: bool,
+    ) -> Result<Vec<String>, String> {
+        self.home_asked = Some((account_home.into(), project_home.into(), uid, claude));
+        self.step("prepare_home", Fail::Home)?;
+        Ok(vec![])
     }
     fn write_token(&mut self, path: &str, token: &str, uid: u32) -> Result<(), String> {
         assert_eq!(uid, UID);
@@ -227,9 +283,9 @@ impl Host for Fake {
         self.script = Some((path.into(), text.into()));
         Ok(())
     }
-    fn claude_settings(&mut self, home: &str, start: &str) -> Result<(), String> {
-        assert_eq!((home, start), (HOME, PROJECT));
-        self.step("claude_settings", Fail::Settings)
+    fn claude_settings(&mut self, home: &str, start: &str) -> Result<Option<String>, String> {
+        self.settings_asked = Some((home.into(), start.into()));
+        self.step("claude_settings", Fail::Settings).map(|()| None)
     }
     fn chdir(&mut self, dir: &str) -> Result<(), String> {
         self.calls.push("chdir".into());
@@ -248,14 +304,53 @@ impl Host for Fake {
     fn leave_folder(&mut self) -> Result<(), String> {
         self.step("leave_folder", Fail::Leave)
     }
+    fn harness(&mut self, program: &str) -> Result<(), String> {
+        self.harness_asked = Some(program.to_string());
+        self.step("harness", Fail::Harness)
+    }
+    fn managed_plist(&mut self, path: &str) -> Result<bool, String> {
+        self.calls.push("managed_plist".into());
+        Ok(self.managed.iter().any(|p| p == path))
+    }
+    fn codex_prefs(&mut self, uid: u32) -> Result<(i32, String), String> {
+        self.calls.push("codex_prefs".into());
+        self.prefs_uid = Some(uid);
+        Ok(self.prefs.clone())
+    }
+    fn codex_home(
+        &mut self,
+        account_home: &str,
+        codex_home: &str,
+        start: &str,
+        cds: &[String],
+    ) -> Result<(), String> {
+        self.codex_asked = Some((
+            account_home.into(),
+            codex_home.into(),
+            start.into(),
+            cds.to_vec(),
+        ));
+        self.step("codex_home", Fail::CodexHome)
+    }
 }
 
 /// The project home the examples' chats may write (inside the home).
 const PROJECT: &str = "/private/var/lib/derm/agents/max/projects/0123456789abcdef/home";
+/// G2b decision 40 (b): the project's working folder, the chat's write root
+/// and start folder; HOME (`PROJECT`) is write-denied.
+const WORK: &str = "/private/var/lib/derm/agents/max/projects/0123456789abcdef/work";
+/// G2b L-F (design 2.2): a Claude Code chat's config folder, its write root.
+const CFG: &str = "/private/var/lib/derm/agents/max/projects/0123456789abcdef/.claude";
+/// The project folder, whose `.claude` is `CFG`.
+const PROJECT_DIR: &str = "/private/var/lib/derm/agents/max/projects/0123456789abcdef";
 
 fn argv(idle: bool) -> Vec<String> {
     let args = vec!["-p".to_string(), "hi".to_string()];
-    let roots = vec![PROJECT.to_string()];
+    // G2b decision 40 (b) and design 2.2 (changed roots, recorded; were
+    // the project home alone): the working folder and the config folder.
+    // L-F fix round 3 (decision 40 (b), design 3.2; changed roots,
+    // recorded): with the project's cache folder.
+    let roots = vec![WORK.to_string(), CFG.to_string(), R3_CACHE.to_string()];
     let deny = vec!["/private/var/lib/derm/agents/max/chats/c2".to_string()];
     let spec = super::super::LaunchSpec {
         account: "derm-max",
@@ -269,6 +364,7 @@ fn argv(idle: bool) -> Vec<String> {
             write_roots: &roots,
             deny_read: &deny,
             ports: &[41011],
+            bridge: None,
         },
     };
     let line = super::super::helper_argv(&spec, PLAN, STORE, idle).unwrap();
@@ -282,12 +378,34 @@ fn argv(idle: bool) -> Vec<String> {
 const MADE: [&str; 3] = ["lstat", "make_folder", "lstat"];
 
 fn all() -> Vec<&'static str> {
-    let mut v = vec!["clear_env", "audit_uid", "account", "real_path"];
-    // chats, chats/c1, chats/c1/tmp, projects, projects/<id>, its home.
-    for _ in 0..6 {
+    // G2a line 4 (changed assertion, recorded): `harness`, the pin check,
+    // now runs as root right after the account is read, before any folder
+    // is made or any plan is read (note section 5).
+    // G2b PA-3 (changed assertion, recorded): Claude Code's two managed
+    // plists, by presence, as root before anything is made.
+    let mut v = vec![
+        "clear_env",
+        "audit_uid",
+        "account",
+        "harness",
+        "managed_plist",
+        "managed_plist",
+        "real_path",
+    ];
+    // chats, chats/c1, chats/c1/tmp, projects, projects/<id>, its home;
+    // G2b decision 40 (b) and design 2.2 (changed assertion, recorded): its
+    // working folder, its config folder and that folder's shell-snapshots;
+    // L-F fix round 3 (decision 40 (b), design 3.2; changed assertion,
+    // recorded): and its cache folder.
+    for _ in 0..10 {
         v.extend(MADE);
     }
+    // The chat folder, the store and the three write roots, by real path
+    // (L-F fix round 3: the cache folder the third; changed assertion,
+    // recorded).
     v.extend([
+        "real_path",
+        "real_path",
         "real_path",
         "real_path",
         "real_path",
@@ -298,6 +416,9 @@ fn all() -> Vec<&'static str> {
         "walls",
         "drop_to",
         "leave_folder",
+        // G2a line 5 (changed assertion, recorded): the project home is
+        // made ready as the account, before the keychain check reads it.
+        "prepare_home",
         "keychain",
         "claude_settings",
         "write_token",
@@ -317,7 +438,9 @@ fn the_helper_runs_its_steps_in_order_and_execs_sandbox_exec_with_the_chat_env()
     assert_eq!(h.calls, want);
     let (x, env) = h.exec.unwrap();
     // F1: the profile is the helper's own, built from the checked parts.
-    let roots = vec![PROJECT.to_string()];
+    // L-F fix round 3 (decision 40 (b), design 3.2; changed roots,
+    // recorded): with the project's cache folder.
+    let roots = vec![WORK.to_string(), CFG.to_string(), R3_CACHE.to_string()];
     let deny = vec!["/private/var/lib/derm/agents/max/chats/c2".to_string()];
     let profile = launch::helper_profile(
         "c1",
@@ -329,6 +452,7 @@ fn the_helper_runs_its_steps_in_order_and_execs_sandbox_exec_with_the_chat_env()
             write_roots: &roots,
             deny_read: &deny,
             ports: &[41011],
+            bridge: None,
         },
     )
     .unwrap();
@@ -358,6 +482,65 @@ fn the_helper_runs_its_steps_in_order_and_execs_sandbox_exec_with_the_chat_env()
     );
     assert_eq!(h.said.len(), 1, "{:?}", h.said);
     assert!(h.said[0].contains("ran clean"), "{:?}", h.said);
+    // G2a line 5: HOME is the project home, made ready as the account,
+    // and the keychain check sees what the chat sees.
+    assert!(
+        env.iter().any(|(k, v)| k == "HOME" && v == PROJECT),
+        "{env:?}"
+    );
+    assert_eq!(
+        h.home_asked,
+        Some((HOME.to_string(), PROJECT.to_string(), UID, true))
+    );
+    assert_eq!(h.keychain_home.as_deref(), Some(PROJECT));
+    // G2a line 5 (changed assertion, recorded; was (HOME, PROJECT)):
+    // Claude Code's `~` is the project home now, so the organization
+    // settings copy is read there, not in the account home.
+    // G2b decision 40 (b) and design 2.2 (changed assertion, recorded; was
+    // (PROJECT, PROJECT)): Claude Code's config folder is the project
+    // folder's `.claude`, so the check is given the project folder, and the
+    // start folder is the working folder.
+    assert_eq!(
+        h.settings_asked,
+        Some((PROJECT_DIR.to_string(), WORK.to_string()))
+    );
+    // Design 2.2: the chat's config folder, by its one name.
+    assert!(
+        env.iter()
+            .any(|(k, v)| k == "CLAUDE_CONFIG_DIR" && v == CFG),
+        "{env:?}"
+    );
+}
+
+/// G2a line 5: a chat the helper is given with no project home (CI's own
+/// transport tests start one so) keeps the account home as `HOME`, and no
+/// project home is made ready.
+#[test]
+fn g2a_5_without_a_project_home_home_stays_the_account_home() {
+    let args = vec!["-p".to_string(), "hi".to_string()];
+    let spec = super::super::LaunchSpec {
+        account: "derm-max",
+        home: HOME,
+        chat: "c1",
+        chat_dir: DIR,
+        helper: "/usr/local/lib/derm/bin/derm-macos-account",
+        harness: HARNESS,
+        harness_args: &args,
+        profile: super::super::ProfileArgs::default(),
+    };
+    let line = super::super::helper_argv(&spec, PLAN, STORE, true).unwrap();
+    let mut h = Fake::new();
+    let why = run(&mut h, &line[4..]);
+    assert!(why.contains("exec stub"), "{why}");
+    assert!(
+        !h.calls.iter().any(|c| c == "prepare_home"),
+        "{:?}",
+        h.calls
+    );
+    let (_, env) = h.exec.unwrap();
+    assert!(env.iter().any(|(k, v)| k == "HOME" && v == HOME), "{env:?}");
+    assert_eq!(h.keychain_home.as_deref(), Some(HOME));
+    assert_eq!(h.settings_asked, Some((HOME.to_string(), DIR.to_string())));
 }
 
 #[test]
@@ -376,6 +559,7 @@ fn each_failing_step_refuses_and_nothing_after_it_runs() {
     for (fail, last) in [
         (Fail::Audit, "audit_uid"),
         (Fail::Account, "account"),
+        (Fail::Harness, "harness"),
         (Fail::RealPath, "real_path"),
         (Fail::Plan, "read_plan"),
         (Fail::Session, "session_create"),
@@ -384,6 +568,7 @@ fn each_failing_step_refuses_and_nothing_after_it_runs() {
         (Fail::Walls, "walls"),
         (Fail::Drop, "drop_to"),
         (Fail::Leave, "leave_folder"),
+        (Fail::Home, "prepare_home"),
         (Fail::Keychain, "keychain"),
         (Fail::Token, "write_token"),
     ] {
@@ -725,6 +910,8 @@ fn login_mode_checks_like_a_start_and_execs_the_plan_env_without_a_sweep_or_prof
             "clear_env",
             "audit_uid",
             "account",
+            // G2a line 4 (changed assertion, recorded): the pin check.
+            "harness",
             "real_path",
             "real_path",
             "lstat",
@@ -1219,6 +1406,15 @@ fn p3b_r2_the_helper_makes_the_chat_folder_its_tmp_and_the_project_home_before_t
             format!("{HOME}/projects"),
             format!("{HOME}/projects/0123456789abcdef"),
             PROJECT.to_string(),
+            // G2b decision 40 (b) and design 2.2 (changed assertion,
+            // recorded): the working folder, the config folder and its
+            // shell-snapshots, after the project home.
+            WORK.to_string(),
+            CFG.to_string(),
+            format!("{CFG}/shell-snapshots"),
+            // L-F fix round 3 (decision 40 (b), design 3.2; changed
+            // assertion, recorded): the project's cache folder.
+            R3_CACHE.to_string(),
         ]
     );
     assert!(h.made.iter().all(|(_, u, g)| (*u, *g) == (UID, UID)));
@@ -1233,7 +1429,9 @@ fn p3b_r2_the_helper_makes_the_chat_folder_its_tmp_and_the_project_home_before_t
         text.contains(TOKEN) && text.contains("x-derm-token"),
         "{text}"
     );
-    assert_eq!(h.cwd.as_deref(), Some(PROJECT));
+    // G2b decision 40 (b) (changed assertion, recorded; was the project
+    // home): the harness starts in the working folder.
+    assert_eq!(h.cwd.as_deref(), Some(WORK));
     assert!(pos("write_script") > pos("drop_to"));
 }
 
@@ -1928,10 +2126,15 @@ fn m14_a_sign_in_leaves_the_persons_folder_or_refuses() {
     assert!(h.cwd.is_none());
 }
 
-/// M15R-3: the harness starts in the project's home, which the account's
-/// chats write, so the helper reads Claude Code's settings there, as the
-/// account and before the token is on disk. Only a plain file with nothing
-/// but permissions passes.
+/// M15R-3: the harness starts in the project's working folder, which the
+/// account's chats write, so the helper reads Claude Code's settings there,
+/// as the account and before the token is on disk. G2b decision 44 (PA-5,
+/// design 2.3; changed check, recorded: was a refusal of each bad file):
+/// Claude Code reads none of them any more (`--setting-sources=`), so each
+/// is a note that names the file and why, never a stop; only a plain file
+/// with nothing but permissions gets no note. Claude Code's own config
+/// folder (`<project>/.claude`, the first argument's `.claude`), which only
+/// Claude Code writes, still refuses as before.
 #[test]
 fn m15r_3_settings_a_chat_left_in_the_project_home_refuse_the_start() {
     let mut h = Fake::new();
@@ -1945,15 +2148,15 @@ fn m15r_3_settings_a_chat_left_in_the_project_home_refuse_the_start() {
     assert!(h.token_written.is_none() && h.exec.is_none());
 
     let top = std::env::temp_dir().join(format!("derm-m15r3-{}", uuid::Uuid::new_v4().simple()));
-    let (home, start) = (top.join("home"), top.join("home/projects/p/home"));
+    let (home, start) = (top.join("home"), top.join("home/projects/p/work"));
     let dir = start.join(".claude");
     std::fs::create_dir_all(&dir).unwrap();
     let check = || claude_settings_at(home.to_str().unwrap(), start.to_str().unwrap());
-    assert_eq!(check(), Ok(()), "no file");
+    assert_eq!(check(), Ok(None), "no file");
     for name in ["settings.json", "settings.local.json"] {
         let f = dir.join(name);
         std::fs::write(&f, r#"{"permissions":{"allow":["Bash(ls)"]}}"#).unwrap();
-        assert_eq!(check(), Ok(()), "{name}: permissions alone");
+        assert_eq!(check(), Ok(None), "{name}: permissions alone");
         for bad in [
             &br#"{"disableAllHooks":true}"#[..],
             br#"{"permissions":{},"env":{"DERM_DAEMON_SOCKET":"/x"}}"#,
@@ -1966,30 +2169,43 @@ fn m15r_3_settings_a_chat_left_in_the_project_home_refuse_the_start() {
             b"{\"permissions\":\"\xff\"}",
         ] {
             std::fs::write(&f, bad).unwrap();
-            let e = check().unwrap_err();
-            assert!(e.contains(name) && e.contains("not ready"), "{e}");
+            let note = check().unwrap().expect("a note");
+            assert!(
+                note.contains(name) && note.contains("a note, not a stop"),
+                "{note}"
+            );
         }
-        // A link, a FIFO (never waited on) and a folder.
+        // A link, a FIFO (never waited on) and a folder: noted, never
+        // followed or waited on.
         std::fs::remove_file(&f).unwrap();
         std::os::unix::fs::symlink("/dev/null", &f).unwrap();
-        assert!(check().is_err(), "{name}: a link");
+        assert!(
+            check().unwrap().is_some_and(|n| n.contains(name)),
+            "{name}: a link"
+        );
         std::fs::remove_file(&f).unwrap();
         let c = std::ffi::CString::new(f.to_str().unwrap()).unwrap();
         // SAFETY: a NUL-terminated path.
         assert_eq!(unsafe { libc::mkfifo(c.as_ptr(), 0o600) }, 0);
-        assert!(check().is_err(), "{name}: a FIFO");
+        assert!(
+            check().unwrap().is_some_and(|n| n.contains(name)),
+            "{name}: a FIFO"
+        );
         std::fs::remove_file(&f).unwrap();
         std::fs::create_dir(&f).unwrap();
-        assert!(check().is_err(), "{name}: a folder");
+        assert!(
+            check().unwrap().is_some_and(|n| n.contains(name)),
+            "{name}: a folder"
+        );
         std::fs::remove_dir(&f).unwrap();
     }
     // C41 review, A-1: Claude Code's copy of an organization's settings, in
-    // the home it reads; only an empty one passes.
+    // its config folder; only an empty one passes, and it still refuses.
     let own = home.join(".claude");
     std::fs::create_dir_all(&own).unwrap();
     let f = own.join("remote-settings.json");
     std::fs::write(&f, "{}").unwrap();
-    assert_eq!(check(), Ok(()));
+    assert_eq!(check(), Ok(None));
     for bad in ["", "[]", r#"{"disableAllHooks":true}"#, r#"{"model":"m"}"#] {
         std::fs::write(&f, bad).unwrap();
         let e = check().unwrap_err();
@@ -2003,11 +2219,17 @@ fn m15r_3_settings_a_chat_left_in_the_project_home_refuse_the_start() {
     std::os::unix::fs::symlink("/dev/null", &f).unwrap();
     assert!(check().is_err(), "a link");
     std::fs::remove_file(&f).unwrap();
-    assert_eq!(check(), Ok(()));
-    // `.claude` itself not a folder: refused, not read as missing.
+    assert_eq!(check(), Ok(None));
+    // The config folder's own settings file still refuses one that turns
+    // every hook off (`check_settings_files`, `ChatOf::AccountHome`).
+    std::fs::write(own.join("settings.json"), r#"{"disableAllHooks":true}"#).unwrap();
+    assert!(check().is_err_and(|e| e.contains("disableAllHooks")));
+    std::fs::remove_file(own.join("settings.json")).unwrap();
+    // `.claude` itself not a folder in the start folder: noted, not read as
+    // missing and not a stop.
     std::fs::remove_dir(&dir).unwrap();
     std::fs::write(&dir, "x").unwrap();
-    assert!(check().is_err());
+    assert!(check().unwrap().is_some());
     let _ = std::fs::remove_dir_all(&top);
 }
 
@@ -2047,4 +2269,648 @@ fn c18_with_accounts_off_the_helper_only_signs_out_reads_and_sweeps() {
             assert_eq!(stays_on(&line[4..]), stays, "{id} {words:?}");
         }
     }
+}
+
+/// G2a line 4 (note section 5; review L3): the harness's pin is checked as
+/// root right after the account is read, for a chat and a sign-in, with the
+/// program the line names; a refusal makes no folder, reads no plan and runs
+/// nothing as the account.
+#[test]
+fn g2a4_a_harness_that_fails_its_pin_refuses_a_chat_and_a_sign_in_before_anything_else() {
+    for args in [argv(true), argv(false), login_args()] {
+        let mut h = Fake::new();
+        if args[0] == LOGIN {
+            h.plan_text = login_plan();
+        }
+        h.fail = Fail::Harness;
+        let (code, why) = run_mode(&mut h, &args);
+        assert_eq!((code, why.as_str()), (1, "harness failed"), "{args:?}");
+        assert_eq!(
+            h.calls,
+            ["clear_env", "audit_uid", "account", "harness"],
+            "{args:?}"
+        );
+        assert_eq!(h.harness_asked.as_deref(), Some(HARNESS), "{args:?}");
+        assert!(h.exec.is_none());
+    }
+    // --sweep-only runs no harness and asks nothing.
+    let mut h = Fake::new();
+    h.fail = Fail::Harness;
+    let _ = run_mode(&mut h, &sweep_args());
+    assert!(h.harness_asked.is_none());
+}
+
+const BRIDGE: &str = "/private/var/lib/derm/bridges/501/c1-0123456789abcdef";
+
+/// The helper's line for the examples' chat with a bridge.
+fn argv_with_bridge() -> Vec<String> {
+    let args = vec!["-p".to_string(), "hi".to_string()];
+    // L-F fix round 3 (decision 40 (b), design 3.2; changed roots,
+    // recorded): with the project's cache folder.
+    let roots = vec![WORK.to_string(), CFG.to_string(), R3_CACHE.to_string()];
+    let spec = super::super::LaunchSpec {
+        account: "derm-max",
+        home: HOME,
+        chat: "c1",
+        chat_dir: DIR,
+        helper: "/usr/local/lib/derm/bin/derm-macos-account",
+        harness: HARNESS,
+        harness_args: &args,
+        profile: super::super::ProfileArgs {
+            write_roots: &roots,
+            bridge: Some(BRIDGE),
+            ..super::super::ProfileArgs::default()
+        },
+    };
+    let line = super::super::helper_argv(&spec, PLAN, STORE, true).unwrap();
+    line[4..].to_vec()
+}
+
+fn stat(dir: bool, owner: u32, mode: u32) -> FileStat {
+    FileStat {
+        regular: false,
+        dir,
+        owner,
+        mode,
+    }
+}
+
+/// What `derm run` and root's install made for the bridge (G2a line 6).
+fn bridge_made(h: &mut Fake) {
+    h.stats.extend([
+        (
+            "/private/var/lib/derm/bridges".to_string(),
+            stat(true, 0, 0o040755),
+        ),
+        (
+            "/private/var/lib/derm/bridges/501".to_string(),
+            stat(true, PERSON, 0o040711),
+        ),
+        (BRIDGE.to_string(), stat(true, PERSON, 0o040711)),
+        (
+            format!("{BRIDGE}/daemon.sock"),
+            stat(false, PERSON, 0o140666),
+        ),
+    ]);
+}
+
+/// G2a line 6, U2 (L-5): the helper takes `--bridge` once, the profile
+/// admits that one socket, and the folders and the socket on disk must be
+/// what `derm run` and the install made, the caller's.
+#[test]
+fn g2a_6_u2_the_helper_checks_the_bridge_on_disk() {
+    let line = argv_with_bridge();
+    assert!(
+        line.windows(2)
+            .any(|w| w[0] == "--bridge" && w[1] == BRIDGE),
+        "{line:?}"
+    );
+    let a = parse_args(&line).unwrap();
+    assert_eq!(a.bridge.as_deref(), Some(BRIDGE));
+    assert!(a
+        .profile
+        .contains(&format!("(path-literal \"{BRIDGE}/daemon.sock\")")));
+    let mut twice = line.clone();
+    let at = twice.iter().position(|w| w == "--").unwrap();
+    twice.splice(at..at, ["--bridge".to_string(), BRIDGE.to_string()]);
+    assert!(parse_args(&twice)
+        .unwrap_err()
+        .contains("--bridge given twice"));
+
+    let mut h = Fake::new();
+    bridge_made(&mut h);
+    let why = run(&mut h, &line);
+    assert!(why.contains("exec stub"), "{why}");
+
+    // Each part not as made refuses, naming it, before any folder is made.
+    for (path, bad) in [
+        (
+            "/private/var/lib/derm/bridges".to_string(),
+            stat(true, PERSON, 0o040755),
+        ),
+        (
+            "/private/var/lib/derm/bridges/501".to_string(),
+            stat(true, PERSON, 0o040755),
+        ),
+        (BRIDGE.to_string(), stat(true, UID, 0o040711)),
+        (BRIDGE.to_string(), stat(false, PERSON, 0o120755)),
+        (
+            format!("{BRIDGE}/daemon.sock"),
+            stat(false, PERSON, 0o100644),
+        ),
+    ] {
+        let mut h = Fake::new();
+        bridge_made(&mut h);
+        h.stats.retain(|(p, _)| *p != path);
+        h.stats.push((path.clone(), bad));
+        let why = run(&mut h, &line);
+        assert!(why.contains(&format!("{path} is not")), "{path}: {why}");
+        assert!(h.exec.is_none() && h.made.is_empty(), "{path}");
+    }
+    // A bridge in another person's folder: refused, whatever is on disk.
+    let mut h = Fake::new();
+    bridge_made(&mut h);
+    h.auid = PERSON + 1;
+    let why = run(&mut h, &line);
+    assert!(why.contains("the caller's"), "{why}");
+    assert!(h.exec.is_none());
+}
+
+/// G2b PA-3: the two paths of Claude Code's managed preferences for the
+/// account `derm-max` (PR-6c's: the device's, and the account's own).
+const MDM_DEVICE: &str = "/Library/Managed Preferences/com.anthropic.claudecode.plist";
+const MDM_USER: &str = "/Library/Managed Preferences/derm-max/com.anthropic.claudecode.plist";
+
+/// A Codex start's helper words: [`argv`]'s with Codex and its store.
+/// G2b merge of L-A and L-B (L-B's PA-6): with its Codex home, a write root
+/// every Codex chat `derm run` starts has, else the helper refuses it.
+fn codex_argv() -> Vec<String> {
+    let args = vec!["exec".to_string(), "hi".to_string()];
+    // L-F fix round 3 (decision 40 (b); changed roots, recorded): with the
+    // project's cache folder.
+    let roots = vec![
+        WORK.to_string(),
+        G2B_CODEX_HOME.to_string(),
+        R3_CACHE.to_string(),
+    ];
+    let spec = super::super::LaunchSpec {
+        account: "derm-max",
+        home: HOME,
+        chat: "c1",
+        chat_dir: DIR,
+        helper: "/usr/local/lib/derm/bin/derm-macos-account",
+        harness: "/usr/local/lib/derm/bin/codex",
+        harness_args: &args,
+        profile: super::super::ProfileArgs {
+            write_roots: &roots,
+            deny_read: &[],
+            ports: &[41011],
+            bridge: None,
+        },
+    };
+    let store = "/private/var/lib/derm/agents/max/signin/codex";
+    super::super::helper_argv(&spec, PLAN, store, true).unwrap()[4..].to_vec()
+}
+
+/// G2b PA-3 (contract line 2, "An MDM plist refuses the start"): a Claude
+/// Code chat does not start while either plist is there, the device's or
+/// the account's own, by presence alone (never opened). It is refused as
+/// root before anything is made for the chat, naming the file and saying
+/// that Team and Enterprise sign-ins are not supported for agent accounts.
+#[test]
+fn g2b_a_a_claude_code_mdm_plist_refuses_the_chat() {
+    for present in [vec![MDM_DEVICE], vec![MDM_USER], vec![MDM_DEVICE, MDM_USER]] {
+        let mut h = Fake::new();
+        h.managed = present.iter().map(|p| p.to_string()).collect();
+        let why = run(&mut h, &argv(true));
+        assert!(why.contains(present[0]), "{present:?}: {why}");
+        assert!(why.contains("Team and Enterprise"), "{why}");
+        assert!(
+            h.exec.is_none() && h.token_written.is_none(),
+            "{:?}",
+            h.calls
+        );
+        for later in ["make_folder", "read_plan", "session_create", "drop_to"] {
+            assert!(
+                !h.calls.iter().any(|c| c == later),
+                "{later}: {:?}",
+                h.calls
+            );
+        }
+    }
+    // Neither: the chat goes on to its exec.
+    let mut h = Fake::new();
+    let why = run(&mut h, &argv(true));
+    assert!(why.contains("exec stub"), "{why}");
+}
+
+/// G2b PA-3 (b): Codex's forced preferences are read in a fresh process as
+/// the account, and anything but a clean reading refuses: a failed
+/// `CFPreferencesAppSynchronize`, a forced value (named by key, never by
+/// value), a run-as that did not run, a reading derm cannot parse. A
+/// Claude Code chat does not ask it.
+#[test]
+fn g2b_a_a_failed_preference_sync_refuses() {
+    for (code, out, says) in [
+        (0, "codex-prefs sync=failed forced=none\n", "synchroniz"),
+        (
+            0,
+            "codex-prefs sync=ok forced=config_toml_base64\n",
+            "config_toml_base64",
+        ),
+        (
+            0,
+            "codex-prefs sync=ok forced=config_toml_base64,requirements_toml_base64\n",
+            "requirements_toml_base64",
+        ),
+        (1, "derm agents macos-run-as: refused: x\n", "macos-run-as"),
+        (0, "", "com.openai.codex"),
+        (0, "codex-prefs sync=ok\n", "com.openai.codex"),
+        (
+            0,
+            "codex-prefs sync=ok forced=none\nmore\n",
+            "com.openai.codex",
+        ),
+    ] {
+        let mut h = Fake::new();
+        h.prefs = (code, out.into());
+        let why = run(&mut h, &codex_argv());
+        assert!(why.contains(says), "{out:?}: {why}");
+        assert!(why.contains("com.openai.codex"), "{out:?}: {why}");
+        assert!(
+            h.exec.is_none() && h.token_written.is_none(),
+            "{out:?}: {:?}",
+            h.calls
+        );
+        assert_eq!(h.prefs_uid, Some(UID), "{out:?}");
+        assert!(!h.calls.iter().any(|c| c == "make_folder"), "{:?}", h.calls);
+    }
+    let mut h = Fake::new();
+    let why = run(&mut h, &codex_argv());
+    assert!(why.contains("exec stub"), "{why}");
+    assert_eq!(h.prefs_uid, Some(UID));
+    let mut h = Fake::new();
+    h.prefs = (0, "codex-prefs sync=failed forced=none\n".into());
+    run(&mut h, &argv(true));
+    assert!(h.prefs_uid.is_none(), "{:?}", h.calls);
+}
+
+/// G2b PA-5 (design section 3.1), as G2b decision 44 changed it (design
+/// 2.3; changed check, recorded: was "the refusal stays for good"): M15R-3's
+/// reading of a project's `.claude/settings*.json` is a note, for good, and
+/// its words say why; never that macOS chats are "not ready" for the file.
+#[test]
+fn g2b_a_the_project_settings_refusal_is_permanent() {
+    let top = std::env::temp_dir().join(format!("derm-g2b-pa5-{}", uuid::Uuid::new_v4().simple()));
+    let (home, start) = (top.join("home"), top.join("home/projects/p/work"));
+    let dir = start.join(".claude");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("settings.json"), r#"{"disableAllHooks":true}"#).unwrap();
+    let e = claude_settings_at(home.to_str().unwrap(), start.to_str().unwrap())
+        .unwrap()
+        .expect("a note");
+    let _ = std::fs::remove_dir_all(&top);
+    assert!(
+        e.contains("settings.json")
+            && e.contains("a note, not a stop")
+            && e.contains("disableAllHooks"),
+        "{e}"
+    );
+    assert!(
+        !e.contains("not ready") && !e.contains("they are on Linux"),
+        "{e}"
+    );
+}
+
+const G2B_CODEX: &str = "/usr/local/lib/derm/bin/codex";
+const G2B_CODEX_STORE: &str = "/private/var/lib/derm/agents/max/signin/codex";
+const G2B_CODEX_HOME: &str = "/private/var/lib/derm/agents/max/projects/0123456789abcdef/codex";
+
+/// A Codex chat's helper line with these write roots and words.
+fn g2b_codex_argv(roots: &[&str], words: &[&str]) -> Vec<String> {
+    let args: Vec<String> = words.iter().map(|w| w.to_string()).collect();
+    let roots: Vec<String> = roots.iter().map(|r| r.to_string()).collect();
+    let spec = super::super::LaunchSpec {
+        account: "derm-max",
+        home: HOME,
+        chat: "c1",
+        chat_dir: DIR,
+        helper: "/usr/local/lib/derm/bin/derm-macos-account",
+        harness: G2B_CODEX,
+        harness_args: &args,
+        profile: super::super::ProfileArgs {
+            write_roots: &roots,
+            ..super::super::ProfileArgs::default()
+        },
+    };
+    super::super::helper_argv(&spec, PLAN, G2B_CODEX_STORE, false).unwrap()[4..].to_vec()
+}
+
+/// G2b PA-6 and PA-6b (design section 3.2): for a Codex chat the helper
+/// makes its Codex home as root before the drop, as the chat's folders,
+/// then makes it ready as the account (the `.env` refusal, the project
+/// layers, the links) before the token is written, and gives it to Codex
+/// as `CODEX_HOME`. A refusal there runs nothing after it; a Codex chat
+/// with no Codex home refuses; a Claude Code chat gets none.
+#[test]
+fn g2b_b_the_helper_makes_codexs_home_ready_as_the_account_before_the_token() {
+    let mut h = Fake::new();
+    let why = run(
+        &mut h,
+        &g2b_codex_argv(
+            // L-F fix round 3 (changed roots, recorded): with the cache folder.
+            &[WORK, G2B_CODEX_HOME, R3_CACHE],
+            &["-C", "sub", "exec", "hi"],
+        ),
+    );
+    assert!(why.contains("exec stub"), "{why}");
+    let at = |h: &Fake, n: &str| h.calls.iter().position(|c| c == n);
+    let codex = at(&h, "codex_home").unwrap_or_else(|| panic!("{:?}", h.calls));
+    assert!(at(&h, "drop_to").unwrap() < codex, "{:?}", h.calls);
+    assert!(codex < at(&h, "write_token").unwrap(), "{:?}", h.calls);
+    assert_eq!(
+        h.codex_asked,
+        // G2b decision 40 (b) (changed assertion, recorded; was the
+        // project home): Codex starts in the working folder.
+        Some((
+            HOME.to_string(),
+            G2B_CODEX_HOME.to_string(),
+            WORK.to_string(),
+            vec!["sub".to_string()]
+        ))
+    );
+    assert!(
+        h.made
+            .iter()
+            .any(|(p, u, _)| p == G2B_CODEX_HOME && *u == UID),
+        "{:?}",
+        h.made
+    );
+    let (_, env) = h.exec.clone().unwrap();
+    assert!(
+        env.iter()
+            .any(|(k, v)| k == "CODEX_HOME" && v == G2B_CODEX_HOME),
+        "{env:?}"
+    );
+    assert!(
+        env.iter().any(|(k, v)| k == "HOME" && v == PROJECT),
+        "{env:?}"
+    );
+    // The step refuses: nothing after it runs.
+    let mut h = Fake::new();
+    h.fail = Fail::CodexHome;
+    let why = run(&mut h, &g2b_codex_argv(&[WORK, G2B_CODEX_HOME], &["hi"]));
+    assert!(why.contains("codex_home failed"), "{why}");
+    assert!(
+        at(&h, "write_token").is_none() && h.exec.is_none(),
+        "{:?}",
+        h.calls
+    );
+    // A Codex chat with no Codex home refuses before the token.
+    let mut h = Fake::new();
+    let why = run(&mut h, &g2b_codex_argv(&[WORK], &["hi"]));
+    assert!(why.contains("needs its own Codex home"), "{why}");
+    assert!(h.exec.is_none());
+    // A Claude Code chat: no Codex home asked for, no CODEX_HOME.
+    let mut h = Fake::new();
+    let why = run(&mut h, &argv(false));
+    assert!(why.contains("exec stub"), "{why}");
+    assert!(h.codex_asked.is_none());
+    assert!(h.exec.unwrap().1.iter().all(|(k, _)| k != "CODEX_HOME"));
+}
+
+/// G2b PA-5, found by red run 49490888825: the refusal's undo line names
+/// the account, not the project home's last part (`derm-home`).
+#[test]
+fn g2b_a_the_settings_refusal_names_the_account() {
+    assert_eq!(account_slug_of(PROJECT), "max");
+    assert_eq!(account_slug_of(HOME), "max");
+    assert_eq!(account_slug_of("/tmp/x/home"), "home");
+}
+
+/// G2b L-F fix round 3 (decision 40 (b), design 3.2): the project's cache
+/// folder, beside its working folder.
+const R3_CACHE: &str = "/private/var/lib/derm/agents/max/projects/0123456789abcdef/cache";
+
+/// A Claude Code chat's helper arguments with these write roots.
+fn r3_claude_argv(roots: &[&str]) -> Vec<String> {
+    let args = vec!["-p".to_string(), "hi".to_string()];
+    let roots: Vec<String> = roots.iter().map(|r| r.to_string()).collect();
+    let spec = super::super::LaunchSpec {
+        account: "derm-max",
+        home: HOME,
+        chat: "c1",
+        chat_dir: DIR,
+        helper: "/usr/local/lib/derm/bin/derm-macos-account",
+        harness: HARNESS,
+        harness_args: &args,
+        profile: super::super::ProfileArgs {
+            write_roots: &roots,
+            ..super::super::ProfileArgs::default()
+        },
+    };
+    super::super::helper_argv(&spec, PLAN, STORE, false).unwrap()[4..].to_vec()
+}
+
+/// Decision 40 (b): a chat of a project has its cache folder among its
+/// write roots, made as root before the drop with the chat's other folders
+/// (the account's, 0700), and its redirects name it; a chat of a project
+/// with none refuses before the token is written and before anything runs
+/// (fail safe: its redirects would name a folder it cannot write). On
+/// `d7fe8f7` the cache folder is refused as a write root and a chat with
+/// none starts.
+#[test]
+fn g2b_f_r3_a_chat_of_a_project_has_its_cache_folder_or_is_refused() {
+    let mut h = Fake::new();
+    let why = run(&mut h, &r3_claude_argv(&[WORK, CFG, R3_CACHE]));
+    assert!(why.contains("exec stub"), "{why}");
+    assert!(
+        h.made
+            .iter()
+            .any(|(p, u, g)| p == R3_CACHE && (*u, *g) == (UID, UID)),
+        "the cache folder was not made: {:?}",
+        h.made
+    );
+    let pos = |h: &Fake, c: &str| h.calls.iter().position(|x| x == c);
+    assert!(pos(&h, "make_folder") < pos(&h, "drop_to"), "{:?}", h.calls);
+    let env = h.exec.clone().expect("exec").1;
+    assert!(
+        env.iter()
+            .any(|(k, v)| k == "XDG_CACHE_HOME" && *v == format!("{R3_CACHE}/xdg-cache")),
+        "{env:?}"
+    );
+    let a = parse_args(&r3_claude_argv(&[WORK, CFG, R3_CACHE])).expect("the arguments");
+    assert!(
+        chat_folder_parts(&a).contains(&"projects/0123456789abcdef/cache".to_string()),
+        "{:?}",
+        chat_folder_parts(&a)
+    );
+    // With no cache folder: refused, naming it, before the token.
+    let mut h = Fake::new();
+    let why = run(&mut h, &r3_claude_argv(&[WORK, CFG]));
+    assert!(why.contains("needs its own cache folder"), "{why}");
+    assert!(
+        pos(&h, "write_token").is_none() && h.exec.is_none(),
+        "{:?}",
+        h.calls
+    );
+}
+
+/// L-F fix round 5 (round 3 review M-1): root-macos.sh's direct helper line
+/// for a Codex chat of a project (`starts_block`'s `chat()`) passes the
+/// project's working folder, its Codex home and its cache folder, and its
+/// `chat_nocache()` the first two only. The helper starts the first and
+/// refuses the second in the words the script's case matches.
+#[test]
+fn g2b_f_r5_root_macos_codex_line_takes_the_cache_root() {
+    let mut h = Fake::new();
+    let why = run(
+        &mut h,
+        &g2b_codex_argv(&[WORK, G2B_CODEX_HOME, R3_CACHE], &["exec", "hi"]),
+    );
+    assert!(why.contains("exec stub"), "{why}");
+    let mut h = Fake::new();
+    let why = run(
+        &mut h,
+        &g2b_codex_argv(&[WORK, G2B_CODEX_HOME], &["exec", "hi"]),
+    );
+    let words = "derm-macos-account: refused: a chat of a project needs its own cache folder";
+    assert!(why.starts_with(words), "{why}");
+    assert!(h.exec.is_none(), "{:?}", h.calls);
+    let script = include_str!("../../../../../../scripts/auto/ci/root-macos.sh");
+    let line = |name: &str| {
+        script
+            .lines()
+            .find(|l| l.trim_start().starts_with(&format!("{name}() {{")))
+            .unwrap_or_else(|| panic!("no {name}() in root-macos.sh"))
+    };
+    let root = |part: &str| format!("--write-root \"$h/projects/0123456789abcdef/{part}\"");
+    for part in ["work", "codex", "cache"] {
+        assert!(line("chat").contains(&root(part)), "chat(): no {part} root");
+    }
+    for part in ["work", "codex"] {
+        assert!(
+            line("chat_nocache").contains(&root(part)),
+            "chat_nocache(): no {part} root"
+        );
+    }
+    assert!(
+        !line("chat_nocache").contains(&root("cache")),
+        "chat_nocache() has the cache root"
+    );
+    assert!(
+        script.contains(&format!("1:*\"{words}\"*)")),
+        "root-macos.sh's case does not match the helper's words"
+    );
+}
+
+/// G2b L-E (PA-13): in a default build that lifts only Codex, the helper
+/// refuses a Claude Code chat start and sign-in by its readiness table,
+/// right after the harness's pin check and before anything is made or read
+/// for the account; the sign-out stays on.
+#[test]
+fn g2b_e_the_helper_holds_a_start_and_a_sign_in_to_the_table_after_the_pin() {
+    let only_codex = crate::agents::macos::off::Build {
+        test: false,
+        lifted: &["codex"],
+    };
+    let mut h = Fake::new();
+    h.build = only_codex;
+    let why = run(&mut h, &argv(true));
+    assert!(
+        why.contains("claude-code is G2b stage 1, which this build has not lifted"),
+        "{why}"
+    );
+    assert_eq!(h.calls, ["clear_env", "audit_uid", "account", "harness"]);
+    let mut h = Fake::new();
+    h.build = only_codex;
+    let why = run(&mut h, &login_args());
+    assert!(why.contains("G2b stage 1"), "{why}");
+    assert_eq!(h.calls, ["clear_env", "audit_uid", "account", "harness"]);
+}
+
+/// G2b L-E fix 1 (review A L-2): the table through the path the helper
+/// runs in a build that opens some harness (`main` refuses before
+/// `run_mode` only in one that opens none): `run_steps` and `run_login`,
+/// right after the pin, for every list of lifted stages and a test build,
+/// for Claude Code's and Codex's chat start and sign-in, and Pi's start. A
+/// harness the build does not open is refused there with its stage named,
+/// nothing made or read for the account; one it opens goes past the table;
+/// Codex's sign-out goes past it in every build.
+#[test]
+fn g2b_e_the_helper_holds_every_lifted_build_to_its_table_through_run() {
+    use crate::agents::macos::off::{stage, Build};
+    const PINNED: [&str; 4] = ["clear_env", "audit_uid", "account", "harness"];
+    let pi = {
+        let args = vec!["-p".to_string(), "hi".to_string()];
+        let roots = vec![WORK.to_string(), CFG.to_string(), R3_CACHE.to_string()];
+        let spec = super::super::LaunchSpec {
+            account: "derm-max",
+            home: HOME,
+            chat: "c1",
+            chat_dir: DIR,
+            helper: "/usr/local/lib/derm/bin/derm-macos-account",
+            harness: "/usr/local/lib/derm/bin/pi",
+            harness_args: &args,
+            profile: super::super::ProfileArgs {
+                write_roots: &roots,
+                ..super::super::ProfileArgs::default()
+            },
+        };
+        super::super::helper_argv(&spec, PLAN, &format!("{HOME}/signin/pi"), false).unwrap()[4..]
+            .to_vec()
+    };
+    let lines: [(&str, &str, Vec<String>); 5] = [
+        ("claude-code", "start", argv(true)),
+        ("claude-code", "sign-in", login_args()),
+        ("codex", "start", codex_argv()),
+        (
+            "codex",
+            "sign-in",
+            b3_login(1, CODEX, &["login", "--device-auth"]),
+        ),
+        ("pi", "start", pi),
+    ];
+    let lifts: [&[&str]; 5] = [
+        &["claude-code"],
+        &["codex"],
+        &["claude-code", "codex"],
+        &["claude-code", "codex", "pi"],
+        &["pi"],
+    ];
+    let mut builds: Vec<Build<'static>> = lifts
+        .iter()
+        .map(|lifted| Build {
+            test: false,
+            lifted,
+        })
+        .collect();
+    builds.push(Build {
+        test: true,
+        lifted: &[],
+    });
+    let mut seen = 0;
+    for b in builds {
+        if !b.any() {
+            // `main` refuses before any step (`off_refusal`, le_tests).
+            continue;
+        }
+        for (id, what, line) in &lines {
+            let at = format!("{b:?}, {id} {what}");
+            let mut h = Fake::new();
+            h.build = b;
+            let why = run(&mut h, line);
+            if b.opens(id) {
+                assert!(
+                    !why.contains("has not lifted") && !why.contains("G2b stage"),
+                    "{at}: {why}"
+                );
+                assert!(
+                    h.calls.len() > PINNED.len() && h.calls[..4] == PINNED,
+                    "{at}: {:?}",
+                    h.calls
+                );
+            } else {
+                let n = stage(id).expect("a stage");
+                assert!(
+                    why.starts_with("derm-macos-account: refused: ")
+                        && why.contains(crate::agents::macos::off::NOT_READY)
+                        && why.contains(&format!("G2b stage {n}")),
+                    "{at}: {why}"
+                );
+                assert_eq!(h.calls, PINNED, "{at}");
+                assert!(h.exec.is_none(), "{at}");
+                seen += 1;
+            }
+        }
+        let mut h = Fake::new();
+        h.build = b;
+        let why = run(&mut h, &b3_login(1, CODEX, &["logout"]));
+        assert!(!why.contains("G2b stage"), "{b:?}, codex sign-out: {why}");
+        assert!(h.calls.len() > PINNED.len(), "{b:?}: {:?}", h.calls);
+    }
+    // Pi in each of the five builds that open some harness; Codex's start
+    // and sign-in where only Claude Code is lifted, and Claude Code's where
+    // only Codex is (the list of Pi alone opens none).
+    assert_eq!(seen, 5 + 2 + 2, "the refusals checked");
 }

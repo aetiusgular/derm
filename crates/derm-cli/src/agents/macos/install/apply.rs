@@ -41,6 +41,12 @@ pub(crate) trait Host {
     fn run_as_account(&mut self, uid: u32, argv: &[String], stdin: Option<&str>) -> Ran;
     /// `lstat(path)`; `None` when nothing is there.
     fn lstat(&self, path: &str) -> Option<Stat>;
+    /// `lstat(path)` with its error (G2a item 5, review M1): `Ok(None)`
+    /// only when nothing is there ("not found"); any other error is `Err`,
+    /// naming the path and the error. The cron walls read through this.
+    fn lstat_checked(&self, path: &str) -> Result<Option<Stat>, String> {
+        Ok(self.lstat(path))
+    }
     /// The whole file, `None` when it is not there.
     fn read(&self, path: &str) -> Option<String>;
     /// Writes `text` to `path` in place of what is there (root's, `mode`).
@@ -170,8 +176,14 @@ pub(crate) fn run_uninstall(host: &mut dyn Host, spec: &UninstallSpec<'_>) -> Un
         spec.root_dirs,
         &mut done,
     ) {
-        let names: Vec<&str> = spec.accounts.iter().map(|(n, _, _)| *n).collect();
-        take_deny_lines(host, &names, &mut done);
+        let mut kept = true;
+        for (name, uid, _) in spec.accounts {
+            kept &= take_cron_jobs(host, name, *uid, &mut done);
+        }
+        if kept {
+            let names: Vec<&str> = spec.accounts.iter().map(|(n, _, _)| *n).collect();
+            take_deny_lines(host, &names, &mut done);
+        }
     }
     done
 }
@@ -315,6 +327,99 @@ fn take_deny_lines(host: &mut dyn Host, names: &[&str], done: &mut Undone) {
             Err(e) => done.failures.push(format!("{file}: {e}")),
         }
     }
+}
+
+/// The cron walls (`super::cron`) as `host` shows them.
+pub(crate) struct HostView<'a>(pub &'a dyn Host);
+
+impl super::cron::View for HostView<'_> {
+    fn file(&self, path: &str) -> super::cron::Got {
+        use super::cron::Got;
+        match self.0.lstat_checked(path) {
+            Err(e) => Got::Bad(e),
+            Ok(None) => Got::Missing,
+            Ok(Some(s)) if s.link || s.dir || s.uid != 0 => Got::Bad(format!(
+                "{path} is not a regular file of root's (a link, a folder or another owner's)"
+            )),
+            Ok(Some(_)) => match self.0.read(path) {
+                Some(t) => Got::Text(t),
+                None => Got::Bad(format!("{path} could not be read")),
+            },
+        }
+    }
+    fn there(&self, path: &str) -> Result<bool, String> {
+        self.0.lstat_checked(path).map(|s| s.is_some())
+    }
+    fn owned_by(&self, dir: &str, uid: u32) -> Result<Vec<String>, String> {
+        let names = self.0.list_dir(dir)?.unwrap_or_default();
+        let mut out = Vec::new();
+        for p in names.into_iter().map(|n| format!("{dir}/{n}")) {
+            // Review M1: an entry whose owner cannot be read refuses.
+            if self.0.lstat_checked(&p)?.is_some_and(|s| s.uid == uid) {
+                out.push(p);
+            }
+        }
+        Ok(out)
+    }
+}
+
+/// G2a item 5 (E5 (b)): the install refuses, before any change, when a
+/// crontab or an `at` job is left for `name` or `uid` (an earlier account
+/// of the same name or uid): cron would run it for the new account.
+pub(crate) fn cron_left(host: &dyn Host, name: &str, uid: u32) -> Result<(), String> {
+    super::cron::nothing_left(&HostView(host), name, uid)
+}
+
+/// G2a item 5 (review R2-L1): each account's undo removes its own crontab
+/// (`rm` of `tabs/<name>`: `crontab -r -u` is refused while the deny line
+/// is there, V by run, probe 2) and its `at` jobs, before its deny line
+/// goes. False, with the failure named, when one stays: the line stays too.
+fn take_cron_jobs(host: &mut dyn Host, name: &str, uid: u32, done: &mut Undone) -> bool {
+    use super::cron::{JOBS, TABS};
+    let mut gone = true;
+    let tab = format!("{TABS}/{name}");
+    let jobs = match super::cron::View::owned_by(&HostView(&*host), JOBS, uid) {
+        Ok(j) => j,
+        Err(e) => {
+            done.failures
+                .push(format!("{JOBS}: {e}; {name}'s deny lines kept"));
+            return false;
+        }
+    };
+    for path in std::iter::once(tab).chain(jobs) {
+        // Review M1: only "not found" is gone. Any other error reading it
+        // leaves derm unable to tell, so the line stays, with the reason.
+        match host.lstat_checked(&path) {
+            Err(e) => {
+                done.failures.push(format!(
+                    "{e}; derm cannot tell whether it is gone, so {name}'s deny lines kept"
+                ));
+                gone = false;
+                continue;
+            }
+            Ok(None) => continue,
+            Ok(Some(s)) if s.link || s.dir => {
+                done.failures.push(format!(
+                    "{path} is a link or a folder: not removed (look at it and remove it by hand); {name}'s deny lines kept"
+                ));
+                gone = false;
+                continue;
+            }
+            Ok(Some(_)) => {}
+        }
+        let r = host.run(&[RM.to_string(), "-f".into(), path.clone()], None);
+        if r.code != 0 || !matches!(host.lstat_checked(&path), Ok(None)) {
+            done.failures.push(format!(
+                "{path} was not removed ({}): {}; {name}'s deny lines kept",
+                r.code,
+                r.out.trim()
+            ));
+            gone = false;
+        } else {
+            done.notes.push(format!("{path}: removed"));
+        }
+    }
+    gone
 }
 
 /// Names the accounts in the cron and `at` deny files (contract C2 (2)),
@@ -1033,9 +1138,8 @@ pub(crate) fn account_whole(host: &mut dyn Host, a: &AccountSpec<'_>, person: &s
     };
     let home = &folders[0];
     let keychain = host.lstat(&keychain_path(home));
-    let denied = [CRON_DENY, AT_DENY]
-        .iter()
-        .all(|f| host.read(f).is_some_and(|t| t.lines().any(|l| l == a.name)));
+    // G2a item 5 (review L3): each program's own match, not `lines()`.
+    let denied = super::cron::lines_hold(&HostView(&*host), a.name).is_ok();
     denied
         && keychain.is_some_and(|s| !s.link && !s.dir && s.uid == a.uid && s.mode == 0o600)
         && host.read(&sudoers).as_deref() == Some(rule.as_str())
@@ -1274,7 +1378,7 @@ pub(crate) fn run_uninstall_account(
             "the pf anchor still names uid {uid}: the account's removal did not finish"
         ));
     }
-    if account_gone {
+    if account_gone && take_cron_jobs(host, name, uid, &mut done) {
         take_deny_lines(host, &[name], &mut done);
     }
     done
@@ -1460,6 +1564,17 @@ impl<S: SessionDrop> Host for SystemHost<S> {
             link: m.file_type().is_symlink(),
         })
     }
+    fn lstat_checked(&self, path: &str) -> Result<Option<Stat>, String> {
+        use std::os::unix::fs::MetadataExt;
+        Ok(
+            super::cron::found(path, std::fs::symlink_metadata(path))?.map(|m| Stat {
+                uid: m.uid(),
+                mode: m.mode() & 0o7777,
+                dir: m.file_type().is_dir(),
+                link: m.file_type().is_symlink(),
+            }),
+        )
+    }
     fn read(&self, path: &str) -> Option<String> {
         use std::io::Read;
         use std::os::unix::fs::OpenOptionsExt;
@@ -1498,7 +1613,9 @@ impl<S: SessionDrop> Host for SystemHost<S> {
         Ok(())
     }
     fn list_dir(&self, path: &str) -> Result<Option<Vec<String>>, String> {
-        match self.lstat(path) {
+        // Review M1: only "not found" is no folder; an unreadable one is
+        // not an empty one.
+        match self.lstat_checked(path)? {
             None => return Ok(None),
             Some(s) if s.link || !s.dir => return Err(format!("{path} is not a folder")),
             Some(_) => {}

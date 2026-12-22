@@ -37,8 +37,16 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::Duration;
 
-/// Where the bridges of all owners sit, made by root at install.
+/// Where the bridges of all owners sit, made by root at install. On macOS
+/// the base `packaging/macos/agent-user/install.sh` makes (G2a line 6).
+#[cfg(not(target_os = "macos"))]
 pub const BASE_ROOT: &str = "/run/derm-agent";
+#[cfg(target_os = "macos")]
+pub const BASE_ROOT: &str = crate::run::seatbelt::MAC_BRIDGES;
+/// The longest socket path `bind()` takes: 103 bytes, `sun_path`'s 104
+/// with its NUL (V in Python and in Rust std's `UnixListener::bind` on
+/// macOS 26.7.3 and 27.0.1, probe 3; Linux's is 107).
+const MAX_SOCKET_PATH: usize = 103;
 /// The first line must arrive this fast, and be no longer than this.
 const HELLO_DEADLINE: Duration = Duration::from_secs(5);
 const MAX_HELLO_BYTES: u64 = 64 * 1024;
@@ -81,10 +89,27 @@ pub struct Bridge {
     token_file: PathBuf,
     stop: Arc<AtomicBool>,
     refused: Arc<AtomicUsize>,
+    counts: Arc<Counts>,
+}
+
+/// How the relay placed each connection (G2a line 6, the bridge note
+/// section 9; review R3-L1): `run.stop` carries them, so a test can say
+/// which wall fired.
+#[derive(Default, Debug)]
+pub struct Counts {
+    /// Connections placed as this chat's own (after the hello on macOS).
+    pub ours: AtomicUsize,
+    /// Dropped: a process outside this `derm run`'s tree.
+    pub other: AtomicUsize,
+    /// Dropped: a peer of another uid than the account's.
+    pub uid: AtomicUsize,
+    /// Dropped on macOS: a peer that could not be placed (no token, or a
+    /// token that changed under the walk).
+    pub unplaced: AtomicUsize,
 }
 
 impl Bridge {
-    #[cfg(any(test, target_os = "linux"))]
+    #[cfg(any(test, target_os = "linux", target_os = "macos"))]
     pub fn dir(&self) -> &Path {
         &self.dir
     }
@@ -99,7 +124,7 @@ impl Bridge {
     }
     /// What the chat's hooks read beside the folder's own files
     /// (`gate::given::VARS_FILE`), written before the harness starts.
-    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+    #[cfg_attr(not(any(target_os = "linux", target_os = "macos")), allow(dead_code))]
     pub fn give<'a>(&self, vars: impl Iterator<Item = (&'a str, &'a str)>) -> Result<(), String> {
         let vars: std::collections::BTreeMap<_, _> = vars
             .filter(|(k, _)| crate::gate::given::in_the_vars_file(k))
@@ -112,6 +137,17 @@ impl Bridge {
     /// carries the count, where the chat cannot write it.
     pub fn refused(&self) -> usize {
         self.refused.load(Ordering::SeqCst)
+    }
+    /// G2a line 6: how the relay placed and dropped connections.
+    pub fn counts(&self) -> serde_json::Value {
+        let c = &self.counts;
+        serde_json::json!({
+            "ours": c.ours.load(Ordering::SeqCst),
+            "other": c.other.load(Ordering::SeqCst),
+            "uid": c.uid.load(Ordering::SeqCst),
+            "unplaced": c.unplaced.load(Ordering::SeqCst),
+            "refused": self.refused(),
+        })
     }
 }
 
@@ -136,21 +172,69 @@ pub struct Spec<'a> {
 
 /// Makes the folder, its files and the relay.
 pub fn open(spec: &Spec) -> Result<Bridge, String> {
-    open_placed(spec, real_place)
+    open_placed(spec, real_place, Rules::here())
+}
+
+/// Where and how the relay places a peer, and which walls a test build's
+/// switch file turned off (`run::mutation`; G2a line 6).
+#[derive(Clone, Copy, Debug, Default)]
+struct Rules {
+    /// macOS (the bridge note section 5 (A)): the peer is placed after its
+    /// hello, by its audit token read before and after the walk, and again
+    /// before each later line; a peer that cannot be placed is refused.
+    /// Linux places once at accept and lets an unplaced peer share 8.
+    after_hello: bool,
+    uid_off: bool,
+    place_off: bool,
+    token_off: bool,
+    /// macOS, at accept (item 4 review R2-L1): where the connector sits by
+    /// `LOCAL_PEERPID`, a provisional place before the binding one after
+    /// the hello. `None`: the real rule (`pre_place_by_pid`); tests give
+    /// their own.
+    pre_place: Option<fn(&UnixStream, u32) -> Place>,
+}
+
+impl Rules {
+    fn here() -> Rules {
+        use crate::run::mutation::{on, PLACE_OFF, TOKEN_OFF, UID_OFF};
+        Rules {
+            after_hello: cfg!(target_os = "macos"),
+            uid_off: on(UID_OFF),
+            place_off: on(PLACE_OFF),
+            token_off: on(TOKEN_OFF),
+            pre_place: None,
+        }
+    }
 }
 
 /// [`open`] with the rule that places a peer (tests give their own).
-fn open_placed(spec: &Spec, place: fn(&UnixStream, u32) -> Place) -> Result<Bridge, String> {
+fn open_placed(
+    spec: &Spec,
+    place: fn(&UnixStream, u32) -> Place,
+    rules: Rules,
+) -> Result<Bridge, String> {
     let me = euid();
     check_base(spec.base, spec.base_parent_owner, me)?;
     if !super::anchor::plain_name(&chat_part(spec.chat)) {
         return Err(format!("chat id {:?} cannot name a folder", spec.chat));
     }
-    let dir = spec.base.join(format!(
-        "{}-{}",
-        chat_part(spec.chat),
-        uuid::Uuid::new_v4().simple()
-    ));
+    // macOS: 16 hex (64 bits), so the longest socket path stays inside
+    // `bind()`'s 103 bytes (the bridge note section 5 (A)); the name is not
+    // a secret there (`netstat` lists bound paths, P-5).
+    let random = uuid::Uuid::new_v4().simple().to_string();
+    let random = if cfg!(target_os = "macos") {
+        &random[..16]
+    } else {
+        &random[..]
+    };
+    let dir = spec.base.join(format!("{}-{random}", chat_part(spec.chat)));
+    let sock_len = dir.join("daemon.sock").as_os_str().len();
+    if sock_len > MAX_SOCKET_PATH {
+        return Err(format!(
+            "{}/daemon.sock is {sock_len} bytes, past the {MAX_SOCKET_PATH} a socket path may have",
+            dir.display()
+        ));
+    }
     std::fs::DirBuilder::new()
         .mode(0o700)
         .create(&dir)
@@ -163,6 +247,7 @@ fn open_placed(spec: &Spec, place: fn(&UnixStream, u32) -> Place) -> Result<Brid
         dir,
         stop: Arc::new(AtomicBool::new(false)),
         refused: Arc::new(AtomicUsize::new(0)),
+        counts: Arc::new(Counts::default()),
     };
     // Files first, then the folder opens to others, then the socket.
     if let Some(src) = spec.policy {
@@ -197,6 +282,8 @@ fn open_placed(spec: &Spec, place: fn(&UnixStream, u32) -> Place) -> Result<Brid
         asks: Turns::new(MAX_ASKS),
         root: std::process::id(),
         place,
+        rules,
+        counts: bridge.counts.clone(),
     };
     std::thread::Builder::new()
         .name("derm-agent-bridge".into())
@@ -210,7 +297,16 @@ impl Drop for Bridge {
         self.stop.store(true, Ordering::SeqCst);
         // Wake the accept loop so it sees `stop`.
         let _ = UnixStream::connect(&self.socket);
-        for f in [&self.socket, &self.policy, &self.asks, &self.token_file] {
+        // The vars file too (`give`): with it left, the folder's rmdir
+        // failed and every chat's folder stayed (G2a line 6, test 12).
+        let vars = self.dir.join(crate::gate::given::VARS_FILE);
+        for f in [
+            &self.socket,
+            &self.policy,
+            &self.asks,
+            &self.token_file,
+            &vars,
+        ] {
             let _ = std::fs::remove_file(f);
         }
         let _ = std::fs::remove_dir(&self.dir);
@@ -262,7 +358,7 @@ fn check_base(base: &Path, parent_owner: u32, me: u32) -> Result<(), String> {
 }
 
 /// The chat id as a folder name: what `plain_name` accepts, at most 32.
-fn chat_part(chat: &str) -> String {
+pub(crate) fn chat_part(chat: &str) -> String {
     let mut s: String = chat
         .chars()
         .map(|c| match c {
@@ -374,6 +470,8 @@ struct Relay {
     /// This `derm run`'s pid: every process of the chat is below it.
     root: u32,
     place: fn(&UnixStream, u32) -> Place,
+    rules: Rules,
+    counts: Arc<Counts>,
 }
 
 /// Where a connecting process sits relative to this chat (I-2).
@@ -394,6 +492,7 @@ enum Place {
 /// process pinned by `SO_PEERPIDFD` where the kernel gives one (Linux 6.5),
 /// so a pid that was reused while the ancestry was read places nothing
 /// (`derm_core::peer`, case 97's reads).
+#[cfg(not(target_os = "macos"))]
 fn real_place(stream: &UnixStream, root: u32) -> Place {
     let Some(pid) = derm_core::peer::of(stream).and_then(|p| p.pid) else {
         return Place::Unplaced;
@@ -407,6 +506,44 @@ fn real_place(stream: &UnixStream, root: u32) -> Place {
         return Place::Unplaced;
     }
     if pid == root || ancestors.contains(&root) {
+        Place::Ours
+    } else if ancestors.is_empty() {
+        Place::Unplaced
+    } else {
+        Place::Other
+    }
+}
+
+/// macOS (G2a line 6, the bridge note section 5 (A)): the process that
+/// now holds the peer socket's `last_pid`, by the audit token's pid and pid
+/// version, read before and after a walk of its ancestry by
+/// `kern.proc.pid`. There is no connect-time pid on macOS (XNU
+/// `xnu-12377.121.6` `uipc_usrreq.c:841-935`), so the relay calls this after
+/// the hello and before each later line, when the sender waits for its
+/// reply.
+#[cfg(target_os = "macos")]
+fn real_place(stream: &UnixStream, root: u32) -> Place {
+    let Some(first) = derm_core::peer::token_of(stream) else {
+        return Place::Unplaced;
+    };
+    let ancestors = derm_core::peer::ancestors(first.0);
+    let again = derm_core::peer::token_of(stream);
+    place_by_tokens(first, &ancestors, again, root)
+}
+
+/// The macOS rule on its parts: the same pid and pid version before and
+/// after the walk, then the walk reaching `root` (`derm run`), else a
+/// process outside it, else unplaced (the walk read nothing).
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn place_by_tokens(
+    first: (u32, u32),
+    ancestors: &[u32],
+    again: Option<(u32, u32)>,
+    root: u32,
+) -> Place {
+    if again != Some(first) {
+        Place::Unplaced
+    } else if first.0 == root || ancestors.contains(&root) {
         Place::Ours
     } else if ancestors.is_empty() {
         Place::Unplaced
@@ -455,28 +592,61 @@ impl Relay {
         let Some(peer) = derm_core::platform::peer::of(&client) else {
             return Ok(());
         };
-        if peer.uid != self.agent_uid {
+        if peer.uid != self.agent_uid && !self.rules.uid_off {
+            self.counts.uid.fetch_add(1, Ordering::SeqCst);
             return Ok(());
         }
+        // macOS places the peer after its hello (`serve_one`). At accept
+        // it takes a provisional place by `LOCAL_PEERPID` (review R2-L1): a
+        // peer that walks to this `derm run` keeps the normal pool; any
+        // other shares MAX_UNPLACED places with the short deadline, as an
+        // unplaced peer does on Linux, so silent peers of the account's
+        // cannot hold every place (review L3) nor the chat's own hooks out.
+        if self.rules.after_hello || self.rules.place_off {
+            let pre_place = self.rules.pre_place.unwrap_or(pre_place_by_pid);
+            if !self.rules.place_off && pre_place(&client, self.root) == Place::Ours {
+                return self.serve_one(client, HELLO_DEADLINE, None);
+            }
+            if self.unplaced.fetch_add(1, Ordering::SeqCst) >= MAX_UNPLACED {
+                self.unplaced.fetch_sub(1, Ordering::SeqCst);
+                self.busy(&client);
+                return Ok(());
+            }
+            let pre = PreHello(&self.unplaced);
+            return self.serve_one(client, UNPLACED_DEADLINE, Some(pre));
+        }
         let deadline = match (self.place)(&client, self.root) {
-            Place::Ours => HELLO_DEADLINE,
-            Place::Other => return Ok(()),
+            Place::Ours => {
+                self.counts.ours.fetch_add(1, Ordering::SeqCst);
+                HELLO_DEADLINE
+            }
+            Place::Other => {
+                self.counts.other.fetch_add(1, Ordering::SeqCst);
+                return Ok(());
+            }
             Place::Unplaced => {
                 if self.unplaced.fetch_add(1, Ordering::SeqCst) >= MAX_UNPLACED {
                     self.unplaced.fetch_sub(1, Ordering::SeqCst);
                     self.busy(&client);
                     return Ok(());
                 }
-                let r = self.serve_one(client, UNPLACED_DEADLINE);
+                let r = self.serve_one(client, UNPLACED_DEADLINE, None);
                 self.unplaced.fetch_sub(1, Ordering::SeqCst);
                 return r;
             }
         };
-        self.serve_one(client, deadline)
+        self.serve_one(client, deadline, None)
     }
 
-    /// The first line within `deadline`, then the copy.
-    fn serve_one(&self, client: UnixStream, deadline: Duration) -> std::io::Result<()> {
+    /// The first line within `deadline`, then the copy. `pre`, a place
+    /// among the peers whose hello is not in yet, is given back once the
+    /// first line is read.
+    fn serve_one(
+        &self,
+        client: UnixStream,
+        deadline: Duration,
+        pre: Option<PreHello<'_>>,
+    ) -> std::io::Result<()> {
         client.set_read_timeout(Some(deadline))?;
         let mut reader = BufReader::new(client.try_clone()?);
         let mut line = Vec::new();
@@ -484,8 +654,21 @@ impl Relay {
             .by_ref()
             .take(MAX_HELLO_BYTES)
             .read_until(b'\n', &mut line)?;
-        if !hello_for(&line, &self.token) {
+        drop(pre);
+        let hello_ok = if self.rules.token_off {
+            hello_like(&line)
+        } else {
+            hello_for(&line, &self.token)
+        };
+        if !hello_ok {
             return Ok(());
+        }
+        // macOS: placed now, while the hello's sender waits for its reply.
+        if self.rules.after_hello && !self.rules.place_off {
+            if !self.placed(&client) {
+                return Ok(());
+            }
+            self.counts.ours.fetch_add(1, Ordering::SeqCst);
         }
         let Some(turn) = self.turns.take() else {
             self.busy(&client);
@@ -592,6 +775,11 @@ impl Relay {
                     *turn = place;
                     asking = true;
                 }
+                // macOS: each line is placed again: any write sets the
+                // socket's `last_pid` to the writer.
+                if self.rules.after_hello && !self.rules.place_off && !self.placed(client) {
+                    return false;
+                }
                 if daemon.write_all(&line).is_err() {
                     return true;
                 }
@@ -605,6 +793,60 @@ impl Relay {
             }
         }
     }
+}
+
+/// macOS, at accept (review R2-L1): the connector by `LOCAL_PEERPID`
+/// (the connecting process until a write moves the socket's `last_pid`; V
+/// in the bridge note's probe 3), and whether its ancestry reaches `root`.
+/// Provisional only: the binding place comes after the hello, by the audit
+/// token. A peer it cannot read is a stranger.
+fn pre_place_by_pid(stream: &UnixStream, root: u32) -> Place {
+    let Some(pid) = derm_core::peer::of(stream).and_then(|p| p.pid) else {
+        return Place::Unplaced;
+    };
+    if pid == root || derm_core::peer::ancestors(pid).contains(&root) {
+        Place::Ours
+    } else {
+        Place::Other
+    }
+}
+
+/// A place among the peers whose hello is not in yet (macOS; review L3),
+/// given back when dropped, on every way out.
+struct PreHello<'a>(&'a AtomicUsize);
+
+impl Drop for PreHello<'_> {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
+impl Relay {
+    /// macOS: whether the peer is this chat's own now, counting a drop.
+    fn placed(&self, client: &UnixStream) -> bool {
+        match (self.place)(client, self.root) {
+            Place::Ours => true,
+            Place::Other => {
+                self.counts.other.fetch_add(1, Ordering::SeqCst);
+                false
+            }
+            Place::Unplaced => {
+                self.counts.unplaced.fetch_add(1, Ordering::SeqCst);
+                false
+            }
+        }
+    }
+}
+
+/// A test build with the token check off (`run::mutation`): any
+/// `{"op":"hello","token":<well-formed>}` passes.
+fn hello_like(line: &[u8]) -> bool {
+    serde_json::from_slice::<serde_json::Value>(line).is_ok_and(|v| {
+        v.get("op").and_then(|o| o.as_str()) == Some("hello")
+            && v.get("token")
+                .and_then(|t| t.as_str())
+                .is_some_and(derm_core::token::well_formed)
+    })
 }
 
 /// Whether `line` is a request that may wait for the person ([`WAITS`]).
@@ -779,13 +1021,243 @@ mod tests {
             format!("{TOKEN}\n")
         );
         let name = b.dir().file_name().unwrap().to_string_lossy().into_owned();
+        // G2a line 6 (changed assertion, recorded): 16 hex on macOS, so a
+        // socket path stays inside 103 bytes; 32 elsewhere, as before.
+        let random = if cfg!(target_os = "macos") { 16 } else { 32 };
         assert!(
-            name.starts_with("derm-0123abcd-") && name.len() == "derm-0123abcd-".len() + 32,
+            name.starts_with("derm-0123abcd-") && name.len() == "derm-0123abcd-".len() + random,
             "{name}"
         );
         let dir = b.dir().to_path_buf();
         drop(b);
         assert!(!dir.exists(), "dropping the bridge removes its folder");
+    }
+
+    /// G2a line 6, test 12 (red run 49240316717: every chat's folder was
+    /// left on macOS): dropping a bridge that was given its vars file
+    /// removes that file too, and so the folder.
+    #[test]
+    fn g2a_6_a_given_bridge_leaves_no_folder() {
+        let (_t, base, sock, policy, _rx) = setup();
+        let b = open(&spec(&base, &sock, &policy, euid())).unwrap();
+        b.give([(crate::gate::given::STARTED_HOME, "/x")].into_iter())
+            .unwrap();
+        let vars = b.dir().join(crate::gate::given::VARS_FILE);
+        assert!(vars.exists(), "give writes the vars file");
+        let dir = b.dir().to_path_buf();
+        drop(b);
+        assert!(!vars.exists(), "dropping the bridge removes its vars file");
+        assert!(!dir.exists(), "and its folder");
+    }
+
+    /// G2a line 6, U4: a socket path past 103 bytes is refused, naming it,
+    /// before anything is made.
+    #[test]
+    fn g2a_6_u4_a_socket_path_past_103_bytes_is_refused() {
+        let (t, _base, sock, policy, _rx) = setup();
+        let long = t.0.join("b".repeat(60));
+        std::fs::DirBuilder::new()
+            .mode(0o711)
+            .create(&long)
+            .unwrap();
+        std::fs::set_permissions(&long, std::fs::Permissions::from_mode(0o711)).unwrap();
+        let why = match open(&spec(&long, &sock, &policy, euid())) {
+            Err(e) => e,
+            Ok(_) => panic!("a bridge was opened at a path past 103 bytes"),
+        };
+        assert!(why.contains("past the 103"), "{why}");
+        assert_eq!(std::fs::read_dir(&long).unwrap().count(), 0, "nothing made");
+    }
+
+    /// G2a line 6, U5: the macOS rule on its parts.
+    #[test]
+    fn g2a_6_u5_the_macos_place_rule() {
+        let root = 500;
+        let walk = [400, root, 1];
+        assert_eq!(
+            place_by_tokens((700, 9), &walk, Some((700, 9)), root),
+            Place::Ours
+        );
+        assert_eq!(
+            place_by_tokens((root, 9), &[1], Some((root, 9)), root),
+            Place::Ours
+        );
+        assert_eq!(
+            place_by_tokens((700, 9), &[400, 1], Some((700, 9)), root),
+            Place::Other
+        );
+        // The pid changed hands, or no process holds it: unplaced.
+        assert_eq!(
+            place_by_tokens((700, 9), &walk, Some((700, 10)), root),
+            Place::Unplaced
+        );
+        assert_eq!(
+            place_by_tokens((700, 9), &walk, Some((701, 9)), root),
+            Place::Unplaced
+        );
+        assert_eq!(
+            place_by_tokens((700, 9), &walk, None, root),
+            Place::Unplaced
+        );
+        assert_eq!(
+            place_by_tokens((700, 9), &[], Some((700, 9)), root),
+            Place::Unplaced
+        );
+    }
+
+    fn macos_rules() -> Rules {
+        Rules {
+            after_hello: true,
+            ..Rules::default()
+        }
+    }
+
+    /// G2a line 6, U5 and R3-L1: under the macOS rule the peer is placed
+    /// after its hello; another process is dropped before the hello goes
+    /// on, an unplaced one is refused, and each is counted.
+    #[test]
+    fn g2a_6_u5_after_the_hello_other_and_unplaced_are_dropped_and_counted() {
+        let (_t, base, sock, policy, rx) = setup();
+        type PlaceFn = fn(&UnixStream, u32) -> Place;
+        let cases: [(PlaceFn, &str); 2] = [
+            (|_, _| Place::Other, "other"),
+            (|_, _| Place::Unplaced, "unplaced"),
+        ];
+        for (place, key) in cases {
+            let b =
+                open_placed(&spec(&base, &sock, &policy, euid()), place, macos_rules()).unwrap();
+            let got = talk(b.socket(), &[&hello(TOKEN), r#"{"op":"event"}"#]);
+            assert!(got.is_empty(), "{key}: {got:?}");
+            assert_eq!(b.counts()[key], 1, "{key}: {}", b.counts());
+            assert_eq!(b.counts()["ours"], 0, "{key}");
+        }
+        assert!(
+            rx.recv_timeout(Duration::from_millis(300)).is_err(),
+            "nothing reached the daemon"
+        );
+        let b = open_placed(
+            &spec(&base, &sock, &policy, euid()),
+            |_, _| Place::Ours,
+            macos_rules(),
+        )
+        .unwrap();
+        let got = talk(b.socket(), &[&hello(TOKEN), r#"{"op":"event"}"#]);
+        assert_eq!(got.len(), 2, "{got:?}");
+        assert_eq!(b.counts()["ours"], 1, "{}", b.counts());
+    }
+
+    /// G2a line 6, U5: each later line is placed again; a line from outside
+    /// the tree ends the connection there.
+    #[test]
+    fn g2a_6_u5_each_later_line_is_placed_again() {
+        static CALLS: AtomicUsize = AtomicUsize::new(0);
+        fn first_ours(_: &UnixStream, _: u32) -> Place {
+            if CALLS.fetch_add(1, Ordering::SeqCst) == 0 {
+                Place::Ours
+            } else {
+                Place::Other
+            }
+        }
+        let (_t, base, sock, policy, rx) = setup();
+        let b = open_placed(
+            &spec(&base, &sock, &policy, euid()),
+            first_ours,
+            macos_rules(),
+        )
+        .unwrap();
+        // The hello, its reply, then a second line.
+        let c = UnixStream::connect(b.socket()).unwrap();
+        c.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
+        let mut w = c.try_clone().unwrap();
+        let mut r = BufReader::new(c);
+        writeln!(w, "{}", hello(TOKEN)).unwrap();
+        let mut first = String::new();
+        r.read_line(&mut first).unwrap();
+        assert!(first.starts_with("echo {\"op\":\"hello\""), "{first}");
+        let _ = writeln!(w, r#"{{"op":"event"}}"#);
+        let _ = w.shutdown(std::net::Shutdown::Write);
+        let rest: Vec<String> = r.lines().map_while(Result::ok).collect();
+        assert!(rest.is_empty(), "nothing after the hello's reply: {rest:?}");
+        assert!(rx
+            .recv_timeout(Duration::from_secs(2))
+            .unwrap()
+            .contains("hello"));
+        assert!(
+            rx.recv_timeout(Duration::from_millis(300)).is_err(),
+            "the event never went on"
+        );
+        assert_eq!(b.counts()["other"], 1, "{}", b.counts());
+    }
+
+    /// G2a line 6, R3-L1: a uid drop is counted, and the test build's
+    /// switches turn the uid check, the Place check and the token check off.
+    #[test]
+    fn g2a_6_uid_drops_are_counted_and_the_switches_turn_walls_off() {
+        let (_t, base, sock, policy, _rx) = setup();
+        let b = open_placed(
+            &spec(&base, &sock, &policy, euid() + 1),
+            |_, _| Place::Ours,
+            macos_rules(),
+        )
+        .unwrap();
+        assert!(talk(b.socket(), &[&hello(TOKEN)]).is_empty());
+        assert_eq!(b.counts()["uid"], 1, "{}", b.counts());
+        let off = Rules {
+            uid_off: true,
+            ..macos_rules()
+        };
+        let b = open_placed(
+            &spec(&base, &sock, &policy, euid() + 1),
+            |_, _| Place::Ours,
+            off,
+        )
+        .unwrap();
+        assert_eq!(
+            talk(b.socket(), &[&hello(TOKEN)]).len(),
+            1,
+            "uid off: through"
+        );
+        let off = Rules {
+            place_off: true,
+            ..macos_rules()
+        };
+        let b = open_placed(
+            &spec(&base, &sock, &policy, euid()),
+            |_, _| Place::Other,
+            off,
+        )
+        .unwrap();
+        assert_eq!(
+            talk(b.socket(), &[&hello(TOKEN)]).len(),
+            1,
+            "place off: through"
+        );
+        let other = "b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2";
+        let b = open_placed(
+            &spec(&base, &sock, &policy, euid()),
+            |_, _| Place::Ours,
+            macos_rules(),
+        )
+        .unwrap();
+        assert!(
+            talk(b.socket(), &[&hello(other)]).is_empty(),
+            "another token: closed"
+        );
+        let off = Rules {
+            token_off: true,
+            ..macos_rules()
+        };
+        let b = open_placed(
+            &spec(&base, &sock, &policy, euid()),
+            |_, _| Place::Ours,
+            off,
+        )
+        .unwrap();
+        assert_eq!(
+            talk(b.socket(), &[&hello(other)]).len(),
+            1,
+            "token off: through"
+        );
     }
 
     #[test]
@@ -839,7 +1311,12 @@ mod tests {
     #[test]
     fn i_2_a_peer_from_another_chat_holds_no_slot_and_unplaced_ones_share_eight() {
         let (_t, base, sock, policy, rx) = setup();
-        let b = open_placed(&spec(&base, &sock, &policy, euid()), |_, _| Place::Other).unwrap();
+        let b = open_placed(
+            &spec(&base, &sock, &policy, euid()),
+            |_, _| Place::Other,
+            Rules::default(),
+        )
+        .unwrap();
         let t0 = std::time::Instant::now();
         let got = talk(b.socket(), &[&hello(TOKEN)]);
         assert!(got.is_empty(), "{got:?}");
@@ -847,7 +1324,12 @@ mod tests {
         assert!(rx.recv_timeout(Duration::from_millis(300)).is_err());
         drop(b);
 
-        let b = open_placed(&spec(&base, &sock, &policy, euid()), |_, _| Place::Unplaced).unwrap();
+        let b = open_placed(
+            &spec(&base, &sock, &policy, euid()),
+            |_, _| Place::Unplaced,
+            Rules::default(),
+        )
+        .unwrap();
         // Nine silent peers: eight wait, the ninth is dropped at once.
         let mut held = Vec::new();
         for _ in 0..MAX_UNPLACED {
@@ -878,6 +1360,99 @@ mod tests {
         // Once they are gone, an unplaced peer with this chat's hello passes.
         let got = talk(b.socket(), &[&hello(TOKEN)]);
         assert_eq!(got.len(), 1, "{got:?}");
+    }
+
+    /// G2a line 6, review L3: with the macOS rule (placed after the hello),
+    /// peers whose hello is not in yet share eight places as unplaced Linux
+    /// peers do: a ninth silent peer is told busy at once and counted, and
+    /// once the eight are gone the chat's own hello passes.
+    #[test]
+    fn g2a_6_l3_silent_peers_before_their_hello_share_eight_places() {
+        let (_t, base, sock, policy, _rx) = setup();
+        // Changed for review R2-L1, recorded: the silent peers are strangers
+        // at accept; the chat's own tree has its own pool (the next test).
+        let rules = Rules {
+            after_hello: true,
+            pre_place: Some(|_, _| Place::Other),
+            ..Rules::default()
+        };
+        let b = open_placed(
+            &spec(&base, &sock, &policy, euid()),
+            |_, _| Place::Ours,
+            rules,
+        )
+        .unwrap();
+        let mut held = Vec::new();
+        for _ in 0..MAX_UNPLACED {
+            held.push(UnixStream::connect(b.socket()).unwrap());
+        }
+        std::thread::sleep(Duration::from_millis(200));
+        let ninth = UnixStream::connect(b.socket()).unwrap();
+        ninth
+            .set_read_timeout(Some(Duration::from_secs(2)))
+            .unwrap();
+        let t0 = std::time::Instant::now();
+        assert!(told_busy(&ninth), "the ninth is told busy, then closed");
+        assert!(
+            t0.elapsed() < Duration::from_millis(900),
+            "the ninth is not held: {:?}",
+            t0.elapsed()
+        );
+        assert_eq!(b.refused(), 1, "and it is counted (LOG-1)");
+        drop(held);
+        std::thread::sleep(Duration::from_millis(300));
+        let got = talk(b.socket(), &[&hello(TOKEN)]);
+        assert_eq!(got.len(), 1, "the chat's own hello passes: {got:?}");
+    }
+
+    /// Item 4 review R2-L1: on macOS the eight pre-hello places are the
+    /// strangers' only. With eight silent strangers holding them, a peer
+    /// that walks to this `derm run` at accept keeps the normal pool, and
+    /// its hello passes at once.
+    #[test]
+    fn r2_l1_the_chats_own_hello_passes_while_eight_strangers_hold() {
+        static SEEN: AtomicUsize = AtomicUsize::new(0);
+        let (_t, base, sock, policy, _rx) = setup();
+        let rules = Rules {
+            after_hello: true,
+            // The first eight to connect are strangers, the rest the chat's.
+            pre_place: Some(|_, _| {
+                if SEEN.fetch_add(1, Ordering::SeqCst) < MAX_UNPLACED {
+                    Place::Other
+                } else {
+                    Place::Ours
+                }
+            }),
+            ..Rules::default()
+        };
+        let b = open_placed(
+            &spec(&base, &sock, &policy, euid()),
+            |_, _| Place::Ours,
+            rules,
+        )
+        .unwrap();
+        let mut held = Vec::new();
+        for _ in 0..MAX_UNPLACED {
+            held.push(UnixStream::connect(b.socket()).unwrap());
+        }
+        std::thread::sleep(Duration::from_millis(200));
+        let t0 = std::time::Instant::now();
+        let got = talk(b.socket(), &[&hello(TOKEN)]);
+        assert_eq!(got.len(), 1, "the chat's own hello passes: {got:?}");
+        assert!(
+            t0.elapsed() < Duration::from_secs(1),
+            "at once: {:?}",
+            t0.elapsed()
+        );
+        assert_eq!(b.refused(), 0, "nothing was turned away");
+        // The strangers end at the 2 s deadline, not 5 s.
+        let t0 = std::time::Instant::now();
+        held[0]
+            .set_read_timeout(Some(Duration::from_secs(4)))
+            .unwrap();
+        let mut buf = [0u8; 1];
+        assert_eq!((&held[0]).read(&mut buf).unwrap_or(0), 0);
+        assert!(t0.elapsed() < Duration::from_secs(3), "{:?}", t0.elapsed());
     }
 
     /// I-2, with the real rule: a process this test started is ours; one
@@ -978,7 +1553,12 @@ mod tests {
     #[test]
     fn log_1_a_chat_holds_eight_places_at_the_daemon_and_the_ninth_waits() {
         let (_t, base, sock, policy, rx) = setup();
-        let b = open_placed(&spec(&base, &sock, &policy, euid()), |_, _| Place::Ours).unwrap();
+        let b = open_placed(
+            &spec(&base, &sock, &policy, euid()),
+            |_, _| Place::Ours,
+            Rules::default(),
+        )
+        .unwrap();
         let start = || {
             let s = UnixStream::connect(b.socket()).unwrap();
             s.set_read_timeout(Some(Duration::from_secs(4))).unwrap();
@@ -1030,7 +1610,12 @@ mod tests {
                 });
             }
         });
-        let b = open_placed(&spec(&base, &sock, &sock, euid()), |_, _| Place::Ours).unwrap();
+        let b = open_placed(
+            &spec(&base, &sock, &sock, euid()),
+            |_, _| Place::Ours,
+            Rules::default(),
+        )
+        .unwrap();
         let start = |request: &str| {
             let s = UnixStream::connect(b.socket()).unwrap();
             s.set_read_timeout(Some(Duration::from_secs(9))).unwrap();
@@ -1136,7 +1721,12 @@ mod tests {
                     }
                 }
             });
-            let b = open_placed(&spec(&base, &sock, &policy, euid()), |_, _| Place::Ours).unwrap();
+            let b = open_placed(
+                &spec(&base, &sock, &policy, euid()),
+                |_, _| Place::Ours,
+                Rules::default(),
+            )
+            .unwrap();
             let got = decision(&t, b.socket(), "ask");
             assert!(
                 got.contains("\"permissionDecision\":\"deny\""),
@@ -1168,7 +1758,12 @@ mod tests {
             r#"{"version":1,"rules":[{"tool":"bash","action":"allow"}]}"#,
         )
         .unwrap();
-        let b = open_placed(&spec(&base, &sock, &policy, euid()), |_, _| Place::Ours).unwrap();
+        let b = open_placed(
+            &spec(&base, &sock, &policy, euid()),
+            |_, _| Place::Ours,
+            Rules::default(),
+        )
+        .unwrap();
         let env = Env::of(&[
             ("DERM_CHAT_ID", CHAT),
             ("DERM_CHAT_TOKEN", TOKEN),
@@ -1230,7 +1825,12 @@ mod tests {
     fn ask_1_a_full_bridge_denies_and_a_daemon_that_is_down_lets_allowed_calls_run() {
         let (t, base, sock, policy, _rx) = setup();
         let deny = |got: &str| got.contains("\"permissionDecision\":\"deny\"");
-        let b = open_placed(&spec(&base, &sock, &policy, euid()), |_, _| Place::Ours).unwrap();
+        let b = open_placed(
+            &spec(&base, &sock, &policy, euid()),
+            |_, _| Place::Ours,
+            Rules::default(),
+        )
+        .unwrap();
         for action in ["ask", "allow"] {
             let held: Vec<_> = (0..MAX_TO_DAEMON)
                 .map(|_| {
@@ -1247,7 +1847,12 @@ mod tests {
         }
         drop(b);
         let gone = t.0.join("no-daemon.sock");
-        let b = open_placed(&spec(&base, &gone, &policy, euid()), |_, _| Place::Ours).unwrap();
+        let b = open_placed(
+            &spec(&base, &gone, &policy, euid()),
+            |_, _| Place::Ours,
+            Rules::default(),
+        )
+        .unwrap();
         let got = decision(&t, b.socket(), "ask");
         assert!(deny(&got) && got.contains("derm watch approve"), "{got}");
         let got = decision(&t, b.socket(), "allow");
@@ -1281,7 +1886,12 @@ mod tests {
     #[test]
     fn log_4_blank_and_dripping_lines_do_not_hold_a_place() {
         let (_t, base, sock, policy, _rx) = setup();
-        let b = open_placed(&spec(&base, &sock, &policy, euid()), |_, _| Place::Ours).unwrap();
+        let b = open_placed(
+            &spec(&base, &sock, &policy, euid()),
+            |_, _| Place::Ours,
+            Rules::default(),
+        )
+        .unwrap();
         for drip in [&b"\x0b\n"[..], &b"x"[..]] {
             let mut s = UnixStream::connect(b.socket()).unwrap();
             writeln!(s, "{}", hello(TOKEN)).unwrap();

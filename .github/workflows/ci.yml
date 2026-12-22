@@ -28,6 +28,19 @@ jobs:
             grep -E -A4 "^test .* FAILED|panicked at" test.log | head -60 | sed 's/^/::error::/'
             exit 1
           }
+      # G2b L-F decision 48 (lane review B L-5): the model seam's unit test
+      # must run in CI. Since L-F fix round 6 the seam's logic and its test
+      # are in model_seam_core.rs, compiled into every test build, so
+      # `cargo test` above runs it with no feature: only root-macos builds
+      # macos-accounts-test (packaging/macos-accounts-off.test.ts). A test
+      # that is renamed or compiled out would pass by its absence: this step
+      # fails unless it ran and passed in that log.
+      - name: model seam (its unit test ran)
+        shell: bash
+        run: |
+          t=run::user::macos::model_seam_core::tests::only_a_loopback_url_is_taken_and_it_replaces_the_tap
+          grep -Fxq "test $t ... ok" test.log \
+            || { echo "::error::$t did not run and pass in cargo test"; exit 1; }
       # What a hook trusts, with a scratch home in the user record: each test
       # runs in a mount namespace of its own, so as root. The account's case
       # also runs as the account under bubblewrap, which needs the user
@@ -151,8 +164,14 @@ jobs:
   # Added by integration w1's fix pass after the Mac test found the build
   # broken there (finding M1). macos-26 is arm64; GitHub retires macos-14 on
   # 2 Nov 2026 (github.blog changelog, 1 Oct 2026).
+  # Tony, 13 Dec: rust-macos too runs on macOS 26 and on GitHub's macOS 27
+  # image (label xcode-27), as root-macos does.
   rust-macos:
-    runs-on: macos-26
+    strategy:
+      fail-fast: false
+      matrix:
+        image: [macos-26, xcode-27]
+    runs-on: ${{ matrix.image }}
     steps:
       - uses: actions/checkout@v4
       - run: cargo fmt --all --check
@@ -278,10 +297,29 @@ jobs:
   # collector's non-screen tests run in rust-macos. What stays for the Mac
   # milestone: the Orca plugin, the collector with Full Disk Access, and any
   # keychain dialog (it needs a screen).
+  # Tony, 13 Dec: his Mac is on macOS 27.2.1, so every step runs on macOS 26
+  # and on GitHub's macOS 27 image (label xcode-27, arm64: macOS 27.0.1,
+  # 26A434, by its readme; runner-images#15464 asks for 27.2.1).
   root-macos:
     if: github.event_name == 'push'
-    runs-on: macos-26
+    strategy:
+      fail-fast: false
+      matrix:
+        image: [macos-26, xcode-27]
+    runs-on: ${{ matrix.image }}
     steps:
+      # What this image is, beside Tony's Mac (27.2.1, 26B131, OpenSSH 10.5p1).
+      - name: versions
+        shell: bash
+        run: |
+          set +e +o pipefail  # each line prints, whatever the one before did
+          sw_vers
+          uname -a
+          ssh -V 2>&1
+          sudo /usr/sbin/sshd -V 2>&1 | head -1 || echo "(sshd -V exit $?)"
+          sudo -V | head -1
+          perl -v | head -2
+          sudo /usr/sbin/sshd -T 2>&1 | head -5 || echo "(sshd -T exit $?)"
       - uses: actions/checkout@v4
       # derm and its unit-test binary, built as the runner's user, for the
       # script's root helper and run-as blocks (p3c's table, p3d review 2
@@ -299,11 +337,40 @@ jobs:
           case "$t" in /*) ;; *) t="$PWD/$t" ;; esac
           [ -x "$t" ] || { echo "::error::no derm test binary in cargo's output"; exit 1; }
           echo "tests=$t" >>"$GITHUB_OUTPUT"
+      # G2a line 4 (lane_2_rootcopies_research.md section 9; review C1,
+      # E3): the pinned harness tarballs, fetched once per job as the
+      # runner's user from the URLs the test build prints, then moved by
+      # root into a root-only folder, which each install's --harness-cache
+      # takes; the installer checks every byte against its pin as root.
+      # Fallback if /private/var/root ever fails install.sh's root_folders
+      # or ACL rule on an image: /private/var/db/derm-ci-harness-cache.
+      - name: harness cache
+        id: cache
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          dl="$RUNNER_TEMP/derm-harness-dl" hc=/private/var/root/derm-harness-cache
+          mkdir -p "$dl"
+          env -i DERM_TEST_HOME=record target/accounts-test/debug/derm agents macos-harness-pins >"$dl/pins"
+          [ -s "$dl/pins" ] || { echo "::error::the test build printed no harness pins"; exit 1; }
+          while read -r _ _ url bytes _; do
+            curl -q --proto =https --fail -sS --max-filesize "$bytes" -o "$dl/${url##*/}" "$url"
+          done <"$dl/pins"
+          sudo install -d -o root -g wheel -m 0700 "$hc"
+          sudo chmod -N "$hc"
+          for f in "$dl"/*.tgz; do
+            sudo sh -c 'cat <"$1" >"$2" && chown root:wheel "$2" && chmod 0600 "$2"' sh "$f" "$hc/${f##*/}"
+          done
+          rm -rf "$dl"
+          sudo ls -le "$hc"
       # Tony's C18 (b), G1 line 5: a default build refuses macOS accounts.
-      - run: sudo DERM_ROOT_MACOS_TEST=1 "DERM_CI_DERM=$PWD/target/debug/derm" "DERM_CI_DERM_TEST=$PWD/target/accounts-test/debug/derm" scripts/auto/ci/macos-accounts-off.sh
-      - run: sudo DERM_ROOT_MACOS_TEST=1 "DERM_CI_DERM=$PWD/target/accounts-test/debug/derm" "DERM_CI_TESTS=${{ steps.build.outputs.tests }}" scripts/auto/ci/root-macos.sh
+      - run: sudo DERM_ROOT_MACOS_TEST=1 "DERM_CI_DERM=$PWD/target/debug/derm" "DERM_CI_DERM_TEST=$PWD/target/accounts-test/debug/derm" DERM_CI_HARNESS_CACHE=/private/var/root/derm-harness-cache scripts/auto/ci/macos-accounts-off.sh
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+      - run: sudo DERM_ROOT_MACOS_TEST=1 "DERM_CI_DERM=$PWD/target/accounts-test/debug/derm" "DERM_CI_TESTS=${{ steps.build.outputs.tests }}" DERM_CI_HARNESS_CACHE=/private/var/root/derm-harness-cache scripts/auto/ci/root-macos.sh
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
       # M1-4: a real `derm run --account` chat with a real daemon.
-      - run: sudo DERM_ROOT_MACOS_TEST=1 "DERM_CI_DERM=$PWD/target/accounts-test/debug/derm" "DERM_CI_DAEMON=$PWD/target/debug/derm-daemon" scripts/auto/ci/root-macos-chat.sh
+      - run: sudo DERM_ROOT_MACOS_TEST=1 "DERM_CI_DERM=$PWD/target/accounts-test/debug/derm" "DERM_CI_DAEMON=$PWD/target/debug/derm-daemon" DERM_CI_HARNESS_CACHE=/private/var/root/derm-harness-cache scripts/auto/ci/root-macos-chat.sh
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
   node:
     runs-on: ubuntu-24.04

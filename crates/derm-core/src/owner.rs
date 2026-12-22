@@ -19,15 +19,30 @@
 
 use serde_json::Value;
 
-/// The anchor file (`ANCHOR` in `owner.ts`).
+/// The anchor file (`ANCHOR` in `owner.ts`). On macOS, by the path with
+/// no link in it: `/etc` is a link to `private/etc` there, and
+/// [`read_anchor`] refuses a link anywhere on the path (G2a line 6, bridge
+/// note section 3, L-3).
+#[cfg(not(target_os = "macos"))]
 pub const ANCHOR: &str = "/etc/derm/agent-users.json";
+#[cfg(target_os = "macos")]
+pub const ANCHOR: &str = "/private/etc/derm/agent-users.json";
 /// The agent accounts' file (`plans/parallel_build_accounts.md` section 2;
-/// `derm-cli`'s `run/user/accounts.rs` reads it whole for `derm run`).
+/// `derm-cli`'s `run/user/accounts.rs` reads it whole for `derm run`). On
+/// macOS the registry the installer writes (`agents::macos::install`).
+#[cfg(not(target_os = "macos"))]
 pub const ACCOUNTS: &str = "/etc/derm/agents.json";
+#[cfg(target_os = "macos")]
+pub const ACCOUNTS: &str = "/private/etc/derm/agents.json";
 /// Where root's install makes one bridge base per person,
 /// `/run/derm-agent/<the person's uid>`, 0711 and the person's
-/// (`packaging/linux/agent-user/install-account.sh`, its tmpfiles line).
+/// (`packaging/linux/agent-user/install-account.sh`, its tmpfiles line). On
+/// macOS `/private/var/lib/derm/bridges/<uid>`, made by
+/// `packaging/macos/agent-user/install.sh` (G2a line 6).
+#[cfg(not(target_os = "macos"))]
 pub const BRIDGES: &str = "/run/derm-agent";
+#[cfg(target_os = "macos")]
+pub const BRIDGES: &str = "/private/var/lib/derm/bridges";
 /// The anchor's size cap, read only by [`read_anchor`] (Unix).
 #[cfg(unix)]
 const MAX_BYTES: u64 = 64 * 1024;

@@ -70,6 +70,10 @@ pub(crate) struct Args {
     pub profile: String,
     pub harness: String,
     pub harness_args: Vec<String>,
+    /// G2a line 6: the chat's daemon bridge folder (`--bridge`, at most
+    /// once), whose socket alone the profile admits; checked against the
+    /// caller and on disk by [`check_bridge`].
+    pub bridge: Option<String>,
 }
 
 /// The account as the registry (C1) and the user database name it.
@@ -119,6 +123,18 @@ pub(crate) trait Host {
     /// `security default-keychain -d user`'s path and `security
     /// show-keychain-info <expected>`'s exit, as the account.
     fn keychain(&mut self, home: &str, expected: &str) -> Result<(String, i32), String>;
+    /// G2a line 5, as the account after the drop: the project home made
+    /// ready as the chat's `HOME` (`home::prepare_home_at`): its `Library`
+    /// folders, the keychain preference file pinning the account's own
+    /// keychain, and for Claude Code (`claude`) `.claude.json`'s merge.
+    /// Returns the notes to say.
+    fn prepare_home(
+        &mut self,
+        account_home: &str,
+        project_home: &str,
+        uid: u32,
+        claude: bool,
+    ) -> Result<Vec<String>, String>;
     fn write_token(&mut self, path: &str, token: &str, uid: u32) -> Result<(), String>;
     /// P3B-R2, as root before the drop: makes `<home>/<rel>`'s last part
     /// a folder of the account's (`uid`, `gid`), 0700, reaching it from
@@ -135,11 +151,12 @@ pub(crate) trait Host {
     /// in the chat's own folder"), 0700, written as the account as the
     /// token file is.
     fn write_script(&mut self, path: &str, text: &str, uid: u32) -> Result<(), String>;
-    /// M15R-3, as the account before the token is written: refuses Claude
-    /// Code's settings files that turn derm's gate off or around, in
-    /// `start`, the folder it starts in, which the account's chats write
-    /// ([`claude_settings_at`]).
-    fn claude_settings(&mut self, home: &str, start: &str) -> Result<(), String>;
+    /// M15R-3, as the account before the token is written: Claude Code's
+    /// settings files in `start`, the folder it starts in, which the
+    /// account's chats write, are a note and not a stop (G2b decision 44);
+    /// its config folder `<home>/.claude`'s files still refuse
+    /// ([`claude_settings_at`]). `Ok` holds the note to say, if any.
+    fn claude_settings(&mut self, home: &str, start: &str) -> Result<Option<String>, String>;
     /// `chdir`, as the account, to the folder the harness starts in.
     fn chdir(&mut self, dir: &str) -> Result<(), String>;
     /// One line to the person's terminal (stderr).
@@ -152,6 +169,33 @@ pub(crate) trait Host {
     fn walls(&mut self, account: &str, acct: &Account) -> Result<(), String>;
     /// [`super::stage::leave_folder`], as the account, right after the drop.
     fn leave_folder(&mut self) -> Result<(), String>;
+    /// G2a line 4, as root, before anything is made or read for the
+    /// account: the harness program (one of [`launch::HARNESSES`]) is a
+    /// root copy with this derm's pinned bytes, or in a test build its own
+    /// stand-in; no pin refuses (`agents::macos::harness_pins`).
+    fn harness(&mut self, program: &str) -> Result<(), String>;
+    /// G2b PA-13: the build whose readiness table the helper holds a chat
+    /// start and a sign-in to (`off::THIS`; a test's host makes its own).
+    fn build(&self) -> crate::agents::macos::off::Build<'static>;
+    /// G2b PA-3, as root before anything is made for the chat: whether
+    /// anything is at `path` (`lstat`, no link followed, never opened).
+    fn managed_plist(&mut self, path: &str) -> Result<bool, String>;
+    /// G2b PA-3, as root: Codex's forced preferences, read in a fresh
+    /// process as the account `uid` (`derm agents macos-codex-prefs`
+    /// through derm's run-as): its exit and what it printed.
+    fn codex_prefs(&mut self, uid: u32) -> Result<(i32, String), String>;
+    /// G2b PA-6 and PA-6b, as the account after the drop, for a Codex chat:
+    /// its own Codex home made ready (`run::user::codex_home::ready`): no
+    /// `.env` there, no project layer Codex would read for `start` or the
+    /// line's `-C` (`cds`) that `codex_project` refuses, and the two links
+    /// into the store.
+    fn codex_home(
+        &mut self,
+        account_home: &str,
+        codex_home: &str,
+        start: &str,
+        cds: &[String],
+    ) -> Result<(), String>;
 }
 
 /// `name`'s entry in the macOS registry (C1): its uid, the file's `gid`
@@ -337,10 +381,14 @@ pub(crate) fn parse_args(argv: &[String]) -> Result<Args, String> {
     let p = parse_flags(
         argv,
         &NAMES,
-        &["--write-root", "--deny-read", "--port"],
+        &["--write-root", "--deny-read", "--port", "--bridge"],
         true,
         true,
     )?;
+    if p.repeated[3].len() > 1 {
+        return bad("--bridge given twice".into());
+    }
+    let bridge = p.repeated[3].first().cloned();
     let [account, home, chat, chat_dir, store, plan]: [String; 6] = p
         .single
         .try_into()
@@ -390,6 +438,7 @@ pub(crate) fn parse_args(argv: &[String]) -> Result<Args, String> {
             write_roots: &write_roots,
             deny_read: &deny_read,
             ports: &ports,
+            bridge: bridge.as_deref(),
         },
     )?;
     Ok(Args {
@@ -404,7 +453,61 @@ pub(crate) fn parse_args(argv: &[String]) -> Result<Args, String> {
         profile,
         harness,
         harness_args,
+        bridge,
     })
+}
+
+/// G2a line 6 (the bridge note section 5 (A), L-5), as root before the
+/// drop, by `lstat` (no link followed): the chat's bridge folder is in the
+/// caller's own folder under the bridge base (the caller the kernel names,
+/// never a uid from the arguments), and the base, that folder, the chat's
+/// folder and its socket are what `derm run` and root's install made:
+/// the base root's and closed to others' writes; the person's folder and
+/// the chat's folder the caller's, 0711; `daemon.sock` a socket of the
+/// caller's. Anything else refuses, naming it, so the profile never admits
+/// a socket nothing guards.
+fn check_bridge(host: &mut dyn Host, a: &Args, caller: u32) -> Result<(), String> {
+    let Some(b) = a.bridge.as_deref() else {
+        return Ok(());
+    };
+    let base = crate::run::seatbelt::MAC_BRIDGES;
+    let mine = format!("{base}/{caller}");
+    if b.rsplit_once('/').map(|(p, _)| p) != Some(mine.as_str()) {
+        return bad(format!(
+            "the bridge folder {b:?} is not in {mine}, the caller's"
+        ));
+    }
+    let sock = format!("{b}/daemon.sock");
+    type Check<'a> = (&'a str, &'a dyn Fn(&FileStat) -> bool, &'a str);
+    let checks: [Check<'_>; 4] = [
+        (
+            base,
+            &|st| st.dir && st.owner == 0 && st.mode & 0o022 == 0,
+            "a folder of root's that no one else can write",
+        ),
+        (
+            &mine,
+            &|st| st.dir && st.owner == caller && st.mode & 0o7777 == 0o711,
+            "a folder of the caller's at 0711",
+        ),
+        (
+            b,
+            &|st| st.dir && st.owner == caller && st.mode & 0o7777 == 0o711,
+            "a folder of the caller's at 0711",
+        ),
+        (
+            &sock,
+            &|st| st.owner == caller && st.mode & 0o170000 == 0o140000,
+            "a socket of the caller's",
+        ),
+    ];
+    for (path, ok, what) in checks {
+        match host.lstat(path)? {
+            Some(st) if ok(&st) => {}
+            other => return bad(format!("{path} is not {what} ({other:?})")),
+        }
+    }
+    Ok(())
 }
 
 /// `--login`'s checked arguments (B3-R3).
@@ -632,6 +735,23 @@ fn run_steps(host: &mut dyn Host, argv: &[String]) -> Result<Never, String> {
     let a = parse_args(argv)?;
     // 3, 4. Before SessionCreate.
     let (caller, acct) = caller_and_account(host, &a.account, &a.home)?;
+    // G2a line 4: the harness's pin, as root, before anything is made or
+    // read for the account.
+    host.harness(&a.harness)?;
+    // G2b PA-13: then the build's readiness table.
+    if let Some(why) = table_refusal(&host.build(), launch::harness_entry(&a.harness)?.0) {
+        return Err(why);
+    }
+    // G2a line 6: the bridge the profile admits is the caller's own.
+    check_bridge(host, &a, caller)?;
+    // G2b PA-3, as root before anything is made for the chat: managed
+    // preferences the harness puts above derm's gate.
+    super::managed::refusal(
+        host,
+        launch::harness_entry(&a.harness)?.0,
+        &a.account,
+        acct.uid,
+    )?;
     // 5. Real paths, as named: the home first; then P3B-R2's folders, made
     // the account's as root before the drop (the person cannot write the
     // account's 0700 home, and the real-path checks need them there); then
@@ -668,15 +788,70 @@ fn run_steps(host: &mut dyn Host, argv: &[String]) -> Result<Never, String> {
     // 9. And out of the person's folder (M1-3).
     host.drop_to(acct.uid, acct.gid)?;
     host.leave_folder()?;
-    // 10. As the account, in the new session.
+    // 10. As the account, in the new session. G2a line 5: the project home
+    // is the chat's `HOME`, made ready first (its keychain view, Claude
+    // Code's `.claude.json`), so the keychain check sees what the chat sees.
+    let claude = launch::harness_entry(&a.harness)?.0 == "claude-code";
+    let project_home = project_home(&a);
+    let project_home = project_home.as_deref();
+    let home = project_home.unwrap_or(&a.home);
+    // G2b L-F (design 2.2): a Claude Code chat of a project has its own
+    // config folder among its write roots, where its `.claude.json` is
+    // merged; with none it refuses (fail safe: Claude Code would have no
+    // state folder of its own).
+    if claude && project_home.is_some() && claude_config(&a).is_none() {
+        return Err(format!(
+            "derm-macos-account: refused: a Claude Code chat needs its own config folder, \
+             {}/projects/<id>/.claude, among its write roots",
+            a.home
+        ));
+    }
+    if let Some(ph) = project_home {
+        for note in host.prepare_home(&a.home, ph, acct.uid, claude)? {
+            host.say(&note);
+        }
+    }
     let expected = expected_keychain(&a.home);
-    let (default_keychain, show_info_exit) = host.keychain(&a.home, &expected)?;
+    let (default_keychain, show_info_exit) = host.keychain(home, &expected)?;
     super::keychain_verdict(&KeychainProbe {
         in_new_session,
         default_keychain: &default_keychain,
         expected: &expected,
         show_info_exit,
     })?;
+    // G2b PA-6 and PA-6b: a Codex chat's own Codex home, as the account,
+    // before anything is written for the chat; a Codex chat with none
+    // refuses (fail safe: Codex would take a home the chat can write).
+    let codex = launch::harness_entry(&a.harness)?.0 == "codex";
+    let codex_home = codex_home(&a);
+    if codex {
+        let Some(ch) = codex_home else {
+            return Err(format!(
+                "derm-macos-account: refused: a Codex chat needs its own Codex home, \
+                 {}/projects/<id>/codex, among its write roots",
+                a.home
+            ));
+        };
+        let cds: Vec<String> = crate::run::user::codex_gate::codex_cd(&a.harness_args)
+            .into_iter()
+            .collect();
+        host.codex_home(&a.home, ch, start_folder(&a), &cds)?;
+    }
+    // G2b decision 40 (b) (design 3.2; L-F fix round 3): a chat of a
+    // project has its cache folder among its write roots, made above with
+    // the chat's other folders, where `chat_env` points its caches and tool
+    // homes; with none it refuses (fail safe: they would name a folder the
+    // chat cannot write).
+    if let Some(ph) = project_home {
+        let want = launch::cache_of(ph);
+        if want.is_none() || cache_folder(&a) != want.as_deref() {
+            return Err(format!(
+                "derm-macos-account: refused: a chat of a project needs its own cache folder, \
+                 {}/projects/<id>/cache, among its write roots",
+                a.home
+            ));
+        }
+    }
     // 12 before 11: the environment's checks (the token's length, a kept
     // value holding it) refuse before the token is written anywhere.
     let env = super::chat_env(&ChatEnvSpec {
@@ -684,13 +859,20 @@ fn run_steps(host: &mut dyn Host, argv: &[String]) -> Result<Never, String> {
         home: &a.home,
         chat: &a.chat,
         chat_dir: &a.chat_dir,
+        project_home,
+        codex_home: codex_home.filter(|_| codex),
         store: &a.store,
         token: &token,
         plan_env: &plan_env,
     })?;
-    let claude = launch::harness_entry(&a.harness)?.0 == "claude-code";
+    // G2b L-F (decision 44; design 2.3): Claude Code's config folder is
+    // `<project>/.claude`, so the folder whose `.claude` the check reads is
+    // the project folder; with no project, the account home, as before.
     if claude {
-        host.claude_settings(&a.home, start_folder(&a))?;
+        let cfg_parent = project_home.map_or(a.home.as_str(), launch::project_dir_of);
+        if let Some(note) = host.claude_settings(cfg_parent, start_folder(&a))? {
+            host.say(&note);
+        }
     }
     // 11.
     let token_path = format!("{}/{}", a.chat_dir, launch::TOKEN_FILE);
@@ -729,8 +911,14 @@ fn run_steps(host: &mut dyn Host, argv: &[String]) -> Result<Never, String> {
 
 /// P3B-R2: the folders a chat start needs inside the account's home, by
 /// their parts under it, parents first: `chats`, `chats/<chat>`, its `tmp`
-/// (the chat's `TMPDIR`, `launch::chat_env`), and for a project's home
-/// write root `projects`, `projects/<id>`, `projects/<id>/home`. The
+/// (the chat's `TMPDIR`, `launch::chat_env`), and for a project's write
+/// roots `projects`, `projects/<id>`, then `projects/<id>/home` (the chat's
+/// `HOME`, no write root since G2b decision 40 (b), made here all the same)
+/// and each write root: `projects/<id>/work`, Codex's home or Claude
+/// Code's config folder with its `shell-snapshots` (design 2.2: each tool
+/// command reads its snapshot there, and only Claude Code writes it), and
+/// the project's cache folder `projects/<id>/cache` (decision 40 (b),
+/// design 3.2; its tools make their own subfolders in it). The
 /// parse already held the chat folder and write roots to these shapes
 /// ([`launch::chat_folder_and_write_roots`]).
 pub(crate) fn chat_folder_parts(a: &Args) -> Vec<String> {
@@ -753,7 +941,16 @@ pub(crate) fn chat_folder_parts(a: &Args) -> Vec<String> {
     }
     for w in a.write_roots.iter().filter(|w| **w != a.chat_dir) {
         if let Some(r) = under(w) {
+            if let Some((p, _)) = r
+                .rsplit_once('/')
+                .filter(|(p, _)| p.starts_with("projects/"))
+            {
+                add(&format!("{p}/home"));
+            }
             add(&r);
+            if launch::is_claude_config(&a.home, w) {
+                add(&format!("{r}/shell-snapshots"));
+            }
         }
     }
     out
@@ -827,38 +1024,52 @@ fn plain_text(path: &str) -> Result<Option<String>, String> {
     Ok(Some(text))
 }
 
+/// The account's slug in a path under its home, for the refusal's undo
+/// line. Since G2a line 5 `home` here is the project home
+/// (`<home>/projects/<id>/home`), whose last part is `home`: red run
+/// 49490888825 printed `sudo -u derm-home`. Else the last part.
+fn account_slug_of(home: &str) -> &str {
+    match home.strip_prefix("/private/var/lib/derm/agents/") {
+        Some(rest) => rest.split('/').next().unwrap_or_default(),
+        None => home.rsplit('/').next().unwrap_or_default(),
+    }
+}
+
 /// M15R-3: `derm run`'s own check reads the person's folder, but the harness
-/// starts in `start`. Each of `start`'s two Claude Code settings files must
-/// be missing, or a plain file holding only [`CLAUDE_KEYS`]; one that cannot
-/// be read refuses. Then derm's own check on `home` and `start`. A file
-/// written after this, during the chat, is not seen (as on Linux).
-/// Claude Code's copy of an organization's settings, in `home`, must be
-/// missing or empty (C41 review, A-1).
-pub(crate) fn claude_settings_at(home: &str, start: &str) -> Result<(), String> {
+/// starts in `start`. G2b decision 44 (PA-5, design 2.3; 0.2.1's L-3):
+/// Claude Code reads none of `start`'s settings files any more
+/// (`--setting-sources=`, `wire::claude_words`), and a stop over one would
+/// only let a chat block every later start, so a file there is a note and
+/// not a stop, as Linux 0.2.1 notes the chat folder's
+/// (`claude_gate::old_settings_note`). Each of `start`'s two Claude Code
+/// settings files must be missing, or a plain file holding only
+/// [`CLAUDE_KEYS`], else the note names it and why. Then derm's own check
+/// on Claude Code's config folder, `home`'s `.claude` (`home` is the
+/// project folder, `<home>/projects/<id>`, whose `.claude` is the chat's
+/// `CLAUDE_CONFIG_DIR`; design 2.2), which only Claude Code writes, still
+/// refuses (`ChatOf::AccountHome`): its user file, and its copy of an
+/// organization's settings, which must be missing or empty (C41 review,
+/// A-1; design 2.3 (c)). A file written after this, during the chat, is
+/// not seen (as on Linux). `Ok` holds the note, if any.
+pub(crate) fn claude_settings_at(home: &str, start: &str) -> Result<Option<String>, String> {
     // As the account, never as root: `.claude` may be a link a chat made.
-    let slug = home.rsplit('/').next().unwrap_or_default();
+    let slug = account_slug_of(home);
+    let mut noted: Vec<(String, String)> = Vec::new();
     for name in ["settings.json", "settings.local.json"] {
         let path = format!("{start}/.claude/{name}");
-        let refuse = |why: String| {
-            Err(format!(
-                "derm-macos-account: refused: {path} {why}, and a chat wrote it: Claude Code \
-                 would read it at its start, and it could turn derm's gate off. macOS account \
-                 chats are not ready for settings there (they are on Linux); remove it as the \
-                 account: sudo -u derm-{slug} rm {path}"
-            ))
+        let why = match plain_text(&path) {
+            Ok(Some(text)) => match serde_json::from_str::<serde_json::Value>(&text) {
+                Ok(serde_json::Value::Object(o)) => o
+                    .keys()
+                    .find(|k| !CLAUDE_KEYS.contains(&k.as_str()))
+                    .map(|k| format!("sets {:?}", super::sweep_log::clean(k, 60))),
+                _ => Some("is not a JSON object".to_string()),
+            },
+            Ok(None) => None,
+            Err(why) => Some(format!("cannot be read ({why})")),
         };
-        let text = match plain_text(&path) {
-            Ok(Some(t)) => t,
-            Ok(None) => continue,
-            Err(why) => return refuse(format!("cannot be read ({why})")),
-        };
-        match serde_json::from_str::<serde_json::Value>(&text) {
-            Ok(serde_json::Value::Object(o)) => {
-                if let Some(k) = o.keys().find(|k| !CLAUDE_KEYS.contains(&k.as_str())) {
-                    return refuse(format!("sets {:?}", super::sweep_log::clean(k, 60)));
-                }
-            }
-            _ => return refuse("is not a JSON object".into()),
+        if let Some(why) = why {
+            noted.push((path, why));
         }
     }
     use crate::run::claude_gate::{check_settings_files, org_settings_refusal, ChatOf};
@@ -866,16 +1077,69 @@ pub(crate) fn claude_settings_at(home: &str, start: &str) -> Result<(), String> 
     org_settings_refusal(&org, "", plain_text(&org))
         .map_err(|e| format!("derm-macos-account: refused: {e}"))?;
     check_settings_files(home.as_ref(), None, start.as_ref(), ChatOf::AccountHome)
-        .map_err(|e| format!("derm-macos-account: refused: {e}"))
+        .map_err(|e| format!("derm-macos-account: refused: {e}"))?;
+    if noted.is_empty() {
+        return Ok(None);
+    }
+    let what: Vec<String> = noted.iter().map(|(p, why)| format!("{p} {why}")).collect();
+    let paths: Vec<&str> = noted.iter().map(|(p, _)| p.as_str()).collect();
+    Ok(Some(format!(
+        "derm-macos-account: a note, not a stop: {}. Claude Code does not read a project's \
+         settings files in a macOS account chat (--setting-sources=, G2b decision 44), so the \
+         chat starts; an earlier chat of this project may have written it; to remove it: sudo \
+         -u derm-{slug} rm -f {}",
+        what.join("; "),
+        paths.join(" ")
+    )))
 }
 
-/// The folder the harness starts in: the project's home write root, else
-/// the chat's own folder.
-fn start_folder(a: &Args) -> &str {
+/// G2b decision 40 (b): the chat's working folder, its write root
+/// `<home>/projects/<id>/work` (the parse held it to that form), if any.
+fn work_folder(a: &Args) -> Option<&str> {
     a.write_roots
         .iter()
-        .find(|w| **w != a.chat_dir)
-        .map_or(a.chat_dir.as_str(), String::as_str)
+        .find(|w| **w != a.chat_dir && launch::is_work(&a.home, w))
+        .map(String::as_str)
+}
+
+/// G2a line 5: the chat's project home, its `HOME`, `<home>/projects/<id>/
+/// home` beside its working folder (G2b decision 40 (b): write-denied, and
+/// no write root), if it has one.
+fn project_home(a: &Args) -> Option<String> {
+    work_folder(a).map(|w| format!("{}/home", launch::project_dir_of(w)))
+}
+
+/// G2b L-F (design 2.2): a Claude Code chat's config folder write root,
+/// `<home>/projects/<id>/.claude`, if any.
+fn claude_config(a: &Args) -> Option<&str> {
+    a.write_roots
+        .iter()
+        .find(|w| launch::is_claude_config(&a.home, w))
+        .map(String::as_str)
+}
+
+/// G2b decision 40 (b): the chat's cache folder write root,
+/// `<home>/projects/<id>/cache`, if any (the parse held it beside its own
+/// project's working folder, at most one).
+fn cache_folder(a: &Args) -> Option<&str> {
+    a.write_roots
+        .iter()
+        .find(|w| launch::is_cache(&a.home, w))
+        .map(String::as_str)
+}
+
+/// G2b PA-6: a Codex chat's own Codex home write root, if any.
+fn codex_home(a: &Args) -> Option<&str> {
+    a.write_roots
+        .iter()
+        .find(|w| launch::is_codex_home(&a.home, w))
+        .map(String::as_str)
+}
+
+/// The folder the harness starts in: the project's working folder (G2b
+/// decision 40 (b)), else the chat's own folder.
+fn start_folder(a: &Args) -> &str {
+    work_folder(a).unwrap_or(&a.chat_dir)
 }
 
 /// `--login` (B3-R3; review C2): every check a chat start makes that a
@@ -887,6 +1151,17 @@ fn start_folder(a: &Args) -> &str {
 fn run_login(host: &mut dyn Host, argv: &[String]) -> Result<Never, String> {
     let a = parse_login(argv)?;
     let (caller, acct) = caller_and_account(host, &a.account, &a.home)?;
+    // G2a line 4: as a chat's.
+    host.harness(&a.harness)?;
+    // G2b PA-13: a sign-in, as a chat's; a sign-out stays on in every
+    // build (C18 (b)).
+    let signs_out = crate::agents::harness::find(a.store_id)
+        .is_some_and(|h| !h.logout.is_empty() && ends_with(&a.words, h.logout));
+    if !signs_out {
+        if let Some(why) = table_refusal(&host.build(), a.store_id) {
+            return Err(why);
+        }
+    }
     same_real_path(host, "home", &a.home)?;
     same_real_path(host, "store", &a.store)?;
     match host.lstat(&a.store)? {
@@ -1063,9 +1338,11 @@ pub(crate) fn load_macos_registry() -> Result<crate::run::user::accounts::Regist
 /// `--present` and `--sweep-only` exit as their docs say.
 pub(crate) fn main(args: &[String]) -> std::process::ExitCode {
     use crate::agents::macos::off;
-    if !off::TEST_BUILD && !stays_on(args) {
-        eprintln!("derm-macos-account: refused: {}", off::NOT_READY);
-        return std::process::ExitCode::from(1);
+    if !off::THIS.any() {
+        if let Some(why) = off_refusal(&off::THIS, args) {
+            eprintln!("{why}");
+            return std::process::ExitCode::from(1);
+        }
     }
     let mut host = RealHost;
     let (code, why) = run_mode(&mut host, args);
@@ -1073,6 +1350,40 @@ pub(crate) fn main(args: &[String]) -> std::process::ExitCode {
         eprintln!("{why}");
     }
     std::process::ExitCode::from(code)
+}
+
+/// G2b PA-13: the helper's refusal of a line build `b` does not open. In a
+/// build that opens no account, every line but [`stays_on`]'s, before any
+/// step ([`main`]); else a chat start or a sign-in of a harness `b` does
+/// not open ([`table_refusal`], which the chat start and the sign-in run
+/// right after the harness's pin check; a sign-out stays on). A line that
+/// does not parse is left to the mode's own parse, which refuses it.
+pub(crate) fn off_refusal(
+    b: &crate::agents::macos::off::Build<'_>,
+    args: &[String],
+) -> Option<String> {
+    if stays_on(args) {
+        return None;
+    }
+    if !b.any() {
+        return Some(format!(
+            "derm-macos-account: refused: {}",
+            crate::agents::macos::off::NOT_READY
+        ));
+    }
+    let id = match args.first().map(String::as_str) {
+        Some(LOGIN) => parse_login(&args[1..]).ok().map(|a| a.store_id),
+        _ => parse_args(args)
+            .ok()
+            .and_then(|a| launch::harness_entry(&a.harness).ok().map(|(id, _)| id)),
+    };
+    id.and_then(|id| table_refusal(b, id))
+}
+
+/// G2b PA-13: a chat start or a sign-in of harness `id` that build `b`
+/// does not open.
+pub(crate) fn table_refusal(b: &crate::agents::macos::off::Build<'_>, id: &str) -> Option<String> {
+    (!b.opens(id)).then(|| format!("derm-macos-account: refused: {}", b.not_ready(id)))
 }
 
 /// What the helper still does while macOS accounts are off (C18 (b)): the
@@ -1111,6 +1422,10 @@ fn mode_bits(mode: libc::mode_t) -> u32 {
 pub(crate) struct RealHost;
 
 impl Host for RealHost {
+    fn build(&self) -> crate::agents::macos::off::Build<'static> {
+        crate::agents::macos::off::THIS
+    }
+
     fn lstat(&mut self, path: &str) -> Result<Option<FileStat>, String> {
         use std::os::unix::fs::MetadataExt as _;
         match std::fs::symlink_metadata(path) {
@@ -1241,6 +1556,23 @@ impl Host for RealHost {
         Ok((path, i.status.code().unwrap_or(-1)))
     }
 
+    fn prepare_home(
+        &mut self,
+        account_home: &str,
+        project_home: &str,
+        uid: u32,
+        claude: bool,
+    ) -> Result<Vec<String>, String> {
+        super::home::prepare_home_at(
+            account_home,
+            project_home,
+            uid,
+            &expected_keychain(account_home),
+            claude,
+            &mut super::home::run_security,
+        )
+    }
+
     fn write_token(&mut self, path: &str, token: &str, uid: u32) -> Result<(), String> {
         write_own(path, token, uid, 0o600)
     }
@@ -1257,7 +1589,7 @@ impl Host for RealHost {
         remove_chats_at(home, uid)
     }
 
-    fn claude_settings(&mut self, home: &str, start: &str) -> Result<(), String> {
+    fn claude_settings(&mut self, home: &str, start: &str) -> Result<Option<String>, String> {
         claude_settings_at(home, start)
     }
 
@@ -1281,6 +1613,31 @@ impl Host for RealHost {
 
     fn leave_folder(&mut self) -> Result<(), String> {
         super::stage::leave_folder()
+    }
+
+    fn harness(&mut self, program: &str) -> Result<(), String> {
+        use crate::agents::macos::harness_pins::{check_installed, Trust};
+        check_installed(std::path::Path::new(program), &Trust::real())
+            .map_err(|e| format!("derm-macos-account: refused: {e}"))
+    }
+    fn managed_plist(&mut self, path: &str) -> Result<bool, String> {
+        self.lstat(path).map(|st| st.is_some())
+    }
+    fn codex_prefs(&mut self, uid: u32) -> Result<(i32, String), String> {
+        use crate::agents::macos::install::apply::SessionDrop as _;
+        let argv = super::managed::codex_prefs_argv();
+        let ran = super::run_as::FreshDrop.run_as(uid, &argv, None);
+        Ok((ran.code, ran.out))
+    }
+    fn codex_home(
+        &mut self,
+        account_home: &str,
+        codex_home: &str,
+        start: &str,
+        cds: &[String],
+    ) -> Result<(), String> {
+        crate::run::user::codex_home::ready(account_home, codex_home, start, cds)
+            .map_err(|e| format!("derm-macos-account: refused: {e}"))
     }
 }
 

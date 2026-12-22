@@ -73,11 +73,23 @@ pub fn claude_version_of(program_real: &Path) -> Option<String> {
 /// `@anthropic-ai/claude-code-linux-x64@2.1.322`'s `claude`, 341,914,128
 /// bytes (V by run, `npm pack` and `sha256sum` here, 26 Nov; its prefix is
 /// the pin every note records). Hashed only when the size matches.
-pub const CLAUDE_BUILDS: &[(u64, &str, &str)] = &[(
-    341_914_128,
-    "bfb3703ad5380242328459bc62ada4bde8ae7ba57c6e1eeadb9c00e08874c478",
-    "2.1.322",
-)];
+///
+/// G2a line 4: the macOS arm64 build derm's installer puts at
+/// `/usr/local/lib/derm/bin/claude`, `@anthropic-ai/claude-code-darwin-arm64@
+/// 2.1.322`'s `claude` (`agents::macos::harness_pins::PINS`; V by `curl` and
+/// `sha256sum` here, 13 Dec, and by M1's `npm pack` on the Mac).
+pub const CLAUDE_BUILDS: &[(u64, &str, &str)] = &[
+    (
+        341_914_128,
+        "bfb3703ad5380242328459bc62ada4bde8ae7ba57c6e1eeadb9c00e08874c478",
+        "2.1.322",
+    ),
+    (
+        323_702_464,
+        "a9d237949db816a0b7afd88a9a8e1df36b3a597a30f5a41d1c0539eb180a3450",
+        "2.1.322",
+    ),
+];
 
 /// [`claude_version_of`] with the table of known bare builds.
 pub fn claude_version_with(program_real: &Path, builds: &[(u64, &str, &str)]) -> Option<String> {
@@ -235,6 +247,23 @@ pub fn link_pi_agent_dir(account_home: &Path, agent_dir: &Path) -> Result<Linked
     };
     imp::link(account_home, agent_dir, &PI_AGENT_DIR)
 }
+
+/// G2b PA-6: a macOS account Codex chat's own Codex home,
+/// `<account home>/projects/<id>/codex` (its `CODEX_HOME`), gets Codex's
+/// two links into the store, `auth.json` and `auth.lock`, as Linux's
+/// `<project>/.codex` does (above). Codex follows the links to the store's
+/// files (PR-9 under a gate by its path, V on CI's macos-26).
+pub fn link_codex_home(account_home: &Path, codex_home: &Path) -> Result<Linked, String> {
+    imp::link(account_home, codex_home, &CODEX_HOME_LINKS)
+}
+
+/// [`link_codex_home`]'s links: the store's Codex ones, by their names in
+/// the Codex home itself.
+const CODEX_HOME_LINKS: Store = Store {
+    harness: "codex",
+    file: "auth.json",
+    links: &[("auth.json", "auth.json"), ("auth.lock", "auth.lock")],
+};
 
 /// [`link_project_home`] with the Claude Code switch given (tests).
 pub(crate) fn link_with(

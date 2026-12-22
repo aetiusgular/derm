@@ -33,11 +33,22 @@
 /// `derm run`'s side of an account chat (I-3): `chat::prepare`, `chat::finish`.
 pub(crate) mod chat;
 pub(crate) mod helper;
+/// G2a line 5: the project home made ready as the chat's `HOME`.
+pub(crate) mod home;
 /// The per-account lock (C2 (5)): `lock::lock_account`.
 /// The plan's values to the helper (the design), the line, the
 /// environment: `launch.rs`.
 pub(crate) mod launch;
 pub(crate) mod lock;
+/// G2b PA-3: managed preferences that refuse an account chat.
+pub(crate) mod managed;
+/// G2b L-F, decision 48: the test build's model seam (compiled out of a
+/// default build whole, by its own inner `cfg`).
+pub(crate) mod model_seam;
+/// L-F fix round 6: the seam's logic without its variable's name, compiled
+/// into a test build and a feature build only (its own inner `cfg`), so its
+/// unit test runs in every `cargo test`.
+pub(crate) mod model_seam_core;
 /// The root-only `derm agents macos-run-as` entry and `FreshDrop`, lane
 /// B2's `SessionDrop` (design p3c (a), part 3 slice d).
 pub(crate) mod run_as;
@@ -52,6 +63,22 @@ pub(crate) mod sweep_log;
 pub(crate) mod wire;
 
 pub(crate) use launch::ProfileArgs;
+
+/// G2b lane L-A's root tests, run as root by `root-macos.sh` only.
+#[cfg(all(test, target_os = "macos"))]
+#[path = "g2b_root_tests.rs"]
+mod g2b_root_tests;
+
+/// G2b lane L-E's tests (the lift's machinery; design `lane_3_g2b_design.md`
+/// sections 3.5 and 6), on every system.
+#[cfg(test)]
+#[path = "le_tests.rs"]
+mod le_tests;
+/// G2b lane L-F's red tests (the settings port; design
+/// `g2b_settings_port_design.md` section 4), on every system.
+#[cfg(test)]
+#[path = "lf_tests.rs"]
+mod lf_tests;
 
 /// What a chat's launch is built from. Every program is a root-owned copy
 /// named by its absolute path (contract C6; rules cases 37 and 227).
@@ -169,6 +196,14 @@ pub(crate) struct ChatEnvSpec<'a> {
     pub chat: &'a str,
     /// The chat's own folder, by its real path.
     pub chat_dir: &'a str,
+    /// G2a line 5: the project's home `<home>/projects/<id>/home`, the
+    /// chat's `HOME` when there is one (a chat `derm run` starts always has
+    /// one); `None` keeps the account home, as the helper's own transport
+    /// tests start it.
+    pub project_home: Option<&'a str>,
+    /// G2b PA-6: a Codex chat's own Codex home `<home>/projects/<id>/codex`,
+    /// its `CODEX_HOME`; `None` for any other harness.
+    pub codex_home: Option<&'a str>,
     /// The harness's sign-in store folder (contract C10); Claude Code reads
     /// it from `CLAUDE_SECURESTORAGE_CONFIG_DIR` (B0 R5, V by run).
     pub store: &'a str,
@@ -188,10 +223,15 @@ pub(crate) struct ChatEnvSpec<'a> {
 /// The environment the helper gives the harness, built from constants,
 /// `spec` and the kept names of `spec.plan_env` alone (the helper reads none
 /// of its own). The constants (`HOME`, `USER`, `LOGNAME` the account's;
-/// `PATH` of root-owned folders; `SHELL`, `TMPDIR` in the chat's folder,
+/// `PATH` of root-owned folders; `SHELL`, `TMPDIR` in the chat's folder
+/// and, since L-F fix round 6, `xcrun_db` in that TMPDIR,
 /// `LANG`, `TERM`, `DERM_CHAT_ID`, `DERM_CHAT_TOKEN_FILE`,
-/// `CLAUDE_SECURESTORAGE_CONFIG_DIR`) win; of the plan only Revise 4's
-/// other 28 names are kept, every other name dropped. Refuses, naming it:
+/// `CLAUDE_SECURESTORAGE_CONFIG_DIR`; since G2b decision 40 (b),
+/// `LESSHISTFILE=-`, git's identity, the account's, by `GIT_AUTHOR_*` and
+/// `GIT_COMMITTER_*`, and for a chat of a project its caches and tool
+/// homes in its cache folder, `launch::CACHE_REDIRECTS`) win; of the plan
+/// only Revise 4's other 28 names are kept, every other name dropped.
+/// Refuses, naming it:
 /// `CLAUDE_CODE_OAUTH_TOKEN` in the plan (case 286), a kept value holding
 /// the chat token, a NUL or a newline, a name set twice to two values, a
 /// chat token too short to check for, a folder or store outside the home.

@@ -38,6 +38,13 @@ LIB=/usr/local/lib/derm REGDIR=/private/etc/derm
 HSUDOERS=/private/etc/sudoers.d/ci-derm-helper
 # M1-1: the account derm's own installer makes and its undo removes.
 ISLUG=cim I=derm-cim
+# G2a line 4: CI's checked-in stand-in harnesses (S5) and the root-only
+# folder of the pinned tarballs the workflow fetched once (C1); without it
+# each install fetches them itself.
+SA="$(cd "$(dirname "$0")" && pwd)/standin"
+HC="${DERM_CI_HARNESS_CACHE:-}"
+HCARGS=()
+[ -n "$HC" ] && HCARGS=(--harness-cache "$HC")
 IPLIST=/Library/LaunchDaemons/io.github.aetiusgular.derm.agents-pf.plist
 
 for x in "$A" "$B" "$C" "$I" "${I}b"; do id "$x" >/dev/null 2>&1 && { echo "$x exists; this test starts from none" >&2; exit 2; }; done
@@ -90,6 +97,13 @@ trap cleanup EXIT
 sw_vers
 install -d -o root -g wheel -m 0755 "$S"
 install -d -m 0755 "$T"
+# G2a line 4 (review C5): the folders the ACL rule walks, before anything
+# relies on it. An allow entry here goes back to the research note.
+echo "== the folders the harness check walks, with their ACLs and flags"
+ls -ldeO / /usr /usr/local /usr/local/lib /private /private/etc /private/var /private/var/root 2>&1 | sed 's/^/    /'
+if ls -lde / /usr /usr/local /usr/local/lib /private /private/etc /private/var /private/var/root 2>/dev/null | awk '/^ [0-9]+: /{f=($3=="inherited")?$4:$3; if (f!="deny") x=1} END{exit !x}'; then
+	note "AN ACL ENTRY THAT IS NOT A DENY is on a folder above: back to the note (review C5)"
+fi
 
 echo "== accounts (acctB0 phase 2, steps 2, 7)"
 dseditgroup -o create -i "$GID" "$G" || { bad "group $G"; exit 1; }
@@ -210,7 +224,7 @@ installer_block() {
 	pwpolicy -getaccountpolicies 2>/dev/null | sed '1d' >"$S/policy.before"
 	# A policy no password of derm's meets: the real 5402 and exit 0.
 	set_policy '.{200,}' || { bad "the test policy was not set"; return; }
-	out="$(sh "$pkg/install.sh" --account "$ISLUG" --subscription CI --derm "$DERM_CI_DERM" --yes 2>&1)"; code=$?
+	out="$(sh "$pkg/install.sh" --account "$ISLUG" --subscription CI --derm "$DERM_CI_DERM" ${HCARGS[@]+"${HCARGS[@]}"} --yes 2>&1)"; code=$?
 	case "$code:$out" in
 	1:*"(5402)"*"uninstall.sh --account $ISLUG"*)
 		case "$out" in *"no record"*) ok "a refused password stops the install at the read-back, 5402 named" ;; *) bad "the install went past a refused password" ;; esac ;;
@@ -219,9 +233,15 @@ installer_block() {
 	printf '%s\n' "$out" | tail -12 | sed 's/^/    /'
 	installer_undo "after the stopped install"
 	set_policy '.{4,}+' || { bad "the Mac's policy was not set"; return; }
+	# G2a line 4, test 6 (R3): a .curlrc in the person's home, which sudo
+	# hands root as HOME, must not reach the installer's curl. This install
+	# takes no cache, so curl runs.
+	curlrc_plant "$P"
 	out="$(sh "$pkg/install.sh" --account "$ISLUG" --subscription CI --derm "$DERM_CI_DERM" --yes 2>&1)"; code=$?
 	[ "$code" = 0 ] && ok "install.sh under the Mac's policy: exit 0" || bad "install.sh under the Mac's policy: exit $code"
 	printf '%s\n' "$out" | tail -16 | sed 's/^/    /'
+	curlrc_check "$P"
+	harness_copies "after the install"
 	out="$(dscl . -read "/Users/$I" RealName NFSHomeDirectory UserShell 2>&1 | tr '\n' ' ')"
 	case "$out" in *"/private/var/lib/derm/agents/$ISLUG"*"derm agent $ISLUG"*"/usr/bin/false"*) ok "the record is the one asked for" ;; *) bad "the record: $out" ;; esac
 	out="$(dsmemberutil checkmembership -U "$I" -G com.apple.access_disabled 2>&1)"
@@ -247,7 +267,7 @@ installer_block() {
 	# a failed pfctl -E leaves one): the install stops and makes no account.
 	install -d -o root -g wheel -m 0755 /private/var/db/derm
 	: >/private/var/db/derm/pf.token && chflags uchg /private/var/db/derm/pf.token
-	out="$(sh "$pkg/install.sh" --account "$ISLUG" --subscription CI --derm "$DERM_CI_DERM" --yes 2>&1)"; code=$?
+	out="$(sh "$pkg/install.sh" --account "$ISLUG" --subscription CI --derm "$DERM_CI_DERM" ${HCARGS[@]+"${HCARGS[@]}"} --yes 2>&1)"; code=$?
 	case "$code:$out" in
 	*"is set up"*) bad "the install says \"is set up\" with no pf token" ;;
 	1:*"pf is not up"*"uninstall.sh --account $ISLUG"*) ok "no pf token: the install stops and names the undo" ;;
@@ -261,16 +281,30 @@ installer_block() {
 }
 # R1, R2 (M1-1's review): the helper, through the rule derm installed, starts
 # a sign-in and a chat only with pf up and the account closed. The harness is
-# a root-owned copy of /bin/echo under codex's name: what is checked is
-# whether the helper lets it run.
+# a root-owned copy of CI's echo stand-in under codex's name (G2a S5: a
+# checked-in file the test build pins as codex): what is checked is whether
+# the helper lets it run.
 starts_block() {
 	local P="$1" pkg="$2" h="/private/var/lib/derm/agents/$ISLUG" helper="$LIB/bin/derm-macos-account"
 	local label=system/io.github.aetiusgular.derm.agents-pf t0 out code
-	install -o root -g wheel -m 0755 /bin/echo "$LIB/bin/codex"
+	install -o root -g wheel -m 0755 "$SA/codex-echo.sh" "$LIB/bin/codex"
 	printf 'TERM=xterm\n' >"$T/lplan" && printf 'DERM_CHAT_TOKEN=ci-not-a-token-0123456789abcdef\n' >"$T/cplan"
 	chown "$P" "$T/lplan" "$T/cplan" && chmod 0600 "$T/lplan" "$T/cplan"
 	login() { as "$P" /usr/bin/sudo -n -- "$helper" --login --account "$I" --home "$h" --store "$h/signin/codex" --plan "$T/lplan" -- "$LIB/bin/codex" login --device-auth 2>&1; }
-	chat() { as "$P" /usr/bin/sudo -n -- "$helper" --account "$I" --home "$h" --chat ci-m12 --chat-dir "$h/chats/ci-m12" --store "$h/signin/codex" --plan "$T/cplan" -- "$LIB/bin/codex" chat-started 2>&1; }
+	# G2b PA-6 (changed set-up, recorded): a Codex chat has its project's home
+	# and its own Codex home among its write roots, as every Codex chat
+	# `derm run` starts has; the helper refuses one with no Codex home. By $h,
+	# as the rest of the line: other blocks call this with their own.
+	# G2b decision 40 (b) (L-F; changed set-up, recorded): the project's write
+	# root is its working folder, never its home, which the helper refuses.
+	# Changed set-up (G2b L-F round 3, decision 40 (b)), recorded (L-F fix
+	# round 5, round 3 review M-1): a chat of a project has its cache folder
+	# among its write roots, as every chat `derm run` starts has; the helper
+	# refuses one without it (helper.rs run_steps), and makes it, as the
+	# account's at 0700, with the chat's other folders before that check.
+	# chat_nocache is the same line without it, for the refusal's own check.
+	chat() { as "$P" /usr/bin/sudo -n -- "$helper" --account "$I" --home "$h" --chat ci-m12 --chat-dir "$h/chats/ci-m12" --write-root "$h/projects/0123456789abcdef/work" --write-root "$h/projects/0123456789abcdef/codex" --write-root "$h/projects/0123456789abcdef/cache" --store "$h/signin/codex" --plan "$T/cplan" -- "$LIB/bin/codex" chat-started 2>&1; }
+	chat_nocache() { as "$P" /usr/bin/sudo -n -- "$helper" --account "$I" --home "$h" --chat ci-m12 --chat-dir "$h/chats/ci-m12" --write-root "$h/projects/0123456789abcdef/work" --write-root "$h/projects/0123456789abcdef/codex" --store "$h/signin/codex" --plan "$T/cplan" -- "$LIB/bin/codex" chat-started 2>&1; }
 	starts() { # $1 what, $2 run|refuse, $3 the refusal's words
 		local out code m want
 		for m in login chat; do
@@ -279,12 +313,20 @@ starts_block() {
 			case "$2:$code:$out" in
 			run:0:"$want") ok "$1: a $m starts" ;;
 			refuse:0:*) bad "$1: a $m started" ;;
-			refuse:1:*"derm-macos-account: refused: "*"$3"*) ok "$1: a $m is refused ($3)" ;;
+			refuse:1:*"derm-macos-account: refused: "*"${3:-}"*) ok "$1: a $m is refused (${3:-})" ;;
 			*) bad "$1: a $m: exit $code: $(printf '%s' "$out" | tr '\n' ';' | cut -c1-500)" ;;
 			esac
 		done
 	}
 	starts "pf up" run
+	# The cache folder's refusal, through sudo (a chat only: a sign-in has no
+	# project). It must refuse with the helper's own words, and start nothing.
+	out="$(chat_nocache)"; code=$?
+	case "$code:$out" in
+	*chat-started*) bad "a Codex chat of a project with no cache folder started" ;;
+	1:*"derm-macos-account: refused: a chat of a project needs its own cache folder"*) ok "a Codex chat of a project with no cache folder is refused (decision 40 (b))" ;;
+	*) bad "a Codex chat of a project with no cache folder: exit $code: $(printf '%s' "$out" | tr '\n' ';' | cut -c1-500)" ;;
+	esac
 	login_folder
 	t0="$(perl -MTime::HiRes=time -e 'print time')"; login >/dev/null; note "one sign-in start, every check with it: $(perl -MTime::HiRes=time -e 'printf "%.0f ms", (time - $ARGV[0]) * 1000' "$t0")"
 	pfctl -d >/dev/null 2>&1
@@ -309,24 +351,173 @@ starts_block() {
 	starts "another shell" refuse "UserShell"
 	dscl . -create "/Users/$I" UserShell /usr/bin/false
 	starts "all put back" run
+	pin_block "$P" "$h" "$helper"
 	earlier_anchors
 	# A second account's install with pf off starts the daemon again.
 	pfctl -d >/dev/null 2>&1
-	sh "$pkg/install.sh" --account "${ISLUG}b" --subscription CI --derm "$DERM_CI_DERM" --yes >"$S/second.out" 2>&1 && ok "a second account's install with pf off: exit 0" || { bad "a second account's install with pf off"; tail -4 "$S/second.out" | sed 's/^/    /'; }
+	sh "$pkg/install.sh" --account "${ISLUG}b" --subscription CI --derm "$DERM_CI_DERM" ${HCARGS[@]+"${HCARGS[@]}"} --yes >"$S/second.out" 2>&1 && ok "a second account's install with pf off: exit 0" || { bad "a second account's install with pf off"; tail -4 "$S/second.out" | sed 's/^/    /'; }
 	pfctl -s info 2>/dev/null | grep -q '^Status: Enabled' && ok "and pf is on after it" || bad "pf is off after the second install"
-	# install.sh put derm's copies in again; the stand-in harness stays.
+	# G2a line 5, test 5 (H3, a verification): the second account cannot
+	# read the first's project home, by the mode bits alone.
+	for d in "$h/projects" "$h/projects/0123456789abcdef" "$h/projects/0123456789abcdef/home"; do [ -d "$d" ] || install -d -o "$I" -g "$(id -g "$I")" -m 0700 "$d"; done
+	out="$(as "${I}b" /bin/ls "$h/projects/0123456789abcdef/home" 2>&1)" && bad "${I}b read $I's project home" || { case "$out" in *"Permission denied"*) ok "${I}b cannot read $I's project home (test 5)" ;; *) bad "${I}b and $I's project home: $out" ;; esac; }
+	# install.sh put derm's copies in again, and the real codex over the
+	# stand-in (S4: it keeps only real pins); the stand-in goes back.
+	harness_copies "after a second account's install"
+	install -o root -g wheel -m 0755 "$SA/codex-echo.sh" "$LIB/bin/codex"
 	starts "the first account after it" run
 	"$LIB/agent-user/uninstall.sh" --account "${ISLUG}b" --yes >"$S/second.out" 2>&1 && ok "the second account's undo: exit 0" || { bad "the second account's undo"; tail -4 "$S/second.out" | sed 's/^/    /'; }
+	harness_copies "after the second account's undo"
+	install -o root -g wheel -m 0755 "$SA/codex-echo.sh" "$LIB/bin/codex"
 	starts "the first account after that undo" run
 	# An upgrade: install.sh again on an account that is set up.
-	out="$(sh "$pkg/install.sh" --account "$ISLUG" --subscription CI --derm "$DERM_CI_DERM" --yes 2>&1)"; code=$?
+	out="$(sh "$pkg/install.sh" --account "$ISLUG" --subscription CI --derm "$DERM_CI_DERM" ${HCARGS[@]+"${HCARGS[@]}"} --yes 2>&1)"; code=$?
 	case "$code:$out" in
 	1:*"undo with"*|1:*"uninstall.sh --account"*) bad "an upgrade names the undo" ;;
 	1:*"in the registry already"*"root copies are updated"*"no undo is needed"*) ok "an upgrade: refused as before, the account kept, no undo named" ;;
 	*) bad "an upgrade: exit $code" ;;
 	esac
 	printf '%s\n' "$out" | tail -2 | sed 's/^/    /'
+	install -o root -g wheel -m 0755 "$SA/codex-echo.sh" "$LIB/bin/codex"
 	starts "after the upgrade" run
+}
+# G2a line 4: the harnesses' root copies (lane_2_rootcopies_research.md).
+# Each pinned copy as derm's root copy prints it: root:wheel 0755, no ACL,
+# the pinned sha256, and codesign's verdict and team (read, never run).
+harness_copies() { # $1 when
+	local p f pins want have
+	pins="$(/usr/bin/env -i "$LIB/bin/derm" agents macos-harness-pins 2>&1)"
+	for p in claude codex; do
+		f="$LIB/bin/$p"
+		want="$(printf '%s\n' "$pins" | awk -v p="$p" '$1 == p {print $8}')"
+		[ -f "$f" ] && [ ! -L "$f" ] || { bad "$1: no $f"; continue; }
+		have="$(shasum -a 256 "$f" | cut -d' ' -f1)"
+		[ -n "$want" ] && [ "$have" = "$want" ] && ok "$1: $p is its pin" || {
+			[ "$p" = codex ] && [ "$have" = "$(shasum -a 256 "$SA/codex-echo.sh" | cut -d' ' -f1)" ] && { note "$1: codex is CI's stand-in"; continue; }
+			bad "$1: $p's sha256 $have, pinned ${want:-none}"
+		}
+		[ "$(stat -f '%Su:%Sg %Lp' "$f")" = "root:wheel 755" ] && ok "$1: $p is root:wheel 0755" || bad "$1: $p is $(stat -f '%Su:%Sg %Lp' "$f")"
+		[ -z "$(ls -le "$f" | sed 1d)" ] && ok "$1: $p has no ACL" || bad "$1: $p's ACL: $(ls -le "$f" | sed 1d | tr '\n' ';')"
+		note "$1: $p: $(codesign --verify --strict "$f" 2>&1 | tr '\n' ' ')$(codesign -dv "$f" 2>&1 | grep -E '^(Identifier|TeamIdentifier)=' | tr '\n' ' ')"
+	done
+	[ -n "$(work_left)" ] && bad "$1: a harness work file is left: $(work_left)"
+}
+# The install's harness work files (its folder, a bin/.<program>.new).
+work_left() {
+	local f
+	for f in "$LIB"/.harness.* "$LIB"/bin/.*.new; do [ -e "$f" ] && printf '%s ' "$f"; done
+}
+curlrc_plant() { # $1 the person
+	local ph
+	ph="$(dscl . -read "/Users/$1" NFSHomeDirectory | sed 's/^NFSHomeDirectory: //')"
+	[ -e "$ph/.curlrc" ] && { note "the person has a .curlrc: test 6 skipped"; return; }
+	printf 'output = "/private/tmp/derm-ci-curlrc-hit"\n' >"$ph/.curlrc" && chown "$1" "$ph/.curlrc"
+	rm -f /private/tmp/derm-ci-curlrc-hit
+}
+curlrc_check() {
+	local ph
+	ph="$(dscl . -read "/Users/$1" NFSHomeDirectory | sed 's/^NFSHomeDirectory: //')"
+	[ -e /private/tmp/derm-ci-curlrc-hit ] && bad "the person's .curlrc reached root's curl (R3)" || ok "the person's .curlrc did not reach root's curl (R3)"
+	rm -f "$ph/.curlrc" /private/tmp/derm-ci-curlrc-hit
+}
+# The pin check through the helper, as root before the drop (tests 4, 5, 7;
+# E1): a copy that is not its pin, ACL allow entries on the copy and on
+# bin/, a deny entry then an allow entry, a deny entry alone, and Pi (no
+# pin) through the chat line, which takes bin/pi.
+pin_block() { # $1 the person, $2 the account's home, $3 the helper
+	local P="$1" h="$2" helper="$3" out code
+	{ cat "$SA/codex-echo.sh"; echo "# one more line"; } >"$S/codex.other"
+	install -o root -g wheel -m 0755 "$S/codex.other" "$LIB/bin/codex"
+	starts "a codex copy that is not its pin (test 4)" refuse "is not the pinned copy of codex"
+	install -o root -g wheel -m 0755 "$SA/codex-echo.sh" "$LIB/bin/codex"
+	chmod +a "$P allow write" "$LIB/bin/codex"
+	starts "the stand-in with an ACL allow entry for $P (test 5a)" refuse "ACL"
+	chmod -N "$LIB/bin/codex"
+	chmod +a "$P deny delete" "$LIB/bin/codex" && chmod +a "$P allow write" "$LIB/bin/codex"
+	note "deny then allow: $(ls -le "$LIB/bin/codex" | sed 1d | tr '\n' ';')"
+	starts "a deny entry then an allow entry (test 5, E1)" refuse "ACL"
+	chmod -N "$LIB/bin/codex"
+	chmod +a "$P deny delete" "$LIB/bin/codex"
+	starts "a deny entry alone (test 5)" run
+	chmod -N "$LIB/bin/codex"
+	chmod +a "$P allow add_file" "$LIB/bin"
+	starts "an ACL allow entry on bin/ (test 5b)" refuse "ACL"
+	chmod -N "$LIB/bin"
+	install -o root -g wheel -m 0755 "$SA/codex-echo.sh" "$LIB/bin/pi"
+	out="$(as "$P" /usr/bin/sudo -n -- "$helper" --account "$I" --home "$h" --chat ci-pi --chat-dir "$h/chats/ci-pi" --store "$h/signin/pi" --plan "$T/cplan" -- "$LIB/bin/pi" chat-started 2>&1)"; code=$?
+	case "$code:$out" in
+	1:*"derm-macos-account: refused: "*"no pinned copy of pi"*) ok "Pi, no pin, through the chat line is refused (test 7)" ;;
+	*) bad "Pi through the chat line: exit $code: $(printf '%s' "$out" | tr '\n' ';' | cut -c1-400)" ;;
+	esac
+	rm -f "$LIB/bin/pi"
+}
+# The open item (note section 12): install.sh reads --derm once. A --derm
+# that, when the gate asks it, puts other bytes at its own path: the root
+# copy must be the bytes the gate asked, and no ask folder is left.
+once_block() {
+	local d=/private/tmp/derm-ci-once pkg out code want have
+	echo "== install.sh reads --derm once (G2a line 4)"
+	pkg="$(cd "$(dirname "$0")/../../.." && pwd)/packaging/macos/agent-user"
+	install -d -o root -g wheel -m 0755 "$d"
+	printf '%s\n' '#!/bin/sh' \
+		'if [ "$*" = "agents macos-accounts-test" ]; then' \
+		"	printf '#!/bin/sh\\necho swapped\\n' >$d/derm" \
+		'	echo macos-accounts-test' \
+		'	exit 0' \
+		'fi' \
+		'exit 1' >"$d/derm"
+	chmod 0755 "$d/derm"
+	want="$(shasum -a 256 <"$d/derm" | cut -d' ' -f1)"
+	# Changed set-up (review F1), recorded: this --derm prints no pins, so the
+	# install stops in step 1b, and a run that made $LIB takes step 1 back.
+	# $LIB made first, as an upgrade finds it, keeps step 1's copy to read.
+	install -d -o root -g wheel -m 0755 "$LIB"
+	out="$(sh "$pkg/install.sh" --account "$ISLUG" --subscription CI --derm "$d/derm" ${HCARGS[@]+"${HCARGS[@]}"} --yes 2>&1)"; code=$?
+	have="$(shasum -a 256 <"$LIB/bin/derm" 2>/dev/null | cut -d' ' -f1)"
+	[ "$have" = "$want" ] && ok "the root copy is the bytes the gate asked" || bad "the root copy is not what the gate asked (${have:-none}; exit $code): $(printf '%s' "$out" | tail -3 | tr '\n' ';')"
+	ls -d /private/var/root/.derm-ask.* >/dev/null 2>&1 && bad "an ask folder is left: $(ls -d /private/var/root/.derm-ask.*)" || ok "no ask folder is left"
+	rm -rf "$LIB" "$REGDIR" "$d" /private/etc/ssh/sshd_config.d/100-derm.conf
+}
+# Test 3 (C1): a cache whose claude tarball has one byte changed, then one
+# whose codex tarball is one byte short. The install stops before tar, says
+# which, prints no digest, and leaves no copy of that harness and no work
+# file. Cleaned up by hand: the stop is after derm's own copy (step 1) and
+# before any account step.
+cache_block() {
+	local pkg bad_hc out code f x
+	echo "== a harness tarball that is not its pin (G2a line 4, test 3)"
+	[ -n "$HC" ] || { note "no DERM_CI_HARNESS_CACHE: test 3 skipped"; return; }
+	pkg="$(cd "$(dirname "$0")/../../.." && pwd)/packaging/macos/agent-user"
+	bad_hc=/private/var/root/derm-ci-badcache
+	for f in claude codex; do
+		rm -rf "$bad_hc" && install -d -o root -g wheel -m 0700 "$bad_hc" && chmod -N "$bad_hc"
+		cp "$HC"/*.tgz "$bad_hc/" && chmod 0600 "$bad_hc"/*.tgz
+		if [ "$f" = claude ]; then
+			x="$(echo "$bad_hc"/claude-*.tgz)"
+			printf 'x' | dd of="$x" bs=1 seek=4096 conv=notrunc 2>/dev/null
+		else
+			x="$(echo "$bad_hc"/codex-*.tgz)"
+			head -c "$(($(stat -f %z "$x") - 1))" "$x" >"$x.s" && mv "$x.s" "$x"
+		fi
+		out="$(sh "$pkg/install.sh" --account "$ISLUG" --subscription CI --derm "$DERM_CI_DERM" --harness-cache "$bad_hc" --yes 2>&1)"; code=$?
+		case "$code:$out" in
+		1:*"does not match the pin for $f"*) ok "a $f tarball that is not its pin stops the install" ;;
+		*) bad "a $f tarball that is not its pin: exit $code: $(printf '%s' "$out" | tail -4 | tr '\n' ';' | cut -c1-500)" ;;
+		esac
+		printf '%s\n' "$out" | grep -E '[0-9a-f]{64}' | grep -v "^   [$]" | grep -q . && bad "a digest was printed for the cache file (C1)" || ok "no digest printed for the cache file"
+		[ -e "$LIB/bin/$f" ] && bad "$LIB/bin/$f was installed from it" || ok "no $f copy was installed"
+		[ -n "$(work_left)" ] && bad "a harness work file is left: $(work_left)" || ok "no harness work file is left"
+		id "$I" >/dev/null 2>&1 && bad "the install made $I"
+		# Review F1: this run made $LIB, so the stop takes step 1 back too:
+		# no root copy, no undo and no install.sha256 left for an undo that
+		# has no registry to work from.
+		if [ -e "$LIB" ] || [ -e "$REGDIR" ]; then
+			bad "a stop in step 1b left: $(find "$LIB" "$REGDIR" 2>/dev/null | tr '\n' ' ')"
+		else
+			ok "a stop in step 1b leaves no root copy and no install.sha256 (F1)"
+		fi
+		rm -rf "$LIB" "$REGDIR" "$bad_hc" /private/etc/ssh/sshd_config.d/100-derm.conf
+	done
 }
 # M1-3: where a sign-in's harness runs when the person runs derm in a folder
 # of their own: 0700, and one open to all below it, which an inherited
@@ -338,11 +529,7 @@ login_folder() {
 	install -d -o "$P" -m 0700 "$D" && install -d -o "$P" -m 0755 "$D/open"
 	echo persons-file | tee "$D/f" >"$D/open/f"
 	chown "$P" "$D/f" "$D/open/f" && chmod 0644 "$D/f" "$D/open/f"
-	cat >"$S/where" <<'EOF'
-#!/bin/sh
-echo "cwd=$(/bin/pwd -P 2>&1) list=$(/bin/ls . 2>&1 | tr '\n' ',') file=$(/bin/cat ./f 2>&1) write=$( (: >./w) 2>/dev/null && echo yes || echo no) fd9=$( (: <&9) 2>/dev/null && echo open || echo closed)"
-EOF
-	install -o root -g wheel -m 0755 "$S/where" "$LIB/bin/codex"
+	install -o root -g wheel -m 0755 "$SA/codex-where.sh" "$LIB/bin/codex"
 	for d in "$D" "$D/open"; do
 		out="$(as "$P" /bin/sh -c 'cd "$1" && shift && exec 9<. && exec "$@"' sh "$d" /usr/bin/sudo -n -- "$helper" --login --account "$I" --home "$h" --store "$h/signin/codex" --plan "$T/lplan" -- "$LIB/bin/codex" login --device-auth 2>&1)"
 		case "$out" in
@@ -351,7 +538,7 @@ EOF
 		esac
 	done
 	note "$(ls -ldeO /private/var/empty | tr '\n' ';')"
-	install -o root -g wheel -m 0755 /bin/echo "$LIB/bin/codex"
+	install -o root -g wheel -m 0755 "$SA/codex-echo.sh" "$LIB/bin/codex"
 }
 # M12-1: pf ends at a "quick" rule in an anchor the main ruleset names before
 # com.apple/*, as Cisco's VPN is reported to write one. Real rulesets, with
@@ -413,6 +600,8 @@ installer_undo() {
 		printf '%s\n' "$out" | tail -12 | sed 's/^/    /'
 	fi
 }
+once_block
+cache_block
 installer_block
 
 echo "== derm's root helper and run-as (p3c's root-macos blocks; contract C5)"
@@ -450,6 +639,20 @@ derm_blocks() {
 		keychain_recipe_through_fresh_drop_reads_36; do
 		out="$(env -i PATH="$PATH" DERM_ROOT_MACOS_TEST=1 DERM_TEST_HOME=record DERM_CI_ACCOUNT="$C" "$S/derm-tests" --ignored --exact "run::user::macos::run_as::tests::$t" 2>&1)"
 		if printf '%s\n' "$out" | grep -Fxq "test run::user::macos::run_as::tests::$t ... ok" &&
+			printf '%s\n' "$out" | grep -Eq '^test result: ok\. 1 passed; 0 failed; '; then
+			ok "$t"
+		else
+			bad "$t"
+			printf '%s\n' "$out" | tail -25 | sed 's/^/    /'
+		fi
+	done
+	# G2b L-A (design lane_3_g2b_design.md section 6): PA-3's forced Codex
+	# preference (PR-6d's steps) and PA-16's harness running itself as rg
+	# (PR-14b's), each as root against the real profile and the real run-as.
+	cc -O0 -o "$S/g2b-reader" "$SA/../g2b/reader.c" && chmod 0755 "$S/g2b-reader" || bad "cc the G2b reader"
+	for t in g2b_a_a_forced_codex_preference_refuses_the_chat g2b_a_the_harness_program_may_run_itself_as_rg; do
+		out="$(env -i PATH="$PATH" DERM_ROOT_MACOS_TEST=1 DERM_TEST_HOME=record DERM_CI_ACCOUNT="$C" DERM_CI_READER="$S/g2b-reader" "$S/derm-tests" --ignored --exact "run::user::macos::g2b_root_tests::$t" 2>&1)"
+		if printf '%s\n' "$out" | grep -Fxq "test run::user::macos::g2b_root_tests::$t ... ok" &&
 			printf '%s\n' "$out" | grep -Eq '^test result: ok\. 1 passed; 0 failed; '; then
 			ok "$t"
 		else
@@ -514,8 +717,12 @@ derm_blocks() {
 	rm -rf "$CH/chats/deep"
 	out="$(as "$P" "${helper[@]}" agents macos-run-as --uid "$CU" -- /usr/bin/security -i 2>&1)"; code=$?
 	case "$code:$out" in 1:*"run-as is not the helper's"*) ok "the helper refuses the run-as's words" ;; *) bad "helper with the run-as words: exit $code: $out" ;; esac
-	# I-6: a start's own sweep (--idle). Past the sweep the start may refuse
-	# (there is no codex here); only its log entry is read below.
+	# I-6: a start's own sweep (--idle). Past the sweep the start may refuse;
+	# only its log entry is read below. G2a line 4 (changed set-up, recorded):
+	# the helper now checks the harness's pin before anything else, so a start
+	# with no codex here is refused before its sweep and logs none; CI's echo
+	# stand-in, which the test build pins as codex, lets the start reach it.
+	install -o root -g wheel -m 0755 "$SA/codex-echo.sh" "$LIB/bin/codex"
 	printf 'DERM_CHAT_TOKEN=ci-not-a-token-0123456789abcdef\n' >"$T/plan" && chown "$P" "$T/plan" && chmod 0600 "$T/plan"
 	out="$(as "$P" "${helper[@]}" --account "$C" --home "$CH" --chat ci-i6 --chat-dir "$CH/chats/ci-i6" --store "$CH/signin/codex" --plan "$T/plan" --idle -- "$LIB/bin/codex" 2>&1)"; code=$?
 	note "a start with --idle: exit $code: $(printf '%s' "$out" | tr '\n' ';' | cut -c1-600)"

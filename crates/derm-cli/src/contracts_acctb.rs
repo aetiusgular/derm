@@ -296,19 +296,56 @@ fn b1_the_macos_launch_passes_no_environment_through_sudo() {
 /// and the OTLP header variables (`harness_env.rs:125-130, 192-198`), which
 /// carry the chat token by value; `DERM_GATEWAY_URL` (a URL the person
 /// gives, `plan.rs:778-783`; whether it can hold a credential is NF here).
-const B_C4_NAMES: [&str; 39] = [
+const B_C4_NAMES: [&str; 61] = [
     // Constants and checked arguments (C5; B0 R5).
     "HOME",
     "USER",
     "LOGNAME",
     "PATH",
     "SHELL",
+    // G2b PA-4 (Tony's lock of 14 Dec; changed list, recorded): zsh's
+    // start-up folder, an empty folder of root's.
+    "ZDOTDIR",
     "TMPDIR",
+    // Item 3's review Q1 (changed list, recorded): Claude Code's own
+    // temporary folder, the chat's TMPDIR.
+    "CLAUDE_CODE_TMPDIR",
+    // L-F fix round 6 (changed list, recorded, 60 to 61): libxcrun's lookup
+    // cache, a file in the chat's TMPDIR, for Apple's /usr/bin tool shims.
+    "xcrun_db",
     "LANG",
     "TERM",
     "DERM_CHAT_ID",
     "DERM_CHAT_TOKEN_FILE",
     "CLAUDE_SECURESTORAGE_CONFIG_DIR",
+    // G2b L-F (contract v4, decisions 38 and 42; design
+    // `g2b_settings_port_design.md` 2.2 and 2.4; changed list, recorded):
+    // a Claude Code chat's config folder and its shell, both constants.
+    "CLAUDE_CONFIG_DIR",
+    "CLAUDE_CODE_SHELL",
+    // G2b L-F fix round 3 (decision 40 (b); design 3.2; reviews A F-1 and B
+    // M-2; changed list, recorded, 43 to 60 names): with HOME write-denied,
+    // a chat of a project's caches and tool homes, each a subfolder of its
+    // cache folder `<home>/projects/<id>/cache` (`launch::CACHE_REDIRECTS`),
+    // less's history off, and git's identity, the account's, by git's own
+    // variables. All constants.
+    "XDG_CACHE_HOME",
+    "XDG_STATE_HOME",
+    "XDG_DATA_HOME",
+    "npm_config_cache",
+    "PIP_CACHE_DIR",
+    "CARGO_HOME",
+    "RUSTUP_HOME",
+    "GOPATH",
+    "GOCACHE",
+    "GOMODCACHE",
+    "GEM_HOME",
+    "PYTHONUSERBASE",
+    "LESSHISTFILE",
+    "GIT_AUTHOR_NAME",
+    "GIT_AUTHOR_EMAIL",
+    "GIT_COMMITTER_NAME",
+    "GIT_COMMITTER_EMAIL",
     // Project tools (`run/user/project.rs:26-33`).
     "DERM_DAEMON_SOCKET",
     // The proxy: derm-egress's or the sign-in tunnel's URL with its
@@ -415,6 +452,8 @@ fn env_spec<'a>(plan: &'a [(String, String)]) -> ChatEnvSpec<'a> {
         home: HOME,
         chat: CHAT,
         chat_dir: CHAT_DIR,
+        project_home: None,
+        codex_home: None,
         store: STORE,
         token: TOKEN,
         plan_env: plan,
@@ -472,6 +511,28 @@ fn b1_the_chat_environment_keeps_only_the_b_c4_names() {
     names.sort_unstable();
     names.dedup();
     assert_eq!(names.len(), env.len(), "a name twice: {env:?}");
+}
+
+/// G2b L-F fix round 3 (decision 40 (b), design 3.2; changed list,
+/// recorded): a chat of a project, as `derm run` starts every one, keeps
+/// only B-C4's names too, the redirects and the git identity among them;
+/// (i) above runs with no project home, where none of those is set.
+#[test]
+fn b1_a_project_chats_environment_keeps_only_the_b_c4_names() {
+    let plan = plan_env();
+    let ph = format!("{HOME}/projects/0123456789abcdef/home");
+    let mut spec = env_spec(&plan);
+    spec.project_home = Some(&ph);
+    let env = chat_env(&spec).expect("contract C5: a project chat's environment");
+    for (n, _) in &env {
+        assert!(
+            B_C4_NAMES.contains(&n.as_str()),
+            "{n} is not a chat variable"
+        );
+    }
+    for n in ["XDG_CACHE_HOME", "GIT_AUTHOR_NAME", "LESSHISTFILE"] {
+        assert!(env.iter().any(|(k, _)| k == n), "{n} is not set: {env:?}");
+    }
 }
 
 #[test]
@@ -829,6 +890,7 @@ fn profile_spec<'a>(
         store,
         store_reader: HARNESS,
         account_home: HOME,
+        bridge: None,
     }
 }
 
@@ -861,7 +923,11 @@ fn b1_derms_chat_profile_keeps_other_chats_processes_the_network_and_the_store_o
     // (srt 0.0.81 `macos-sandbox-utils.js:756-766`). This separates signals
     // (B0 step 8: EPERM); it does not hide argv, environment or `lsof -p`
     // of a same-uid sibling (steps 8, 8b), which C5 answers instead.
-    for op in ["process-info*", "signal", "mach-priv-task-port"] {
+    // G2b decisions 39 and 49 (contract v4; design
+    // `g2b_settings_port_design.md` 2.8; changed check, recorded: the task
+    // port was allowed in the same sandbox): no task port at all, every
+    // flavour denied after every allow.
+    for op in ["process-info*", "signal"] {
         let allows: Vec<&&str> = lines
             .iter()
             .filter(|l| l.starts_with(&format!("(allow {op}")))
@@ -870,6 +936,25 @@ fn b1_derms_chat_profile_keeps_other_chats_processes_the_network_and_the_store_o
         for l in allows {
             assert!(l.contains("(target same-sandbox)"), "{l}");
         }
+    }
+    assert!(
+        !lines
+            .iter()
+            .any(|l| l.starts_with("(allow mach-priv-task-port")
+                || l.starts_with("(allow mach-task")),
+        "a task port is allowed: {text}"
+    );
+    let last_allow = text.rfind("(allow").unwrap_or(0);
+    for d in [
+        "(deny mach-priv-task-port)",
+        "(deny mach-task-read)",
+        "(deny mach-task-inspect)",
+        "(deny mach-task-name)",
+    ] {
+        assert!(
+            text.find(d).is_some_and(|at| at > last_allow),
+            "{d} is not after every allow: {text}"
+        );
     }
     // `kern.procargs2` is never allowed. Harmless, not a separation: B0
     // step 8b's `(deny sysctl-read (sysctl-name "kern.procargs2"))` did not
@@ -980,11 +1065,13 @@ fn b1_two_chats_of_one_uid_under_derms_profile_cannot_read_each_others_credentia
     let (da, db) = (vec![b.clone()], vec![a.clone()]);
     let text_a = chat_profile(&ProfileSpec {
         account_home: &home,
+        bridge: None,
         ..profile_spec("b1a", &wa, &da, &[], &store)
     })
     .expect("contract C7: chat A's profile");
     let text_b = chat_profile(&ProfileSpec {
         account_home: &home,
+        bridge: None,
         ..profile_spec("b1b", &wb, &db, &[], &store)
     })
     .expect("contract C7: chat B's profile");
@@ -2528,6 +2615,7 @@ fn b1_a_chat_under_its_profile_writes_its_folders_and_nothing_else_in_the_accoun
         store: &store_s,
         store_reader: HARNESS,
         account_home: &home_s,
+        bridge: None,
     };
     let text = chat_profile(&spec).expect("contract C7: the profile");
     let run = |prog: &str, args: &[&str], profile: bool| -> bool {

@@ -30,20 +30,26 @@ const DROP_WAIT: Duration = Duration::from_secs(15);
 
 /// The account a chat runs as on macOS: `--account`, else `agents.default`,
 /// else none when C1 names no account (or is not there), else a refusal.
-/// `None` under a boundary and with `DERM_RUN_AS=you`. C1 is read with its
-/// trust checks (root's, every folder from `/` root's, no link).
+/// `None` under a boundary and with `DERM_RUN_AS=you`, which beside a named
+/// `--account` is refused first, in Linux's words, in every build (C34 (a);
+/// G2b L-E fix 2, N-1: a lifted build would otherwise run that chat as the
+/// person). C1 is read with its trust checks (root's, every folder from `/`
+/// root's, no link).
 pub(crate) fn chat_account(
     boundary: &str,
     flag: Option<&str>,
     home: &str,
     run_as_you: bool,
 ) -> Result<Option<Account>, (u8, String)> {
+    if let (true, Some(slug)) = (run_as_you, flag) {
+        return Err(crate::run::user::run_as_you_beside(slug));
+    }
     if boundary != "none" || run_as_you {
         return Ok(None);
     }
     use crate::agents::macos::install::{agents_path, Os};
     let file = Path::new(agents_path(Os::MacOs));
-    if !crate::agents::macos::off::TEST_BUILD {
+    if !crate::agents::macos::off::THIS.any() {
         let accounts = match std::fs::symlink_metadata(file) {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(0),
             _ => accounts::load_registry(file, Path::new("/"), 0, Os::MacOs)
@@ -149,35 +155,102 @@ fn harness_of(launch: &Plan) -> Result<(&'static str, &'static str), String> {
         })
 }
 
-/// The harnesses derm's gate runs for in a macOS account chat: Claude Code,
-/// by derm's `--settings` block. An allowlist, so a harness added to
-/// [`launch::HARNESSES`] refuses until it has a gate here.
-const GATED: [&str; 1] = ["claude-code"];
+/// What a macOS account chat is not ready for (M1-4's review), in a test
+/// build: [`ready_in`] with the test build's table.
+#[cfg(test)]
+fn ready(
+    id: &str,
+    plan_env: &[(String, String)],
+    route: &[(String, String)],
+) -> Result<(), String> {
+    use crate::agents::macos::off::Build;
+    ready_in(
+        &Build {
+            test: true,
+            lifted: &[],
+        },
+        id,
+        plan_env,
+        route,
+    )
+}
 
-/// What a macOS account chat is not ready for (M1-4's review). M15R-1: a
-/// harness with no derm gate; `--ungated` does not open one here. M15R-2: a
-/// proxy in the plan; the broker does not know a macOS account, so its
-/// derm-egress would admit every host past pf.
-fn ready(id: &str, plan_env: &[(String, String)]) -> Result<(), String> {
-    if !GATED.contains(&id) {
-        return Err(format!(
-            "derm run: macOS account chats are not ready for {id}: derm has no gate for it there \
-             yet, so its tool calls would run unchecked. They are ready on Linux; on macOS only \
-             claude-code starts as an account"
-        ));
+/// What a macOS account chat is not ready for in build `b` (M1-4's review;
+/// G2b PA-13). M15R-1: a harness `b` does not open, by its readiness table
+/// (`off::GATED`, an allowlist: a harness with no derm gate there refuses in
+/// every build, and `--ungated` does not open one here; and a default build
+/// opens only the stages it lifts). M15R-2: a proxy in the plan; the broker
+/// does not know a macOS account, so its derm-egress would admit every host
+/// past pf. `route`: the chat's own sign-in route's variables (G2b PA-10),
+/// the only proxy it may hold.
+pub(crate) fn ready_in(
+    b: &crate::agents::macos::off::Build<'_>,
+    id: &str,
+    plan_env: &[(String, String)],
+    route: &[(String, String)],
+) -> Result<(), String> {
+    if !b.opens(id) {
+        return Err(format!("derm run: {}", b.not_ready(id)));
     }
-    let proxy = plan_env.iter().find(|(n, _)| {
-        let n = n.to_ascii_lowercase();
-        n.ends_with("_proxy") && n != "no_proxy"
+    proxy_ready(plan_env, route)
+}
+
+/// G2b PA-10: the only proxy a macOS account chat may hold is its own
+/// sign-in route (`route`, [`sign_in_into`]'s four variables, exactly as
+/// `derm run` made them). Any other name ending `_proxy` refuses (the
+/// broker's derm-egress, `ALL_PROXY`, `NODE_USE_ENV_PROXY`, another value
+/// beside the route's), and a `no_proxy` the route sets refuses with any
+/// other value; with no route, `no_proxy` alone passes, as before.
+fn proxy_ready(plan_env: &[(String, String)], route: &[(String, String)]) -> Result<(), String> {
+    let proxy = plan_env.iter().find(|(n, v)| {
+        let lower = n.to_ascii_lowercase();
+        if !lower.ends_with("_proxy") {
+            return false;
+        }
+        let routed = route.iter().any(|(rn, rv)| rn == n && rv == v);
+        if lower == "no_proxy" {
+            return !routed && route.iter().any(|(rn, _)| rn == n);
+        }
+        !routed
     });
     if let Some((n, _)) = proxy {
         return Err(format!(
             "derm run: macOS account chats are not ready for derm's secrets proxy ({n}): it would \
-             let the account reach every host. They are ready on Linux; here, start the chat \
-             with --tier whole, which takes no secrets"
+             let the account reach every host, and a macOS account chat's only proxy is its own \
+             sign-in tunnel. They are ready on Linux; here, start the chat with --tier whole, \
+             which takes no secrets"
         ));
     }
     Ok(())
+}
+
+/// G2b PA-1 (design section 3.1; contract line 1): why a macOS account chat
+/// of `id` that the person's own `words` start is one a program drives, or
+/// opens to one, and so does not start, read as Linux reads it
+/// (`chat::driven_by_program`): Codex's driver words (C47), Claude Code's
+/// Remote Control words, then its stream input (C48). Every word is read,
+/// past a `--` too (G4's `7f59005b`). macOS has no carrier for a driven
+/// Claude Code chat (design section 5), so C48 refuses it outright, with
+/// Linux's reason.
+fn driven_refusal(id: &str, words: &[String]) -> Result<(), String> {
+    use crate::run::own_driven::{claude_driven, claude_rc_word};
+    use crate::run::user::driven::{no_codex_driver, no_remote_control, CLAUDE_DRIVEN};
+    match id {
+        "codex" => match crate::run::user::codex_words::driver_word(words) {
+            Some(w) => Err(no_codex_driver(w)),
+            None => Ok(()),
+        },
+        "claude-code" => {
+            if let Some(w) = claude_rc_word(words) {
+                return Err(no_remote_control(w));
+            }
+            if claude_driven(words) {
+                return Err(CLAUDE_DRIVEN.to_string());
+            }
+            Ok(())
+        }
+        _ => Ok(()),
+    }
 }
 
 /// What `derm run` keeps of a started account chat until its end.
@@ -221,6 +294,88 @@ pub(crate) struct Wrap<'a> {
     pub daemon_token: Option<&'a str>,
     /// The chat token, to the helper in the plan file only.
     pub chat_token: Option<&'a str>,
+    /// The person's policy file, copied into the chat's bridge (G2a line 6).
+    pub policy: &'a str,
+    /// `askFallback: "harness"` counts for the person (`run::user::bridge`).
+    pub own_prompt: bool,
+    /// The harness's own words as the person gave them (G2b PA-1).
+    pub words: &'a [String],
+    /// G2b: where the harness's own words start in the launch's arguments
+    /// (`run::words_at`), so derm's Codex words go before them.
+    pub harness_args_at: Option<usize>,
+    /// Where the chat's sign-in tunnel posts its records, as source `run`
+    /// (Tony's call 3b); `None` with no daemon.
+    pub sign_in_sink: Option<derm_egress::Sink>,
+    /// Step S3: the renewal ask the chat's tunnel holds a CONNECT for.
+    pub renewal: Option<crate::agents::tunnel::RenewalGate>,
+    /// G2b PA-13: the build whose readiness table the start is held to
+    /// (`off::THIS` in `derm run`; a test makes the others).
+    pub build: crate::agents::macos::off::Build<'a>,
+}
+
+/// G2b PA-10: a macOS account chat's sign-in route, its own per-chat tunnel
+/// only (`run::user::sign_in`, case 283's). Opens the tunnel for the plan's
+/// harness and puts its four variables in the plan; `None` for a harness
+/// with no sign-in host. A plan that already holds any other proxy is
+/// refused (the broker's derm-egress, a person's own): `ready` admits the
+/// route's own variables and nothing else.
+pub(crate) fn sign_in_into(
+    launch: &mut Plan,
+    store_id: &str,
+    person_env: &dyn Fn(&str) -> Option<String>,
+    record: Option<crate::agents::tunnel::Recorder>,
+    renewal: Option<crate::agents::tunnel::RenewalGate>,
+) -> Result<Option<crate::run::user::sign_in::SignInRoute>, String> {
+    proxy_ready(&launch.env_set, &[])?;
+    let Some(route) = crate::run::user::sign_in::sign_in_route(
+        store_id,
+        &launch.env_set,
+        person_env,
+        record,
+        renewal,
+    )?
+    else {
+        return Ok(None);
+    };
+    let mut env = launch.env_set.clone();
+    env.extend(route.env.iter().cloned());
+    proxy_ready(&env, &route.env)?;
+    launch.env_set = env;
+    Ok(Some(route))
+}
+
+/// G2a line 6 (U6): what the chat's bridge changes in the plan. The daemon
+/// socket the chat is given is the bridge's; Claude Code's hooks name the
+/// bridge folder (`--bridge`); and what the hook reads in the folder is the
+/// plan's variables with `HOME` the project home (PC-1; item 3). Returns
+/// those variables, for [`crate::run::user::bridge::Bridge::give`].
+pub(crate) fn wire_bridge(
+    launch: &mut Plan,
+    store_id: &str,
+    bridge_dir: &str,
+    bridge_socket: &str,
+    project_home: &str,
+) -> Result<Vec<(String, String)>, String> {
+    launch.env_set.retain(|(k, _)| k != "DERM_DAEMON_SOCKET");
+    launch
+        .env_set
+        .push(("DERM_DAEMON_SOCKET".to_string(), bridge_socket.to_string()));
+    if store_id == "claude-code" {
+        crate::run::claude_gate::name_bridge(&mut launch.args, bridge_dir)?;
+    }
+    let mut vars = launch.env_set.clone();
+    vars.push((
+        crate::gate::given::STARTED_HOME.to_string(),
+        project_home.to_string(),
+    ));
+    Ok(vars)
+}
+
+/// `wrap`'s refusal: exit 1, and `why` with the one tail every refusal of
+/// a chat start ends with. A `why` given here does not carry the tail
+/// itself (L-F fix round 5, round 3 review L-4).
+pub(crate) fn not_starting(why: String) -> (u8, String) {
+    (1, format!("{why}; not starting the harness"))
 }
 
 /// The macOS arm of `wrap_with` (P3B-R4): the I-3 start, and the launch
@@ -229,9 +384,24 @@ pub(crate) struct Wrap<'a> {
 /// Refuses, naming why, with no daemon (the running list cannot be read:
 /// C2 (5)), with no project, and for a harness with no root-owned install.
 pub(crate) fn wrap(launch: &mut Plan, w: &Wrap<'_>) -> Result<Value, (u8, String)> {
-    let fail = |why: String| (1, format!("{why}; not starting the harness"));
+    let fail = not_starting;
     let (harness, store_id) = harness_of(launch).map_err(fail)?;
-    ready(store_id, &launch.env_set).map_err(fail)?;
+    // G2b PA-1: a chat a program drives is refused first, by the words
+    // Linux refuses it with, whatever the readiness table says.
+    driven_refusal(store_id, w.words).map_err(|why| (1, why))?;
+    ready_in(&w.build, store_id, &launch.env_set, &[]).map_err(fail)?;
+    if store_id == "claude-code" {
+        claude_words(launch, w)?;
+    }
+    if store_id == "codex" {
+        codex_refusal(
+            &launch.args,
+            w.harness_args_at,
+            w.words,
+            Path::new(ETC_CODEX),
+        )
+        .map_err(fail)?;
+    }
     let (Some(socket), Some(daemon_token), Some(token)) =
         (w.daemon_socket, w.daemon_token, w.chat_token)
     else {
@@ -250,10 +420,76 @@ pub(crate) fn wrap(launch: &mut Plan, w: &Wrap<'_>) -> Result<Value, (u8, String
     })?;
     let home = w.account.home.as_str();
     let dir = chat_dir(home, w.chat);
-    let project_home = format!("{home}/projects/{project}/home");
-    let roots = vec![dir.clone(), project_home];
-    let ports = loopback_ports(&launch.env_set);
+    // G2b decision 40 (b): the project's folders. HOME (`home`) is the
+    // chat's `HOME`, write-denied; the chat starts and writes in `work`;
+    // Claude Code's config folder and Codex's home sit beside them.
+    let project_dir = format!("{home}/projects/{project}");
+    let project_home = format!("{project_dir}/home");
     let store = format!("{home}/signin/{store_id}");
+    // G2b L-F (design 2.4, G-L2; M12): derm's block pins the folders and
+    // the shell the helper gives Claude Code to the helper's own values.
+    if store_id == "claude-code" {
+        let pins = claude_block_pins(&dir, &project_home, &store).map_err(fail)?;
+        crate::run::claude_gate::pin_block_env(&mut launch.args, &pins).map_err(fail)?;
+    }
+    // G2a line 6 (the bridge note section 5 (A)): the chat's bridge to the
+    // daemon, Linux's relay at the macOS base, opened by this `derm run` as
+    // the person before the plan is written. The hook finds it by
+    // `--bridge` in Claude Code's arguments; the plan's daemon socket is
+    // the bridge's; the helper's profile admits that one socket.
+    let me = crate::run::user::euid();
+    let b = crate::run::user::bridge::open(&crate::run::user::bridge::Spec {
+        base: &PathBuf::from(crate::run::user::bridge::BASE_ROOT).join(me.to_string()),
+        base_parent_owner: 0,
+        chat: w.chat,
+        agent_uid: w.account.uid,
+        daemon_socket: Path::new(socket),
+        token,
+        policy: Some(Path::new(w.policy)),
+        own_prompt: w.own_prompt,
+    })
+    .map_err(|e| fail(format!("derm run: the chat's bridge: {e}")))?;
+    let bridge_dir = b.dir().to_string_lossy().into_owned();
+    let vars = wire_bridge(
+        launch,
+        store_id,
+        &bridge_dir,
+        &b.socket().to_string_lossy(),
+        &project_home,
+    )
+    .map_err(fail)?;
+    b.give(vars.iter().map(|(k, v)| (k.as_str(), v.as_str())))
+        .map_err(|e| fail(format!("derm run: the chat's bridge: {e}")))?;
+    if let Ok(mut slot) = crate::run::user::BRIDGE.lock() {
+        *slot = Some(b);
+    }
+    // G2b PA-6 to PA-8: derm's hooks, trusted, and its pins on Codex's own
+    // line, naming this chat's bridge; its own Codex home a write root.
+    // G2b decision 40 (b): the working folder is the project's write root,
+    // never HOME; design 2.2: Claude Code's config folder is a Claude Code
+    // chat's.
+    let roots = chat_write_roots(&dir, &project_dir, store_id);
+    let mut gate: Option<Value> = None;
+    if store_id == "codex" {
+        gate = Some(codex_gate(&mut launch.args, w.harness_args_at, &bridge_dir).map_err(fail)?);
+        eprintln!("{CODEX_GATE_LINE}");
+    }
+    // G2b PA-10: the chat's own sign-in tunnel, after the bridge took its
+    // variables (the credential stays in the plan file only), before the
+    // profile's ports are read from the plan.
+    let person_env = |k: &str| std::env::var(k).ok();
+    let record = w
+        .sign_in_sink
+        .clone()
+        .map(|sink| crate::agents::tunnel::Recorder {
+            sink,
+            chat: w.chat.to_string(),
+            harness: store_id.to_string(),
+        });
+    let route =
+        sign_in_into(launch, store_id, &person_env, record, w.renewal.clone()).map_err(fail)?;
+    let route_hosts = route.as_ref().map(|r| r.hosts.clone());
+    let ports = loopback_ports(&launch.env_set);
     let spec = LaunchSpec {
         account: &w.account.name,
         home,
@@ -266,6 +502,7 @@ pub(crate) fn wrap(launch: &mut Plan, w: &Wrap<'_>) -> Result<Value, (u8, String
             write_roots: &roots,
             deny_read: &[],
             ports: &ports,
+            bridge: Some(&bridge_dir),
         },
     };
     let profile =
@@ -311,12 +548,179 @@ pub(crate) fn wrap(launch: &mut Plan, w: &Wrap<'_>) -> Result<Value, (u8, String
     launch.env_set.clear();
     launch.program = argv[0].clone();
     launch.args = argv[1..].to_vec();
-    Ok(agent_user_record(
+    // G2b PA-10, the start line that says the route (design Look out 7).
+    if let Some(r) = &route {
+        for line in crate::run::user::sign_in::route_lines(store_id, r) {
+            eprintln!("{line}");
+        }
+    }
+    crate::run::user::sign_in::keep(route.map(|r| r.tunnel));
+    let mut record = agent_user_record(
         w.account,
         harness,
         &sha256_hex(&profile),
         idle,
-    ))
+        route_hosts.as_deref(),
+    );
+    if let (Some(g), Some(o)) = (gate, record.as_object_mut()) {
+        o.insert("gate".into(), g);
+    }
+    Ok(record)
+}
+
+/// G2b L-F (design `g2b_settings_port_design.md` 2.4, G-L2; M12): the nine
+/// names derm's block pins in a macOS account Claude Code chat, each to the
+/// value the helper gives the chat (`launch::chat_env`) for the chat folder
+/// `dir`, the project home `project_home` (the chat's `HOME`) and the store.
+/// A project home that names no config folder refuses (review A F-4: an
+/// empty `CLAUDE_CONFIG_DIR` pin would most likely send Claude Code back
+/// to `HOME/.claude`, I; fail closed).
+pub(crate) fn claude_block_pins(
+    dir: &str,
+    project_home: &str,
+    store: &str,
+) -> Result<Vec<(&'static str, String)>, String> {
+    let cfg = launch::claude_config_of(project_home).ok_or_else(|| {
+        format!(
+            "derm run: the project home {project_home:?} names no Claude Code config folder \
+             (<project>/.claude)"
+        )
+    })?;
+    let tmp = format!("{dir}/tmp");
+    Ok(vec![
+        ("HOME", project_home.to_string()),
+        ("PATH", launch::CHAT_PATH.to_string()),
+        ("TMPDIR", tmp.clone()),
+        ("CLAUDE_CODE_TMPDIR", tmp),
+        ("SHELL", launch::SHELL.to_string()),
+        ("CLAUDE_CODE_SHELL", launch::SHELL.to_string()),
+        ("ZDOTDIR", launch::ZDOTDIR.to_string()),
+        ("CLAUDE_CONFIG_DIR", cfg),
+        ("CLAUDE_SECURESTORAGE_CONFIG_DIR", store.to_string()),
+    ])
+}
+
+/// The write roots `wrap` gives a chat: its own folder `dir`, its
+/// project's working folder (G2b decision 40 (b)), its harness's own
+/// folder, Codex's home (G2b PA-6) or Claude Code's config folder (design
+/// 2.2), and, for every harness, the project's cache folder, where its
+/// caches and tool homes point (decision 40 (b), design 3.2; L-F fix
+/// round 3), all in the project folder `project_dir`.
+pub(crate) fn chat_write_roots(dir: &str, project_dir: &str, store_id: &str) -> Vec<String> {
+    let mut roots = vec![dir.to_string(), format!("{project_dir}/work")];
+    if store_id == "codex" {
+        roots.push(format!("{project_dir}/codex"));
+    }
+    if store_id == "claude-code" {
+        roots.push(format!("{project_dir}/.claude"));
+    }
+    roots.push(format!("{project_dir}/cache"));
+    roots
+}
+
+/// G2b L-F (design `g2b_settings_port_design.md` 2.1 and 2.5; 0.2.1 (a),
+/// M-1, L-1, L-2; decision 45): a macOS account Claude Code chat's words,
+/// before anything is made or asked of the daemon. The person's own words
+/// that would undo derm's line, or move a folder or the shell derm gives
+/// Claude Code, refuse, naming the word (Linux's
+/// `claude_gate::account_words_refusal`, with macOS's slice of variables,
+/// `claude_gate::MACOS_ACCOUNT_CONFIG_VARS`). Then derm's two words go first
+/// among Claude Code's own, as on Linux (`project::harness_gate`):
+/// `--setting-sources=` (no user, project or local settings file, and none
+/// of their hooks, modes, `env` or `apiKeyHelper`; derm's `--settings`
+/// block, the flag source, still counts) and `--strict-mcp-config` (no
+/// `.mcp.json` or `.claude.json` server). No `--mcp-config`: macOS has no
+/// derm MCP entry yet (decision 45). On darwin a planted bypass, hook and
+/// `.mcp.json` server were each not obeyed with these words (probe round 1,
+/// both images: V).
+fn claude_words(launch: &mut Plan, w: &Wrap<'_>) -> Result<(), (u8, String)> {
+    use crate::run::claude_gate::{account_words_refusal_with, MACOS_ACCOUNT_CONFIG_VARS};
+    account_words_refusal_with(w.words, MACOS_ACCOUNT_CONFIG_VARS)
+        .map_err(|why| (1, format!("derm run: {why}; not starting the harness")))?;
+    let words = [
+        crate::agents::SETTING_SOURCES_NONE.to_string(),
+        "--strict-mcp-config".to_string(),
+    ];
+    crate::run::user::codex_gate::place_gate_args(
+        &mut launch.args,
+        w.harness_args_at,
+        "claude-code",
+        &words,
+    );
+    Ok(())
+}
+
+/// `/etc/codex`, where Codex reads its managed files (`codex_store`).
+const ETC_CODEX: &str = "/etc/codex";
+
+/// G2b PA-7's start line beside the gate's (case 195, case 376): Codex's
+/// own sandbox is off, and derm's profile is the chat's only sandbox.
+pub(crate) const CODEX_GATE_LINE: &str = "derm run: derm's gate reaches Codex on its own command line (-c hooks, trusted there), which the chat cannot edit; Codex lets a call through when the hook fails or times out (case 70). Codex's own sandbox is off here (-c sandbox_mode=\"danger-full-access\"): it cannot start inside the account's Seatbelt profile, so derm's profile is this chat's only sandbox. Codex loads no plugins, apps or a skill's MCP servers, Code Mode is off, and its MCP sign-ins stay in its own home (mcp_oauth_credentials_store=\"file\")";
+
+/// G2b PA-7 (case 195's refusals) and Codex's gate words (U-1, L-4), before
+/// anything is made for a macOS account Codex chat: the person's own words
+/// that leave derm's gate (`codex_words::gate_off`; a macOS account chat
+/// has no `--ungated`), an option after a `--`, Codex's own sandbox named on
+/// the line (`plan::codex_own_sandbox`), or kept on by a managed file in
+/// `etc` (`/etc/codex`; `codex_store`). `at` is where the harness's own
+/// words start in `args`.
+pub(crate) fn codex_refusal(
+    args: &[String],
+    at: Option<usize>,
+    words: &[String],
+    etc: &Path,
+) -> Result<(), String> {
+    if let Some(why) = crate::run::user::codex_words::gate_off(words) {
+        return Err(format!(
+            "derm run: {why}; a macOS account chat has no --ungated, so it does not start"
+        ));
+    }
+    let own = &args[at.unwrap_or(0).min(args.len())..];
+    if let Some(why) = crate::run::user::codex_words::option_after_double_dash(own) {
+        return Err(format!("derm run: {why}"));
+    }
+    if let crate::run::plan::CodexOwnSandbox::On(how) = crate::run::plan::codex_own_sandbox(own) {
+        return Err(format!(
+            "derm run: {how} keeps Codex's own sandbox on, and it cannot start inside a macOS \
+             account chat's Seatbelt profile (macOS refuses a second profile: sandbox_apply, \
+             case 195), so every command would fail; leave it out, so derm's profile is its only \
+             sandbox"
+        ));
+    }
+    if let Some(why) = crate::run::codex_store::managed_sandbox_in(etc) {
+        return Err(format!(
+            "derm run: {why}, which keeps Codex's own sandbox on, and it cannot start inside a \
+             macOS account chat's Seatbelt profile (case 195); derm turns it off with -c, and a \
+             managed file wins over -c"
+        ));
+    }
+    Ok(())
+}
+
+/// G2b PA-6 to PA-8 and PA-18: derm's gate on Codex's own line in a macOS
+/// account chat, put before the harness's own words (past a session
+/// subcommand, as on Linux): derm's two hooks naming the chat's bridge and
+/// their trust with `features.hooks=true` and Codex's sandbox off
+/// (`codex_gate::codex_gate_args`), Linux's other pins
+/// (`codex_gate::codex_extra_args`, `codex_gate::codex_pins` with no
+/// gateway entry), then macOS's ([`codex_gate::MACOS_PINS`]: MCP sign-ins
+/// in a file, Code Mode and its host off). Returns `run.start`'s
+/// `agentUser.gate`: `expected` false (case 326: Codex lets a call through
+/// when its hook fails), `how` `session-flags`.
+pub(crate) fn codex_gate(
+    args: &mut Vec<String>,
+    at: Option<usize>,
+    bridge: &str,
+) -> Result<Value, String> {
+    use crate::run::user::codex_gate as cg;
+    let mut words = cg::codex_gate_args(ROOT_DERM, Some(bridge)).ok_or_else(|| {
+        format!("derm run: the bridge folder {bridge:?} is not a plain path for Codex's hooks")
+    })?;
+    words.extend(cg::codex_extra_args());
+    words.extend(cg::codex_pins(None, args));
+    words.extend(cg::macos_pins());
+    cg::place_gate_args(args, at, "codex", &words);
+    Ok(json!({"expected": false, "how": derm_core::policy::GATE_ROUTE_SESSION_FLAGS}))
 }
 
 /// `run.start`'s `agentUser` for a macOS account chat: Linux's keys
@@ -327,14 +731,19 @@ pub(crate) fn wrap(launch: &mut Plan, w: &Wrap<'_>) -> Result<Value, (u8, String
 /// run asked the helper to sweep (`--idle`). `sweep` says the same in
 /// words and never a result, which derm run does not have when it posts
 /// `run.start` (I-6, Tony's call (b) of 6 Dec 2026): that is on the
-/// terminal and in the system log ([`super::sweep_log`]).
+/// terminal and in the system log ([`super::sweep_log`]). `signInTunnel`:
+/// the chat's own sign-in tunnel's hosts, or null (case 283; G2b PA-10).
 pub(crate) fn agent_user_record(
     account: &Account,
     harness: &str,
     profile_sha256: &str,
     idle: bool,
+    sign_in_tunnel: Option<&[String]>,
 ) -> Value {
     let mut record = super::start::agent_user_fields(profile_sha256, idle);
+    // Case 283's key (contracts/events.md): the chat's own sign-in
+    // tunnel's hosts, or null (G2b PA-10).
+    record.insert("signInTunnel".into(), json!(sign_in_tunnel));
     record.insert("user".into(), json!(account.name));
     record.insert("uid".into(), json!(account.uid));
     record.insert("how".into(), json!("sudo root helper"));
@@ -483,7 +892,9 @@ pub(crate) fn confirm_started(sudo_pid: u32) -> Result<(), String> {
     };
     let (account, chat_id) = (h.account.clone(), h.chat.clone());
     let released = chat::confirm_and_release(&mut seam, &mut h.prepared, &account, &chat_id)?;
-    if !released {
+    // G2b-F3: a chat that already ended keeps the lock until its end, with
+    // nothing to say.
+    if !released && !exited_unreaped(sudo_pid) {
         eprintln!(
             "derm run: {account}'s helper was not seen past its sweep within {} s, so the \
              account stays held by this chat until it ends (another chat of the project waits)",
@@ -641,6 +1052,34 @@ pub(crate) fn wait_dropped(uid: u32, sudo_pid: u32, wait: Duration) -> bool {
         }
         std::thread::sleep(Duration::from_millis(100));
     }
+}
+
+/// G2b-F3: `pid` is a child of this process that has exited and is not yet
+/// reaped. `waitid(P_PID, pid, WEXITED | WNOHANG | WNOWAIT)` looks only at
+/// this process's own children and leaves the child waitable (XNU
+/// `bsd/kern/kern_exit.c` `waitid_nocancel` at xnu-12377.121.6: it walks
+/// `PCHILDREN_FOREACH`, fills `si_pid` for `SZOMB` and reaps only without
+/// `WNOWAIT`; a pid that is not a child is `ECHILD`; with `WNOHANG` and
+/// the child still running it returns 0 and leaves the siginfo untouched,
+/// so `si_pid` is zeroed first and checked after, as its comment says).
+/// While it is unreaped the pid cannot be given to another process.
+pub(crate) fn exited_unreaped(pid: u32) -> bool {
+    let Ok(p) = libc::pid_t::try_from(pid) else {
+        return false;
+    };
+    // SAFETY: a zeroed siginfo_t is valid; waitid writes at most into it.
+    let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
+    // SAFETY: waitid with WNOWAIT reaps nothing; P_PID names one pid.
+    let r = unsafe {
+        libc::waitid(
+            libc::P_PID,
+            p as libc::id_t,
+            &mut info,
+            libc::WEXITED | libc::WNOHANG | libc::WNOWAIT,
+        )
+    };
+    // SAFETY: si_pid of the siginfo waitid filled (0 when it left it).
+    r == 0 && unsafe { info.si_pid() } == p
 }
 
 #[cfg(test)]

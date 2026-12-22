@@ -440,3 +440,26 @@ fn r2_f1_a_map_that_is_not_derms_layer_is_read_as_the_identity() {
         65534
     );
 }
+
+/// G2a line 6, U1 (bridge note section 3, L-3): on macOS no part of the
+/// gate's root files' paths, or of the bridge base, is a link, so
+/// `read_anchor` can trust them. Red with `/etc/...`: `/etc` is a link to
+/// `private/etc` (V on macOS 26.7.3 and 27.0.1).
+#[cfg(target_os = "macos")]
+#[test]
+fn g2a_6_u1_the_root_files_paths_hold_no_link_on_macos() {
+    for file in [ANCHOR, ACCOUNTS, BRIDGES] {
+        let mut at = std::path::PathBuf::from("/");
+        for c in std::path::Path::new(file).components().skip(1) {
+            at.push(c);
+            match std::fs::symlink_metadata(&at) {
+                Ok(m) => assert!(
+                    !m.file_type().is_symlink(),
+                    "{} is a link ({file})",
+                    at.display()
+                ),
+                Err(_) => break,
+            }
+        }
+    }
+}
