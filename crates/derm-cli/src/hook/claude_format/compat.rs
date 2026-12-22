@@ -585,12 +585,14 @@ pub fn decide(
         cwd: None,
         folders,
     };
-    let mut answer = decide_call(&deps.policy(), &gate_call, &deps.env);
+    let policy = deps.policy();
+    let mut answer = decide_call(&policy, &gate_call, &deps.env);
     // Narrowing only, in this order; each turns an allow into an ask.
     let text = input_text_for(&answer.normalized_tool, &call.tool_input).unwrap_or_default();
-    if let (a, Some(control)) =
-        super::control::narrow(answer.action, super::control::agent_control_path(&text))
-    {
+    // The open mode's answer has read these folders already
+    // (`derm_core::open::later`).
+    let control = super::control::agent_control_path(&text).filter(|_| !policy.policy.open);
+    if let (a, Some(control)) = super::control::narrow(answer.action, control) {
         answer.action = a;
         answer.name_reason(
             derm_core::policy::permission_of(derm_core::policy::Step::ControlPath(control)),

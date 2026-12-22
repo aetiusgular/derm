@@ -278,11 +278,14 @@ fn boundary_asks(call: &GateCall, env: &Env) -> bool {
 
 /// `decideCall`: the policy's answer for one call, with full access applied.
 pub fn decide_call(loaded: &LoadedPolicy, call: &GateCall, env: &Env) -> GateAnswer {
+    if loaded.policy.open {
+        return super::open::decide_call(loaded, call, env);
+    }
     // Wave 6's seam (lane 6D, `gate/taint/`): taint may raise an answer,
     // never lower it; the base's stub returns it unchanged.
     // Fix pass 6 (note BE section 2.3): a call that stops derm's daemon
     // asks, before taint reads the answer.
-    let answer = really(decide_call_inner(loaded, call, env), call, env);
+    let answer = really(decide_call_inner(loaded, call, env, None), call, env, false);
     let answer = super::daemon_stop::adjust(answer, call);
     let answer = super::taint::adjust(answer, call, env);
     // P1: whatever an adjuster put first, the permission's name leads.
@@ -291,7 +294,7 @@ pub fn decide_call(loaded: &LoadedPolicy, call: &GateCall, env: &Env) -> GateAns
 
 /// An allowed write asks when it really leads to a file the policy would ask
 /// about ([`super::real`]).
-fn really(mut answer: GateAnswer, call: &GateCall, env: &Env) -> GateAnswer {
+pub(super) fn really(mut answer: GateAnswer, call: &GateCall, env: &Env, open: bool) -> GateAnswer {
     if answer.action == Action::Allow && is_shell_tool(&answer.normalized_tool) {
         let folders = super::real::with_own_folder(call.folders.clone());
         let text = input_text_for(&answer.normalized_tool, &call.tool_input).unwrap_or_default();
@@ -305,12 +308,13 @@ fn really(mut answer: GateAnswer, call: &GateCall, env: &Env) -> GateAnswer {
     {
         let folders = super::real::with_own_folder(call.folders.clone());
         let homes = env.homes();
-        if let Some(why) = super::real::reason(
+        if let Some(why) = super::real::reason_in(
             &answer.normalized_tool,
             &call.tool_input,
             &folders,
             &homes,
             call.harness == super::real::OMP,
+            open,
         ) {
             // The redacted input stays: a yes runs that one.
             answer.action = Action::Ask;
@@ -334,7 +338,15 @@ pub fn deny_ask_in_full_access(mut answer: GateAnswer, call: &GateCall, env: &En
     answer
 }
 
-fn decide_call_inner(loaded: &LoadedPolicy, call: &GateCall, env: &Env) -> GateAnswer {
+/// The policy's answer and the steps of the gate's own that need the disk.
+/// `open`: the open mode's ([`super::open::decide_call`]), which records some
+/// of what would ask.
+pub(super) fn decide_call_inner(
+    loaded: &LoadedPolicy,
+    call: &GateCall,
+    env: &Env,
+    open: Option<&super::open::Recorded>,
+) -> GateAnswer {
     let p = &loaded.policy;
     let normalized_tool = policy::normalize_tool_name_for(&call.tool, &p.servers, &call.harness);
     let ask_timeout_seconds = p.ask_timeout_seconds.min(HOOK_ASK_CAP_SECONDS);
@@ -384,6 +396,10 @@ fn decide_call_inner(loaded: &LoadedPolicy, call: &GateCall, env: &Env) -> GateA
         t
     }) {
         Ok(t) => t,
+        Err(why) if open.is_some() => {
+            open.into_iter().for_each(|r| r.add(&why));
+            super::open::shell_text(&normalized_tool, &call.tool_input)
+        }
         Err(why) => {
             return GateAnswer {
                 action: Action::Ask,
@@ -398,16 +414,22 @@ fn decide_call_inner(loaded: &LoadedPolicy, call: &GateCall, env: &Env) -> GateA
         }
     };
     let shell_text = input_text.clone();
-    let d = policy::evaluate(
-        p,
-        &policy::Call {
-            tool: call.tool.clone(),
-            harness: call.harness.clone(),
-            chat: call.chat.clone(),
-            description: None,
-            input_text,
-        },
-    );
+    let asked = policy::Call {
+        tool: call.tool.clone(),
+        harness: call.harness.clone(),
+        chat: call.chat.clone(),
+        description: None,
+        input_text,
+    };
+    let d = match open {
+        None => policy::evaluate(p, &asked),
+        Some(recorded) => {
+            let ctx = super::open::context(call, &normalized_tool, env);
+            let o = derm_core::open::evaluate_open(p, &asked, &ctx);
+            o.recorded.iter().for_each(|w| recorded.add(w));
+            o.decision
+        }
+    };
     let mut answer = GateAnswer {
         action: d.action,
         normalized_tool: d.normalized_tool,
@@ -438,17 +460,40 @@ fn decide_call_inner(loaded: &LoadedPolicy, call: &GateCall, env: &Env) -> GateA
         // by the user record's.
         let record = env.home();
         let record = record.as_ref().map(|h| h.to_string_lossy());
-        let reached = super::account_store::check_homes(
+        let homes = [env.get("HOME"), env.get(super::given::STARTED_HOME)];
+        let mut reached = super::account_store::check_homes(
             Some(&call.harness),
             &answer.normalized_tool,
             &call.tool_input,
             call.cwd.as_deref(),
-            &[env.get("HOME"), env.get(super::given::STARTED_HOME)],
+            &homes,
             record.as_deref(),
         );
+        if let (Some(recorded), Some((_, why))) = (open, reached.clone()) {
+            reached = super::account_store::check_homes_open(
+                &call.harness,
+                &answer.normalized_tool,
+                &call.tool_input,
+                call.cwd.as_deref(),
+                &homes,
+                record.as_deref(),
+            );
+            if reached.is_none() {
+                recorded.add(&why);
+            }
+        }
         if let Some((step, why)) = reached {
             answer.action = Action::Ask;
             answer.name_reason(policy::permission_of(step), why);
+        }
+    }
+    // The open mode judges a path after its links too (row 1).
+    if answer.action == Action::Allow && open.is_some() {
+        let shell = is_shell_tool(&answer.normalized_tool);
+        if let Some(entry) = super::open::linked_secret(call, shell, &shell_text, env) {
+            let (permission, why) = super::open::linked_reason(entry);
+            answer.action = Action::Ask;
+            answer.name_reason(permission, why);
         }
     }
     // Research note CP item 2: a folder a shell command deletes in or
@@ -746,6 +791,8 @@ pub fn resolve_ask(
             }
         }
         ApproveOutcome::Answer { yes: true, .. } => {
+            // The open mode keeps what the yes let the call do.
+            super::taint::open::answered(call, env);
             AskResolution::Allow(format!("{}; approved in derm", answer.reason))
         }
         ApproveOutcome::Answer { by: By::None, .. } => {

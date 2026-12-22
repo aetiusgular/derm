@@ -106,6 +106,13 @@ pub fn writes(normalized: &str, harness: &str) -> bool {
     changes(normalized) || ((normalized.contains('/') || harness == OMP) && !reads)
 }
 
+/// Whether the open mode takes the tool for one that may write: [`writes`],
+/// and an agent's own tool whose name does not say it reads.
+pub fn may_write(normalized: &str, harness: &str) -> bool {
+    let name = normalized.rsplit('/').next().unwrap_or(normalized);
+    writes(normalized, harness) || !READS.contains(&name.split('_').next().unwrap_or(name))
+}
+
 /// A value that could name a file.
 #[cfg(unix)]
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -621,6 +628,20 @@ pub fn reason(
     homes: &[PathBuf],
     omp: bool,
 ) -> Option<String> {
+    reason_in(normalized, input, folders, homes, omp, false)
+}
+
+/// [`reason`]; `open`: in the open mode a harness's folder counts by its
+/// settings, hook, plugin and MCP files only (`derm_core::open::later`).
+#[cfg(unix)]
+pub fn reason_in(
+    normalized: &str,
+    input: &Value,
+    folders: &[PathBuf],
+    homes: &[PathBuf],
+    omp: bool,
+    open: bool,
+) -> Option<String> {
     let mut files = Vec::new();
     let last = normalized.rsplit('_').next().unwrap_or(normalized);
     let own = super::taint::facts::WRITERS.contains(&normalized)
@@ -642,7 +663,8 @@ pub fn reason(
     }
     let mut seen = std::collections::HashSet::new();
     files.retain(|(v, k)| *k != Kind::Text || seen.insert(v.clone()));
-    let guard = Guard::new(input, folders, homes);
+    let mut guard = Guard::new(input, folders, homes);
+    guard.open = open;
     files.iter().find_map(|(v, k)| guard.reason(v, *k))
 }
 
@@ -772,6 +794,8 @@ struct Guard<'a> {
     /// Where the chat's own folders really are. A call can name any other.
     bases: Vec<PathBuf>,
     homes: &'a [PathBuf],
+    /// The open mode ([`reason_in`]).
+    open: bool,
 }
 
 #[cfg(unix)]
@@ -798,6 +822,7 @@ impl<'a> Guard<'a> {
                 .collect(),
             folders,
             homes,
+            open: false,
         }
     }
 
@@ -873,13 +898,53 @@ impl<'a> Guard<'a> {
         if text && !place.links.iter().any(linked) {
             return None;
         }
-        named(&fold_text(&below.to_string_lossy())).map(|what| format!("the file really is {what}"))
+        let below = fold_text(&below.to_string_lossy());
+        let what = if self.open {
+            named_open(&below)
+        } else {
+            named(&below)
+        };
+        what.map(|what| format!("the file really is {what}"))
     }
 }
 
 #[cfg(not(unix))]
 pub fn reason(_: &str, _: &Value, _: &[PathBuf], _: &[PathBuf], _: bool) -> Option<String> {
     None
+}
+
+#[cfg(not(unix))]
+pub fn reason_in(
+    _: &str,
+    _: &Value,
+    _: &[PathBuf],
+    _: &[PathBuf],
+    _: bool,
+    _: bool,
+) -> Option<String> {
+    None
+}
+
+/// [`named`] as the open mode takes the lists.
+#[cfg(unix)]
+fn named_open(text: &str) -> Option<String> {
+    use derm_core::open::{later, readings, secrets};
+    if let Some(e) = derm_core::policy::DERM_CONTROL_PATHS
+        .iter()
+        .find(|e| names_control_path(text, e))
+    {
+        return Some(format!("a control file ({e})"));
+    }
+    if let Some(e) = secrets::named(&readings(text)) {
+        return Some(format!("a secret path ({e})"));
+    }
+    let e = later::path_names(text)?;
+    let what = if CONTROL_PATHS.contains(&e) {
+        "a control file"
+    } else {
+        "a file that runs later"
+    };
+    Some(format!("{what} ({e})"))
 }
 
 #[cfg(unix)]

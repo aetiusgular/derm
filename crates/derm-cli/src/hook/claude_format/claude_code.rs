@@ -152,6 +152,29 @@ pub(super) fn gate_name(harness: &str, tool: &str, deps: &Deps) -> String {
 pub fn handle_post(input: &Map<String, Value>, deps: &Deps) -> Reply {
     let tool = input.get("tool_name").and_then(Value::as_str).unwrap_or("");
     let tool_use_id = input.get("tool_use_id").and_then(Value::as_str);
+    // The call ran, so an ask about it was a yes: the open mode keeps the
+    // host it reached (`gate::taint::open::answered`, which looks for the
+    // mode itself).
+    crate::gate::taint::open::answered(
+        &GateCall {
+            harness: HARNESS.into(),
+            tool: tool.into(),
+            tool_input: input
+                .get("tool_input")
+                .cloned()
+                .unwrap_or_else(|| json!({})),
+            chat: chat_of(&deps.env, input.get("session_id").and_then(Value::as_str)),
+            tool_use_id: tool_use_id.map(str::to_string),
+            full_access: None,
+            cwd: input
+                .get("cwd")
+                .and_then(Value::as_str)
+                .filter(|c| c.starts_with('/'))
+                .map(std::path::PathBuf::from),
+            folders: crate::gate::real::folders_of(input),
+        },
+        &deps.env,
+    );
     let response = input.get("tool_response");
     let serialized = super::serialized(response, false);
     let (value, count) = match response {

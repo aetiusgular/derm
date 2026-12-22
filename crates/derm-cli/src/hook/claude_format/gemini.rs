@@ -202,9 +202,10 @@ pub fn handle_before(input: &Map<String, Value>, deps: &Deps) -> Reply {
         }
     }
     let text = input_text_for(&answer.normalized_tool, &tool_input).unwrap_or_default();
-    if let (a, Some(control)) =
-        super::control::narrow(answer.action, super::control::gemini_control_path(&text))
-    {
+    // The open mode's answer has read these folders already: a write to a
+    // settings file in one asks, a read does not (`derm_core::open::later`).
+    let control = super::control::gemini_control_path(&text).filter(|_| !policy.policy.open);
+    if let (a, Some(control)) = super::control::narrow(answer.action, control) {
         answer.action = a;
         answer.name_reason(
             derm_core::policy::permission_of(derm_core::policy::Step::ControlPath(control)),

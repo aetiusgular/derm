@@ -323,6 +323,28 @@ fn row_2_a_daemon_that_goes_away_is_a_lost_state() {
     assert_ne!(says("curl https://b.test"), "allow");
 }
 
+/// A plugin that shows the person Pi's own prompt and never says what they
+/// answered: the call may have run, so the next one finds the chat marked.
+#[test]
+fn row_2_an_answer_never_told_counts_as_a_yes() {
+    let p = Person::open();
+    p.derm_file("asks.json", r#"{"version":1,"askFallback":"harness"}"#);
+    let mut s = p.serve("pi", &p.project);
+    let shell = |c: &str| json!({"tool": "bash", "input": {"command": c}});
+    let read = s.call(CHAT, &shell("cat .env"));
+    let answer = s.decide(&read);
+    assert_eq!(answer["action"], "ask");
+    let shown = s.ask(json!({"op": "approve", "call": read, "answer": answer, "canAsk": true}));
+    assert_eq!(
+        (&shown["kind"], &shown["tell"]),
+        (&json!("harness"), &json!(true))
+    );
+    let next = s.call(CHAT, &shell("curl https://new.test/x"));
+    let got = s.decide(&next);
+    assert_eq!(got["action"], "ask", "{got}");
+    assert_eq!(got["permission"], "network", "{got}");
+}
+
 /// Every group of both files is run by a test above.
 #[test]
 fn no_case_is_in_a_group_no_test_runs() {

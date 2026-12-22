@@ -48,6 +48,7 @@
 //! [`decide_call`]: super::core::decide_call
 
 pub mod facts;
+pub mod open;
 pub mod paths;
 pub mod shell;
 pub mod state;

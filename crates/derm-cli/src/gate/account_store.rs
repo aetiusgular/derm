@@ -224,6 +224,8 @@ struct Tries {
     read_tool: bool,
     /// Whose resolver decides which spelling a read opens ([`Model`]).
     model: Model,
+    /// The open mode ([`check_homes_open`]).
+    open: bool,
 }
 
 /// The order in which a harness's read tries a field's spellings (separate
@@ -283,9 +285,14 @@ pub fn check_for(
     cwd: Option<&Path>,
     home: Option<&str>,
 ) -> Option<(Step<'static>, String)> {
+    check_with(normalized, input, cwd, home, tries_of(harness, normalized))
+}
+
+/// The fail-safes and spellings of `harness`'s tool `normalized`.
+fn tries_of(harness: &str, normalized: &str) -> Tries {
     let unchecked = !CHECKED_READERS.contains(&harness);
     let read = READ_TOOLS.contains(&normalized);
-    let tries = Tries {
+    Tries {
         unicode: unchecked && (read || RESOLVER_TOOLS.contains(&normalized)),
         missing: unchecked && read,
         unescape: unchecked,
@@ -298,8 +305,35 @@ pub fn check_for(
             "openclaw" => Model::OpenClaw,
             _ => Model::Unknown,
         },
+        open: false,
+    }
+}
+
+/// [`check_homes`] in the open mode, which records two of its findings:
+/// - Pi's read of a path missing in every spelling Pi tries, all of them
+///   computed (its `resolveReadPathAsync`, [`Model::Pi`]; it searches no
+///   workspace): Pi answers "not found". Read at Pi 1.4.0, 1.6.0 and 1.11.0;
+///   no other harness's read is known to do so.
+/// - a folder above the stores, where neither store root exists.
+pub fn check_homes_open(
+    harness: &str,
+    normalized: &str,
+    input: &Value,
+    cwd: Option<&Path>,
+    homes: &[Option<&str>],
+    record: Option<&str>,
+) -> Option<(Step<'static>, String)> {
+    let mut tries = tries_of(harness, normalized);
+    tries.open = true;
+    tries.missing &= tries.model != Model::Pi;
+    let plain = Tries {
+        open: true,
+        ..Tries::default()
     };
-    check_with(normalized, input, cwd, home, tries)
+    let by = |home: Option<&str>| check_with(normalized, input, cwd, home, tries);
+    by(homes.first().copied().flatten())
+        .or_else(|| homes.iter().skip(1).flatten().find_map(|h| by(Some(h))))
+        .or_else(|| check_with(normalized, input, cwd, Some(record?), plain))
 }
 
 /// The first reach by any home `~` may be: each of `homes`, where the tool
@@ -430,6 +464,14 @@ fn check_with(
             Open::Uncomputed => probe.unresolved = true,
             Open::Missing => probe.unresolved |= tries.missing,
         }
+    }
+    if tries.open
+        && probe.found == Some(Reach::Above)
+        && !AGENTS_ROOTS
+            .iter()
+            .any(|r| std::fs::symlink_metadata(r).is_ok())
+    {
+        probe.found = None;
     }
     match probe.found {
         Some(Reach::Signin) => Some((

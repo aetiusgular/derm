@@ -122,6 +122,7 @@ pub fn main(args: &[String]) -> u8 {
     let stdin = std::io::stdin();
     let stdout = std::io::stdout();
     let code = run(&ctx, &mut stdin.lock(), &mut stdout.lock());
+    untold(&ctx);
     // The queue is closed when the last sender goes: give it a moment to
     // finish what is queued, never long enough to hold the host's exit.
     drop(ctx);
@@ -489,6 +490,15 @@ fn wants_record(r: &Value) -> Result<bool, String> {
     }
 }
 
+/// Asks whose answer the plugin never told count as a yes
+/// (`taint::open::answered`).
+fn untold(ctx: &Ctx) {
+    let calls = ctx.decisions.borrow_mut().untold();
+    for c in calls {
+        super::taint::open::answered(&c, &ctx.env);
+    }
+}
+
 fn op_decide(ctx: &Ctx, id: &Value, r: &Value) -> Value {
     let (call, record) = match (call_of(ctx, r), wants_record(r)) {
         (Ok(c), Ok(rec)) => (c, rec),
@@ -503,6 +513,7 @@ fn op_decide(ctx: &Ctx, id: &Value, r: &Value) -> Value {
     // The call as the plugin named it, before oh-my-pi's names are read:
     // `approve` and `record` name it the same way.
     let key = decisions::CallKey::of(&call);
+    untold(ctx);
     let mut call = call;
     if call.harness == "oh-my-pi" {
         call.tool = omp_tool_name(&call.tool, &policy.servers);
@@ -745,6 +756,7 @@ fn op_approve(ctx: &Ctx, id: &Value, r: &Value) -> Value {
         Err(e) => return refuse(id, &e),
     };
     let (policy, problem) = super::policy::load_for_hook(&ctx.env, &ctx.cwd);
+    let open = policy.open;
     let mut answer = answer;
     answer.own_prompt = LoadedPolicy { policy, problem }.asks_go_to_the_harness();
     let resolved = gate::resolve_ask(&answer, &call, can_ask, &ctx.env, ctx.approve);
@@ -800,6 +812,14 @@ fn op_approve(ctx: &Ctx, id: &Value, r: &Value) -> Value {
     // the setting sends `harness` for every unanswered ask.
     if kind == "harness" {
         reply["ownPrompt"] = true.into();
+        // The open mode goes on what the person answers there: the plugin
+        // says it with `record` (and `"record": false`, when it keeps its own
+        // records).
+        if open && super::taint::open::tells_the_answer(&ctx.agent) {
+            reply["tell"] = true.into();
+            let key = decisions::CallKey::of(&call);
+            ctx.decisions.borrow_mut().wait_for(key, call);
+        }
     } else if recorded {
         reply["recorded"] = true.into();
     }
@@ -818,6 +838,22 @@ fn op_record(ctx: &Ctx, id: &Value, r: &Value) -> Value {
     let Some(outcome) = action_of(r.get("decision")) else {
         return refuse(id, "decision must be allow, ask or deny");
     };
+    let keeps = match wants_record(r) {
+        Ok(b) => b,
+        Err(e) => return refuse(id, &e),
+    };
+    // Only an ask of its own: the plugin's word opens nothing else.
+    if answer.action == Action::Ask {
+        ctx.decisions
+            .borrow_mut()
+            .told(&decisions::CallKey::of(&call));
+        if outcome == Action::Allow {
+            super::taint::open::answered(&call, &ctx.env);
+        }
+    }
+    if !keeps {
+        return json!({"id": id, "ok": true, "posted": 0});
+    }
     let label = match opt_str(r.get("label"), "label") {
         Ok(Some(l)) if plain_word(&l, 64) => Some(l),
         Ok(None) => None,

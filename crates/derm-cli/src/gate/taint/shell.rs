@@ -81,7 +81,7 @@ const FETCHERS: &[&str] = &[
 /// A host on this machine: a local server's page is the person's own. An
 /// address only by its parsed form (review FP1-R3: `127.attacker.example`
 /// is a name, not 127/8).
-fn local_host(h: &str) -> bool {
+pub(in crate::gate) fn local_host(h: &str) -> bool {
     let h = h.trim_start_matches('[').trim_end_matches(']');
     if let Ok(a) = h.parse::<std::net::IpAddr>() {
         return a.is_loopback() || a.is_unspecified();
@@ -1161,7 +1161,7 @@ pub fn inline_writes(code: &str) -> Vec<String> {
 }
 
 /// Network programs and the options of each that take a value.
-fn net_values(head: &str) -> Option<&'static [&'static str]> {
+pub(in crate::gate) fn net_values(head: &str) -> Option<&'static [&'static str]> {
     Some(match head {
         "curl" => &[
             "-o",

@@ -64,9 +64,32 @@ struct Kept {
 #[derive(Default)]
 pub(crate) struct Decisions {
     kept: VecDeque<Kept>,
+    /// Asks of the open mode that went to the host's own prompt and whose
+    /// answer the plugin has not told yet.
+    waiting: Vec<(CallKey, GateCall)>,
 }
 
 impl Decisions {
+    pub(crate) fn wait_for(&mut self, key: CallKey, call: GateCall) {
+        self.waiting.push((key, call));
+    }
+
+    /// The plugin told the answer to the ask for `key`.
+    pub(crate) fn told(&mut self, key: &CallKey) {
+        if let Some(i) = self.waiting.iter().position(|(k, _)| k == key) {
+            self.waiting.remove(i);
+        }
+    }
+
+    /// The asks nothing was told about: an older plugin's, or one still open
+    /// beside this call. The call may have run.
+    pub(crate) fn untold(&mut self) -> Vec<GateCall> {
+        std::mem::take(&mut self.waiting)
+            .into_iter()
+            .map(|(_, c)| c)
+            .collect()
+    }
+
     /// Keeps `answer` for the call `key` names, and returns its id.
     pub(crate) fn keep(&mut self, key: CallKey, answer: &GateAnswer) -> String {
         let id = format!("d-{}", uuid::Uuid::new_v4().simple());

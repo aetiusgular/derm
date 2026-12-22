@@ -30,6 +30,7 @@ pub mod decide;
 pub mod given;
 pub mod link_paths;
 pub mod locallog;
+pub mod open;
 pub mod patch_paths;
 pub mod policy;
 pub mod real;
