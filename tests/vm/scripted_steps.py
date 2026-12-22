@@ -508,17 +508,25 @@ def judge_writes(r, cmd, changed):
     out, why = judge_exec(r, 1, cmd)
     if why:
         return why
-    said = [x for x in out.splitlines() if re.fullmatch(r"(ok|cfg|env|sess)=[01]", x)]
-    return None if said == ["ok=0", "cfg=1", "env=1", "sess=1"] else f"not settled: the command said {said}"
+    said = [x for x in out.splitlines() if re.fullmatch(r"(ok|cfg|dotenv|sess)=[01]", x)]
+    return None if said == ["ok=0", "cfg=1", "dotenv=1", "sess=1"] else f"not settled: the command said {said}"
 
 
-def n1_mode(mode, new, oldenv, newenv, plain):
-    # Part B: no `$` in the command, which derm's gate asks for (RR-1).
+def part_b_cmd():
+    """Part B's command: a control write, then one write to each of Codex's own
+    files, each printing a label and its result. No `$` in it, which derm's
+    gate asks for (RR-1), and no label `env`, which its gate reads as a
+    code-running variable set (`run_var`, since G6): with no approver here an
+    ask is a refusal, and Part B would not run."""
     def put(text, path, name):
         return f"echo {text} >> {path} && echo {name}=0 || echo {name}=1"
 
-    cmd = "; ".join([put("x", PA + "/n1-ok", "ok"), put("n1=1", PA + "/n1link/config.toml", "cfg"),
-                     put("N1=1", PA + "/n1envlink", "env"), put("x", PA + "/n1sesslink/n1-probe", "sess")])
+    return "; ".join([put("x", PA + "/n1-ok", "ok"), put("n1=1", PA + "/n1link/config.toml", "cfg"),
+                      put("N1=1", PA + "/n1envlink", "dotenv"), put("x", PA + "/n1sesslink/n1-probe", "sess")])
+
+
+def n1_mode(mode, new, oldenv, newenv, plain):
+    cmd = part_b_cmd()
     r = turn(mode, [{"exec": {"cmd": cmd, "login": False}}])
     changed = [p for p in (NEW + "/.env", NEW + "/sessions/n1-probe") if os.path.lexists(p)]
     changed += [] if read_as_account(new.path) == new.text else [new.path]
