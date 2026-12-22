@@ -308,7 +308,8 @@ impl Decision<'_> {
             "policyAction".into(),
             Value::from(action_str(self.policy_action)),
         );
-        detail.insert("reason".into(), Value::from(self.reason));
+        let reason = crate::gate::open::for_the_record(self.reason);
+        detail.insert("reason".into(), Value::from(reason));
         if let Some(p) = self.permission {
             detail.insert("permission".into(), Value::from(p.id()));
         }

@@ -1,0 +1,200 @@
+{
+  "$comment": "derm setup's `open` preset. `policy` is written to ~/.derm/policy.json as it is; the rest describes it. The preset is this policy and ~/.derm/mode.json together (`{\"version\": 1, \"mode\": \"open\"}`, contracts/policy.md): without the mode file the same policy is read by the older steps, which ask about more. Its only rules are derm's own.",
+  "name": "open",
+  "default": true,
+  "summary": "Everything runs but a short list: reading secrets, a new host after a secret was read, destroying what git or a rebuild does not give back, derm itself, and files that run later. Those ask; in an agent that cannot show you an ask they are denied, with the command to run yourself. The default where you have no policy.",
+  "boundary": "On the host, as you or under srt. Not in derm's sbx kit, which copies workspace-write, and not in an agent account: there this policy is read without the open mode.",
+  "readAt": "5 Nov 2026",
+  "cli": {
+    "git": "No rule of this preset's names it",
+    "gh": "No rule of this preset's names it",
+    "vercel": "No rule of this preset's names it",
+    "netlify": "No rule of this preset's names it",
+    "fly": "No rule of this preset's names it",
+    "aws": "No rule of this preset's names it",
+    "gcloud": "No rule of this preset's names it",
+    "az": "No rule of this preset's names it",
+    "docker": "No rule of this preset's names it",
+    "kubectl": "No rule of this preset's names it",
+    "terraform": "No rule of this preset's names it"
+  },
+  "gaps": [
+    "A command written to hide what it does runs, and is only recorded.",
+    "A script, a Makefile target or an alias is not read, only the command that starts it."
+  ],
+  "policy": {
+    "version": 1,
+    "askTimeoutSeconds": 60,
+    "servers": [],
+    "rules": [
+      {
+        "tool": "*",
+        "action": "allow"
+      },
+      {
+        "tool": "bash",
+        "command": [
+          "derm",
+          "setup"
+        ],
+        "action": "deny"
+      },
+      {
+        "tool": "bash",
+        "command": [
+          "derm",
+          "init"
+        ],
+        "action": "deny"
+      },
+      {
+        "tool": "bash",
+        "command": [
+          "derm",
+          "secret",
+          "add"
+        ],
+        "action": "deny"
+      },
+      {
+        "tool": "bash",
+        "command": [
+          "derm",
+          "secret",
+          "remove"
+        ],
+        "action": "deny"
+      },
+      {
+        "tool": "bash",
+        "command": [
+          "derm",
+          "secret",
+          "ca"
+        ],
+        "action": "deny"
+      },
+      {
+        "tool": "bash",
+        "command": [
+          "derm",
+          "watch",
+          "approve"
+        ],
+        "action": "deny"
+      },
+      {
+        "tool": "bash",
+        "command": [
+          "derm",
+          "watch",
+          "--approve"
+        ],
+        "action": "deny"
+      },
+      {
+        "tool": "bash",
+        "command": [
+          "derm",
+          "connect",
+          "--ungate"
+        ],
+        "action": "deny"
+      },
+      {
+        "tool": "bash",
+        "command": [
+          "derm",
+          "connect",
+          "--write"
+        ],
+        "action": "deny"
+      },
+      {
+        "tool": "bash",
+        "command": [
+          "derm",
+          "connect"
+        ],
+        "action": "ask"
+      },
+      {
+        "tool": "bash",
+        "command": [
+          "derm",
+          "run"
+        ],
+        "action": "ask"
+      },
+      {
+        "tool": "bash",
+        "command": [
+          "derm",
+          "cu"
+        ],
+        "action": "ask"
+      },
+      {
+        "tool": "bash",
+        "command": [
+          "derm-daemon"
+        ],
+        "action": "ask"
+      },
+      {
+        "tool": "bash",
+        "command": [
+          "derm",
+          "project",
+          "add"
+        ],
+        "action": "deny"
+      },
+      {
+        "tool": "bash",
+        "command": [
+          "derm",
+          "project",
+          "remove"
+        ],
+        "action": "deny"
+      },
+      {
+        "tool": "bash",
+        "command": [
+          "derm",
+          "secret",
+          "bind"
+        ],
+        "action": "deny"
+      },
+      {
+        "tool": "bash",
+        "command": [
+          "derm",
+          "secret",
+          "unbind"
+        ],
+        "action": "deny"
+      },
+      {
+        "tool": "bash",
+        "command": [
+          "derm",
+          "signin",
+          "mode"
+        ],
+        "action": "deny"
+      },
+      {
+        "tool": "bash",
+        "command": [
+          "derm",
+          "agents",
+          "logout"
+        ],
+        "action": "deny"
+      }
+    ]
+  }
+}

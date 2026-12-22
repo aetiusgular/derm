@@ -267,17 +267,18 @@ pub fn run(ctx: &mut Ctx) -> u8 {
     // The writes, after every answer.
     if let Some(p) = chosen {
         let text = presets::policy_text(&p);
+        let mut opened = p.name == presets::OPEN;
         match (ctx.matcher)(&text) {
             Err(e) => {
+                opened = false;
                 problems += 1;
                 ctx.ask.say(&format!(
                     "Not written: this derm's matcher refuses the {} preset ({e}). It holds command rules (contracts/policy.md section 7), which this derm does not read yet; with the file in place every call would ask. Your policy is unchanged.",
                     p.name
                 ));
             }
-            // The open mode belongs to the open preset, which is not one of
-            // these yet: its file goes first, so no other policy is ever read
-            // with it.
+            // The open mode belongs to the open preset: its file goes first,
+            // so no other policy is ever read with it, and comes back last.
             Ok(()) => match crate::gate::policy::end_open_mode(&ctx.home)
                 .and_then(|()| files::write_private(&policy_path, &text, &backups))
             {
@@ -291,8 +292,28 @@ pub fn run(ctx: &mut Ctx) -> u8 {
                 Err(e) => {
                     problems += 1;
                     ctx.ask.say(&format!("Not written: {e}"));
+                    opened = false;
                 }
             },
+        }
+        if opened {
+            use crate::gate::policy::{begin_open_mode, begin_own_prompts};
+            match begin_open_mode(&ctx.home) {
+                Ok(line) => ctx.changed.push(line),
+                Err(e) => {
+                    problems += 1;
+                    ctx.ask.say(&format!(
+                        "The open mode is not on, so the policy asks about more: {e}"
+                    ));
+                }
+            }
+            match begin_own_prompts(&ctx.home) {
+                Ok(line) => ctx.changed.extend(line),
+                Err(e) => {
+                    problems += 1;
+                    ctx.ask.say(&format!("Not written: {e}"));
+                }
+            }
         }
     }
     let new_text = settings::text(&doc);
@@ -440,7 +461,7 @@ fn ask_policy(ctx: &mut Ctx, path: &Path) -> Option<presets::Preset> {
         ctx.ask.say(if have {
             "Would ask: keep your policy, or replace it with a preset."
         } else {
-            "Would ask: write a preset (workspace-write first). With no policy every call not on the reject list asks."
+            "Would ask: write a preset (open first). With no policy every call not on the reject list asks."
         });
         return None;
     }

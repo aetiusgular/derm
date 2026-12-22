@@ -301,3 +301,33 @@ fn s_call(s: &mut open::Serve, command: &str) -> (Value, Value) {
     let resolved = s.ask(json!({"op": "approve", "call": call, "answer": answer, "canAsk": true}));
     (answer, resolved)
 }
+
+/// A refusal repeats the command for the person; derm's records hold no
+/// call's text, and a secret-like value in it is left out of both.
+#[test]
+fn the_command_to_run_by_hand_is_in_the_refusal_and_in_no_record() {
+    let p = person();
+    let command = "cat .env marker-in-the-command";
+    let ask = p.hook(
+        "claude-code",
+        "pre",
+        &with(&p, claude_code("default"), command),
+        &[],
+    );
+    assert_eq!(said(&ask), "deny");
+    assert!(ask.1.contains(command), "{ask:?}");
+    let mut s = p.serve("opencode", &p.project);
+    let (_, resolved) = s_call(&mut s, command);
+    assert!(resolved["reason"].as_str().unwrap().ends_with(command));
+    drop(s);
+    let mut records = 0;
+    for f in std::fs::read_dir(p.home.join(".derm/local")).unwrap() {
+        let f = f.unwrap().path();
+        if f.extension().is_some_and(|e| e == "jsonl") {
+            let text = std::fs::read_to_string(&f).unwrap();
+            records += text.lines().count();
+            assert!(!text.contains("marker-in-the-command"), "{text}");
+        }
+    }
+    assert!(records >= 2, "{records} records");
+}

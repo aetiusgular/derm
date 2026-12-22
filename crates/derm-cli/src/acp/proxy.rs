@@ -124,7 +124,9 @@ impl State {
             cwd: None,
             folders: Vec::new(),
         };
-        match resolve_ask(&answer, &call, true, &Env::default(), &*self.approve) {
+        // The client is a program: the open mode hands it no ask.
+        let can_ask = !policy.open;
+        match resolve_ask(&answer, &call, can_ask, &Env::default(), &*self.approve) {
             AskResolution::Allow(why) => (Action::Allow, why),
             AskResolution::Deny(why) => (Action::Deny, why),
             AskResolution::Harness(why) => (Action::Ask, why),

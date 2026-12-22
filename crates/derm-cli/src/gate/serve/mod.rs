@@ -638,7 +638,7 @@ fn approval_event(
     let reason = extra
         .and_then(|e| e.reason.clone())
         .unwrap_or_else(|| answer.reason.clone());
-    detail.insert("reason".into(), json!(reason));
+    detail.insert("reason".into(), json!(super::open::for_the_record(&reason)));
     // Lane L3's request 2: the kebab id, absent when the answer names none.
     if let Some(p) = answer.permission {
         detail.insert("permission".into(), json!(p.id()));

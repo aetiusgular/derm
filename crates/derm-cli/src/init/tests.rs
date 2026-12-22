@@ -166,7 +166,7 @@ fn a_dry_run_says_the_plan_and_writes_nothing() {
     assert!(r.connected.is_empty());
     assert!(!home.join(".derm").exists());
     #[cfg(unix)]
-    assert!(r.said.contains("the workspace-write preset"), "{}", r.said);
+    assert!(r.said.contains("the open preset"), "{}", r.said);
     #[cfg(not(unix))]
     assert!(r.said.contains("none written"), "{}", r.said);
     // On Windows Claude Code's gate is derm's settings registration since

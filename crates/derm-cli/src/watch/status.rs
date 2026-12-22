@@ -47,7 +47,20 @@ pub fn main(args: &Args) -> u8 {
             return 2;
         }
     };
-    let rows = agents(&env, args.flag("--probe"));
+    let mut rows = agents(&env, args.flag("--probe"));
+    if env
+        .home
+        .as_deref()
+        .is_some_and(crate::gate::policy::is_open)
+    {
+        // In the open mode only some prompts are sent an ask.
+        for r in &mut rows {
+            let id = r.get("id").and_then(Value::as_str).unwrap_or("");
+            if r["ask"] == "own-prompt" && !crate::gate::open::shows_an_ask(id) {
+                r["ask"] = "approver-or-deny".into();
+            }
+        }
+    }
     let daemon = daemon_state(&socket);
     let signin = signin_state(
         env.home.as_deref(),

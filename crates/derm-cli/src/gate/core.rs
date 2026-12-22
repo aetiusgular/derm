@@ -723,7 +723,9 @@ pub enum AskResolution {
 /// Anything but an approver's yes is a deny (contracts/policy.md section 5).
 /// Only where the agent has a prompt of its own (`harness_can_ask`) and the
 /// person opted in ([`GateAnswer::own_prompt`]) does an ask with no
-/// approver or no daemon go to that prompt.
+/// approver or no daemon go to that prompt. In the open mode only where that
+/// prompt reaches a person ([`super::open::reaches_a_person`]), and a refusal
+/// there ends in the command, to run by hand.
 /// This holds in a chat that runs as an agent account
 /// ([`super::daemon::account_chat`]) too, where the reason says where the
 /// person answers on every harness.
@@ -738,12 +740,19 @@ pub fn resolve_ask(
     if env.get(super::given::REFUSED).is_some() {
         return AskResolution::Deny(answer.reason.clone());
     }
+    let here = std::env::current_dir().unwrap_or_default();
+    let in_open = super::policy::load_for_hook(env, &here).0.open;
+    let hand = if in_open {
+        super::open::by_hand(&answer.normalized_tool, &call.tool_input)
+    } else {
+        String::new()
+    };
     let id = match &call.tool_use_id {
         Some(t) => format!("ap-{}-{t}", call.harness),
         None => format!("ap-{}-{}", call.harness, uuid::Uuid::new_v4()),
     };
     if full_access(call, env) {
-        let deny = AskResolution::Deny(format!("{}; {FULL_ACCESS_NOTE}", answer.reason));
+        let deny = AskResolution::Deny(format!("{}; {FULL_ACCESS_NOTE}{hand}", answer.reason));
         if !boundary_asks(call, env) {
             return deny;
         }
@@ -776,7 +785,9 @@ pub fn resolve_ask(
         timeout_seconds: u64::from(answer.ask_timeout_seconds),
         boundary_only: false,
     };
-    let prompt = harness_can_ask && answer.own_prompt;
+    let prompt = harness_can_ask
+        && answer.own_prompt
+        && (!in_open || super::open::reaches_a_person(call, env));
     // What the person does next, on every harness.
     let (start, open, late) = if super::daemon::account_chat() {
         (ANSWER_IN_DERM, ANSWER_IN_DERM, ANSWER_IN_DERM)
@@ -789,12 +800,12 @@ pub fn resolve_ask(
                 AskResolution::Harness(format!("{} (derm daemon: {why})", answer.reason))
             } else if super::daemon::in_srt() && !super::daemon::account_chat() {
                 AskResolution::Deny(format!(
-                    "{}; ask needs an approver{RULE_ONLY}",
+                    "{}; ask needs an approver{RULE_ONLY}{hand}",
                     answer.reason
                 ))
             } else {
                 AskResolution::Deny(format!(
-                    "{}; ask needs an approver and the derm daemon is not reachable ({why}){start}",
+                    "{}; ask needs an approver and the derm daemon is not reachable ({why}){start}{hand}",
                     answer.reason
                 ))
             }
@@ -809,14 +820,14 @@ pub fn resolve_ask(
                 AskResolution::Harness(format!("{} (no derm approver connected)", answer.reason))
             } else {
                 AskResolution::Deny(format!(
-                    "{}; ask needs an approver and none is connected{open}",
+                    "{}; ask needs an approver and none is connected{open}{hand}",
                     answer.reason
                 ))
             }
         }
         ApproveOutcome::Answer {
             by: By::Timeout, ..
-        } => AskResolution::Deny(format!("{}; ask timed out{late}", answer.reason)),
+        } => AskResolution::Deny(format!("{}; ask timed out{late}{hand}", answer.reason)),
         ApproveOutcome::Answer { .. } => {
             AskResolution::Deny(format!("{}; declined in derm", answer.reason))
         }

@@ -84,13 +84,13 @@ fn setup(
 fn every_preset_parses_and_names_its_cli_versions() {
     let all = presets::all().expect("presets");
     let names: Vec<&str> = all.iter().map(|p| p.name.as_str()).collect();
-    assert_eq!(names, ["workspace-write", "read-only", "strict"]);
+    assert_eq!(names, ["open", "workspace-write", "read-only", "strict"]);
     assert_eq!(
         all.iter()
             .filter(|p| p.default)
             .map(|p| p.name.as_str())
             .collect::<Vec<_>>(),
-        ["workspace-write"]
+        ["open"]
     );
     for (name, text) in presets::FILES {
         let v: Value = serde_json::from_str(text).unwrap();
@@ -348,7 +348,7 @@ fn pick_takes_a_word_or_a_unique_first_letter_and_else_the_default() {
 fn a_full_run_writes_the_policy_and_the_settings_private() {
     let home = scratch("full");
     let pkgs = scratch("pkgs");
-    // policy: workspace-write; pre-answer: leave; tap: on; content: 3 days;
+    // policy: open; pre-answer: leave; tap: on; content: 3 days;
     // own server: no; computer use: off; check: on; Pi's gate: yes; shims: no.
     let (code, script, calls) = setup(
         &home,
@@ -361,7 +361,7 @@ fn a_full_run_writes_the_policy_and_the_settings_private() {
     let policy = std::fs::read_to_string(home.join(".derm/policy.json")).unwrap();
     assert_eq!(
         policy,
-        presets::policy_text(&presets::find("workspace-write").unwrap())
+        presets::policy_text(&presets::find("open").unwrap())
     );
     let settings_text = std::fs::read_to_string(home.join(".derm/settings.json")).unwrap();
     let parsed = derm_tap::settings::parse(&settings_text).expect("the tap's reader takes it");

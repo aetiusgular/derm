@@ -610,6 +610,13 @@ struct PolicyPlan {
     text: String,
 }
 
+impl PolicyPlan {
+    /// Whether the open mode comes with it (`setup::presets::OPEN`).
+    fn opens(&self) -> bool {
+        self.name == "open"
+    }
+}
+
 /// Why no policy is offered where none is written.
 #[cfg(unix)]
 const NO_POLICY: &str = "no preset could be read; with no policy every call asks";
@@ -679,6 +686,8 @@ pub fn run(ctx: &mut Ctx) -> u8 {
     }
     // With a policy to be written, what holds once it is.
     let none = crate::gate::policy::no_policy_file(&ctx.home);
+    let open =
+        preset.as_ref().is_some_and(PolicyPlan::opens) || crate::gate::policy::is_open(&ctx.home);
     let own_prompt = if none && preset.is_some() {
         let mine = |uid: u32| derm_core::owner::owned_by_trusted(uid);
         crate::gate::policy::ask_fallback(&ctx.home, &mine)
@@ -724,7 +733,10 @@ pub fn run(ctx: &mut Ctx) -> u8 {
                 "  {:<14} {}: {what}; {}{fail}",
                 id,
                 s(a, "name"),
-                ask_word(a, own_prompt)
+                ask_word(
+                    a,
+                    own_prompt && (!open || crate::gate::open::shows_an_ask(&id))
+                )
             ));
             // Note AZ, S1: these decide outside derm's Rust gate, so their
             // calls reach neither the light tier's log nor taint.
@@ -858,7 +870,20 @@ fn light_tier(
         match crate::gate::policy::end_open_mode(&ctx.home)
             .and_then(|()| write_new_private(policy_path, &p.text))
         {
-            Ok(()) => changed.push(format!("{}: the {} preset", policy_path.display(), p.name)),
+            Ok(()) => {
+                changed.push(format!("{}: the {} preset", policy_path.display(), p.name));
+                if p.opens() {
+                    match crate::gate::policy::begin_open_mode(&ctx.home) {
+                        Ok(line) => changed.push(line),
+                        Err(e) => {
+                            problems += 1;
+                            ctx.io.say(&format!(
+                                "The open mode is not on, so the policy asks about more: {e}"
+                            ));
+                        }
+                    }
+                }
+            }
             Err(e) => {
                 problems += 1;
                 ctx.io.say(&format!("Policy not written: {e}"));

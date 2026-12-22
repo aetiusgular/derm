@@ -2053,7 +2053,8 @@ fn run_io(argv: &[String], env: &RunEnv, filter: Option<StdioFilter>) -> Result<
         asks_regular: regular_private_file(&Path::new(&inputs.home).join(".derm/asks.json")),
         ..inputs
     };
-    let mut p = plan::build(&inputs).map_err(|e| (2, e))?;
+    let mode = crate::gate::policy::mode_file(Path::new(&inputs.home));
+    let mut p = plan::build_with(&inputs, regular_private_file(&mode)).map_err(|e| (2, e))?;
     // The re-review's FP13RR-5: srt 0.0.81 holds a missing `denyWrite` path by
     // mounting over its first missing part on the host for the chat's life
     // (`linux-sandbox-utils.js:178-190, 2314-2331`), which would leave an

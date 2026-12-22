@@ -361,6 +361,53 @@ pub(crate) fn end_open_mode(home: &Path) -> Result<(), String> {
     }
 }
 
+/// Turns the open mode on, after its preset's policy is written. What it
+/// wrote, as one line.
+pub(crate) fn begin_open_mode(home: &Path) -> Result<String, String> {
+    let mode = mode_file(home);
+    put_new(&mode, r#"{"version":1,"mode":"open"}"#)?;
+    Ok(format!("{}: the open mode", mode.display()))
+}
+
+/// The `asks.json` that hands an unanswered ask to the agent's own prompt
+/// (`gate::open` says which prompts, in the open mode), unless one is there
+/// already. What it wrote, as one line.
+pub(crate) fn begin_own_prompts(home: &Path) -> Result<Option<String>, String> {
+    let asks = home.join(".derm").join("asks.json");
+    if !gone(&asks) {
+        return Ok(None);
+    }
+    put_new(&asks, r#"{"version":1,"askFallback":"harness"}"#)?;
+    Ok(Some(format!(
+        "{}: an ask with no approver open goes to the agent's own prompt, where a person sees it",
+        asks.display()
+    )))
+}
+
+/// A new file of the person's alone, never over one or through a link.
+fn put_new(path: &Path, text: &str) -> Result<(), String> {
+    use std::io::Write;
+    let mut o = std::fs::OpenOptions::new();
+    o.write(true).create_new(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut o, 0o600);
+    o.open(path)
+        .and_then(|mut f| {
+            f.write_all(format!("{text}\n").as_bytes())?;
+            f.sync_all()
+        })
+        .map_err(|e| format!("{}: {e}", path.display()))
+}
+
+/// Whether a gate started here for the person at `home` is in the open mode.
+pub(crate) fn is_open(home: &Path) -> bool {
+    let env = crate::gate::daemon::Env::process()
+        .with(derm_core::runtime::HOME_VAR, &home.to_string_lossy());
+    load_for_hook(&env, &std::env::current_dir().unwrap_or_default())
+        .0
+        .open
+}
+
 /// Whether `cwd` is `~/.derm` or a folder in it.
 fn inside_derm(home: &Path, cwd: &Path) -> bool {
     std::fs::canonicalize(home.join(".derm"))

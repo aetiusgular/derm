@@ -103,6 +103,19 @@ function replaceInPlace(target: unknown, source: unknown): boolean {
   return true;
 }
 
+/** Starts the command in the gate's refusals (derm-cli `gate/open.rs`); no record holds a call's text. */
+const BY_HAND = "; to run it yourself: ";
+
+function forTheRecord(reason: string): string {
+  return reason.split(BY_HAND, 1)[0] ?? "";
+}
+
+/** The end of a refused ask: the shell command, for the person to run by hand. */
+function byHand(input: unknown): string {
+  const command = container(input) ? (input as Record<string, unknown>).command : undefined;
+  return typeof command === "string" ? `${BY_HAND}${cardText(redactText(command).text, PREVIEW_CHARS)}` : "";
+}
+
 /** Pi's own session; under `derm run` the co-process uses the run's chat (C31). */
 function chatFor(ctx: PiContext): string | undefined {
   try {
@@ -236,7 +249,7 @@ export function createGate(options: GateOptions = {}) {
           return sealed(event);
         }
         if (d.action === "deny") {
-          announce({ ...base, toolNameNormalized: normalized, decision: "reject", reason: d.reason, ...own(d) });
+          announce({ ...base, toolNameNormalized: normalized, decision: "reject", reason: forTheRecord(d.reason), ...own(d) });
           return block(d.reason);
         }
         // Freeze before the card, not after the yes: code that holds the
@@ -256,8 +269,15 @@ export function createGate(options: GateOptions = {}) {
             announce({ ...base, toolNameNormalized: normalized, decision: "ask_accept", reason: r.reason, ...own(r) });
             return undefined;
           }
-          announce({ ...base, toolNameNormalized: normalized, decision: "ask_reject", reason: r.reason, ...(r.kind === "deny" ? own(r) : {}) });
+          announce({ ...base, toolNameNormalized: normalized, decision: "ask_reject", reason: forTheRecord(r.reason), ...(r.kind === "deny" ? own(r) : {}) });
           return block(r.kind === "allow" ? "the input changed while you were asked, so the call is refused" : r.reason);
+        }
+        // The open mode's ask is for a person at the terminal: in RPC, JSON and
+        // print mode a program would answer the card.
+        if (r.tell === true && ctx.mode !== "tui") {
+          await record(s, call, d, "deny", { record: false });
+          announce({ ...base, toolNameNormalized: normalized, decision: "ask_reject", reason: "no terminal UI to ask in" });
+          return block(`${d.reason}; no terminal UI to ask in, so refused${byHand(event.input)}`);
         }
         const card = await askUser(ctx, `derm: allow ${normalized}?`, cardMessage(event.toolName, d.reason, d.askTimeoutSeconds, inputText), d.askTimeoutSeconds * 1000);
         // A yes counts only for the input the card showed.

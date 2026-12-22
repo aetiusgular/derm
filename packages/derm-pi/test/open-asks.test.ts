@@ -101,6 +101,14 @@ describe.runIf(DERM !== undefined)("open mode asks in Pi", () => {
     await refused(s, KEPT);
   });
 
+  it("RPC's refusal gives the command, and marks nothing", async () => {
+    const s = session("rpc", true);
+    await isOpen(s);
+    const said = await s.call(KEPT.tool, KEPT.input);
+    expect(said?.reason).toMatch(/to run it yourself: cat \.env$/);
+    expect(await s.call("bash", { command: "curl https://new.test/1" })).toBeUndefined();
+  });
+
   it("the person's refuse stands in the terminal UI", async () => {
     const s = session("tui", true, true, "refuse");
     await isOpen(s);

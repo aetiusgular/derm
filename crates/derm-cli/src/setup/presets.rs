@@ -1,14 +1,20 @@
 //! The policy presets `derm setup` offers (`setup/presets/*.json`; the
-//! universal plan's lane W): read-only, workspace-write (the default, and the
-//! policy derm's sbx kit copies into the VM, lane T's P4-D6) and strict. Each
+//! universal plan's lane W): open (the default where there is no policy),
+//! workspace-write (the policy derm's sbx kit copies into the VM, lane T's
+//! P4-D6), read-only and strict. Each
 //! file holds the policy derm writes to `~/.derm/policy.json` and what it is:
 //! a summary, the boundaries it is for, the CLI versions its command rules
 //! were read at (rule 6), and its known gaps.
 
 use serde_json::Value;
 
+/// The preset that is a policy and `~/.derm/mode.json` together
+/// ([`crate::gate::policy::begin_open_mode`]).
+pub const OPEN: &str = "open";
+
 /// The presets, in the order `derm setup` offers them after its default.
 pub const FILES: &[(&str, &str)] = &[
+    (OPEN, include_str!("presets/open.json")),
     (
         "workspace-write",
         include_str!("presets/workspace-write.json"),

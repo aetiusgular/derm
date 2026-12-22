@@ -1,8 +1,8 @@
 {
   "$comment": "derm setup's policy preset (wave 5, lane W; plans/toolkit_universal_plan.md lane W). `policy` is written to ~/.derm/policy.json as it is; the rest describes it. Command rules (`command`) need contracts/policy.md section 7 in the matchers (lane W's request W-1); until it lands a policy that holds one fails the schema and every call asks, so derm setup refuses to write it.",
   "name": "workspace-write",
-  "default": true,
-  "summary": "Quiet inside, strict at the edges: reads, edits and shell commands in the project run; pushes, deploys, cloud and container commands, remote shells, package installs (section 6) and control files (step 7a) ask, and Docker's host access is denied. The default, and the policy derm's sbx kit copies into the VM.",
+  "default": false,
+  "summary": "Quiet inside, strict at the edges: reads, edits and shell commands in the project run; pushes, deploys, cloud and container commands, remote shells, package installs (section 6) and control files (step 7a) ask, and Docker's host access is denied. The policy derm's sbx kit copies into the VM.",
   "boundary": "Every boundary. Under derm's sbx kit (Claude Code, lane T, P4) this file is copied into the VM as it is, and the kit's full access turns every ask into a deny (case 83): there the asks are where work stops, so ordinary work in the project folder is allowed. On the host under srt or as you, an ask is a card (or the agent's own prompt).",
   "readAt": "5 Nov 2026",
   "cli": {

@@ -770,7 +770,14 @@ pub fn cu_endpoint_ok(e: &str) -> bool {
     })
 }
 
+#[cfg(test)]
 pub fn build(i: &Inputs) -> Result<Plan, String> {
+    build_with(i, false)
+}
+
+/// `mode_regular`: `~/.derm/mode.json` is a file of the
+/// person's alone, as `asks_regular` says of `asks.json`.
+pub fn build_with(i: &Inputs, mode_regular: bool) -> Result<Plan, String> {
     let h: &Harness = i.args.harness;
     let home = i.home.trim_end_matches('/');
     let under_home = |rel: &str| format!("{home}/{rel}");
@@ -1121,6 +1128,10 @@ pub fn build(i: &Inputs) -> Result<Plan, String> {
             // What an unanswered ask becomes, beside it, the same way.
             if i.asks_regular {
                 allow_read.push(json!({"path": format!("{derm_dir}/asks.json"), "literal": true}));
+            }
+            // The open mode's file, with the one policy it belongs to.
+            if mode_regular && policy_ok && i.policy == format!("{derm_dir}/policy.json") {
+                allow_read.push(json!({"path": format!("{derm_dir}/mode.json"), "literal": true}));
             }
             // What the gate takes from `derm run`, whatever the policy.
             allow_read.push(json!({"path": i.chat_file, "literal": true}));
@@ -2555,6 +2566,27 @@ mod tests {
                 assert_eq!(real, std::path::Path::new(w), "{w} is not its real path");
             }
         }
+    }
+
+    #[test]
+    fn srt_binds_the_mode_file_in_with_the_one_policy_it_belongs_to() {
+        let args = a(&["pi", "--boundary", "srt"]);
+        let bound = |policy: &str, regular: bool, mode: bool| {
+            let mut i = inputs(&args);
+            i.policy = policy.into();
+            i.policy_regular = regular;
+            let p = build_with(&i, mode).unwrap();
+            let s: serde_json::Value =
+                serde_json::from_str(p.srt_settings.as_deref().unwrap()).unwrap();
+            s["filesystem"]["allowRead"]
+                .as_array()
+                .unwrap()
+                .contains(&json!({"path": "/home/u/.derm/mode.json", "literal": true}))
+        };
+        assert!(bound("/home/u/.derm/policy.json", true, true));
+        assert!(!bound("/home/u/.derm/policy.json", true, false));
+        assert!(!bound("/home/u/.derm/policy.json", false, true));
+        assert!(!bound("/home/u/.derm/other.json", true, true));
     }
 
     #[test]
