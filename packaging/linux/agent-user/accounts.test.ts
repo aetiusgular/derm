@@ -302,6 +302,47 @@ describe.skipIf(process.platform !== "linux")("agent accounts (Linux)", () => {
     expect(r.stdout).toContain("augenrules --load failed");
   });
 
+  // The two `always,io_uring` rules (telemetry T6) need the kernel's io_uring
+  // audit list: AUDIT_FILTER_URING_EXIT is in include/uapi/linux/audit.h at
+  // v5.16 and not at v5.15, whose kernel/auditfilter.c answers EINVAL to a
+  // list it does not know; and an auditctl built --with-io_uring
+  // (audit-userspace configure.ac). Without either only those rules are
+  // missing, and no file in rules.d is at fault.
+  it("step 12 names the kernel and auditctl, not the person's files, when only the io_uring rules did not load", () => {
+    const text = readFileSync(join(dir, "install-account.sh"), "utf8");
+    const m = /# step-12-load: begin\n([\s\S]*?)\n\s*# step-12-load: end/.exec(text);
+    const t = mkdtempSync(join(tmpdir(), "step12-uring-"));
+    const plain = "-a always,exit -F arch=b64 -S openat -F uid=4242 -F key=a";
+    const uring = [
+      "-a always,io_uring -S openat,openat2,renameat,unlinkat,symlinkat,linkat -F uid=4242 -k derm_write",
+      "-a always,io_uring -S connect -F uid=4242 -k derm_net",
+    ];
+    writeFileSync(join(t, "rules"), [plain, ...uring, ""].join("\n"));
+    writeFileSync(join(t, "aug"), "#!/bin/sh\necho 'Error sending add rule data request (Invalid argument)' >&2\nexit 1\n", { mode: 0o755 });
+    const run = (loaded: string[]) => {
+      writeFileSync(join(t, "ctl"), `#!/bin/sh\n${loaded.map((l) => `echo '${l}'`).join("\n")}\n:\n`, { mode: 0o755 });
+      const r = spawnSync("bash", ["-c", `set -euo pipefail; uname() { echo 5.15.0-105-generic; }; AUGENRULES=${t}/aug AUDITCTL=${t}/ctl AUDIT_DIR=${t} audit_file=${t}/rules acct_uid=4242\n${m![1]}\necho STEP-12-END`], { encoding: "utf8" });
+      expect(r.stdout, r.stderr).toContain("STEP-12-END");
+      return r.stdout;
+    };
+    // Only the io_uring rules are missing: the need is named, no file is blamed.
+    let out = run([plain]);
+    expect(out).toContain("only 1 of this account's 3 audit rules are loaded");
+    expect(out).toContain("Invalid argument");
+    expect(out).toMatch(/2 of the missing rules are for io_uring.*Linux 5\.16 or later \(this is 5\.15\.0-105-generic\).*auditctl/);
+    expect(out).not.toContain("fix those lines' files");
+    // Another rule is missing too: its file is still named.
+    out = run([]);
+    expect(out).toContain("2 of the missing rules are for io_uring");
+    expect(out).toContain("fix those lines' files");
+    // Only another rule is missing: as before.
+    out = run(uring);
+    expect(out).not.toContain("are for io_uring");
+    expect(out).toContain("fix those lines' files");
+    // All loaded.
+    expect(run([plain, ...uring])).toContain("this account's 3 audit rules are loaded");
+  });
+
   // G4: the undo takes the account's own policy files, and with the last
   // account only the folders of /etc the install made, and only if empty.
   it("step 4c removes what derm wrote for driven chats and nothing of a company's", () => {
