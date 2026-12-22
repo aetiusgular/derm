@@ -30,14 +30,14 @@
 use crate::command::head_commands;
 
 /// Programs whose every operand is written, removed or changed.
-const CHANGE: &[&str] = &[
+pub(crate) const CHANGE: &[&str] = &[
     "rm", "rmdir", "unlink", "shred", "chmod", "chown", "chgrp", "truncate", "tee",
 ];
 /// Programs that write only their last operand (or `-t`'s folder); the
 /// others are read.
-const COPY: &[&str] = &["cp", "ln", "install"];
+pub(crate) const COPY: &[&str] = &["cp", "ln", "install"];
 /// Disk tools: a filesystem, a partition table or a wipe on what they name.
-const DISK: &[&str] = &[
+pub(crate) const DISK: &[&str] = &[
     "mkfs",
     "mkfs.bfs",
     "mkfs.btrfs",

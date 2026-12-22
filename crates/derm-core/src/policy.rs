@@ -65,6 +65,11 @@ pub struct PolicyFile {
     /// paths are control files beside [`CONTROL_PATHS`]. Set by the loader.
     #[serde(skip)]
     pub own_paths: OwnPaths,
+    /// The open mode is on for this policy (`~/.derm/mode.json`): the gate
+    /// asks [`crate::open::evaluate_open`], not [`evaluate`]. Set by the
+    /// loader, never by this file.
+    #[serde(skip)]
+    pub open: bool,
     #[serde(default)]
     pub servers: Vec<String>,
     #[serde(default)]
@@ -116,7 +121,7 @@ impl OwnPaths {
 
     /// The path in `text` that is one of these, if any. A file also counts
     /// by its last folder and name, as a relative path gives it.
-    fn named_in<'a>(&'a self, text: &str) -> Option<&'a str> {
+    pub(crate) fn named_in<'a>(&'a self, text: &str) -> Option<&'a str> {
         let name = |c: char| c.is_alphanumeric() || matches!(c, '_' | '-' | '.');
         let whole = |path: &str, folder: bool| {
             text.match_indices(path).any(|(i, _)| {
@@ -180,6 +185,30 @@ impl AsksFile {
     }
 }
 
+/// `~/.derm/mode.json`: the open mode, beside a policy of the open preset.
+/// Its keys and values are these and no other.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ModeFile {
+    pub version: u32,
+    pub mode: Mode,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Mode {
+    Open,
+}
+
+impl ModeFile {
+    /// `None` for anything but a valid version 1 file.
+    pub fn parse(text: &str) -> Option<ModeFile> {
+        serde_json::from_str::<ModeFile>(text)
+            .ok()
+            .filter(|f| f.version == 1)
+    }
+}
+
 impl Default for PolicyFile {
     fn default() -> Self {
         Self {
@@ -187,6 +216,7 @@ impl Default for PolicyFile {
             ask_timeout_seconds: default_ask_timeout(),
             ask_fallback: AskFallback::Refuse,
             own_paths: OwnPaths::default(),
+            open: false,
             servers: Vec::new(),
             rules: Vec::new(),
         }
@@ -1743,6 +1773,17 @@ fn safe_label(text: &str) -> String {
 /// `bash` ask of no higher rank gave. The reason never holds the input text.
 /// `Ask` times out to `Deny` in the caller.
 pub fn evaluate(policy: &PolicyFile, call: &Call) -> Decision {
+    evaluate_in(policy, call, None)
+}
+
+/// [`evaluate`], or with `open` the open mode's answer
+/// ([`crate::open::evaluate_open`]): the same rules first, then the open
+/// mode's own reading of the steps an allow passes.
+pub(crate) fn evaluate_in(
+    policy: &PolicyFile,
+    call: &Call,
+    open: Option<&crate::open::Run>,
+) -> Decision {
     let normalized = normalize_tool_name_for(&call.tool, &policy.servers, &call.harness);
     let decide =
         |action: Action, step: Step<'_>, why: String| decision(&normalized, action, step, why);
@@ -1755,6 +1796,26 @@ pub fn evaluate(policy: &PolicyFile, call: &Call) -> Decision {
     let escaped = decoded != call.input_text;
     let plain = decoded.is_ascii() && !escaped;
     let folded = fold_text(&decoded);
+    let steps = |normalized: &str, reason: String| match open {
+        None => allow_steps(
+            &policy.own_paths,
+            normalized,
+            &folded,
+            plain,
+            escaped,
+            &decoded,
+            reason,
+        ),
+        Some(run) => run.steps(
+            &policy.own_paths,
+            normalized,
+            &folded,
+            plain,
+            escaped,
+            &decoded,
+            reason,
+        ),
+    };
     if let Some(key) = reject_hit(&folded) {
         return decide(
             Action::Deny,
@@ -1884,15 +1945,7 @@ pub fn evaluate(policy: &PolicyFile, call: &Call) -> Decision {
         if narrow_ask.is_some_and(|n| !(n.tool == "bash" && rank_of(rule) >= rank_of(n))) {
             return asked;
         }
-        let d = allow_steps(
-            &policy.own_paths,
-            &normalized,
-            &folded,
-            plain,
-            escaped,
-            &decoded,
-            crate::command::command_reason(&words_of(rule)),
-        );
+        let d = steps(&normalized, crate::command::command_reason(&words_of(rule)));
         if d.action == Action::Allow {
             d
         } else {
@@ -1922,36 +1975,48 @@ pub fn evaluate(policy: &PolicyFile, call: &Call) -> Decision {
         );
         matches.push((rank, rule));
     }
-    let Some(top) = matches.iter().map(|(rank, _)| *rank).max() else {
-        return widen(
-            decide(Action::Ask, Step::NoRule, "no rule".to_string()),
-            None,
-        );
-    };
-    let winners: Vec<&Rule> = matches
-        .iter()
-        .filter(|(rank, _)| *rank == top)
-        .map(|(_, rule)| *rule)
-        .collect();
-    let Some(winner) = winners
-        .iter()
-        .copied()
-        .max_by_key(|rule| restrictiveness(rule.action))
-    else {
-        return widen(
-            decide(Action::Ask, Step::NoRule, "no rule".to_string()),
-            None,
-        );
-    };
-    if winner.action == Action::Ask && winner.tool == "bash" {
-        return widen(
-            decide(Action::Ask, Step::ToolRule, rule_reason(winner)),
-            Some(top),
-        );
+    // The open mode runs a tool no rule names and records it; what the
+    // person's other rules ask still asks, below.
+    let no_rule = open.filter(|_| matches.is_empty());
+    if let Some(run) = no_rule {
+        run.record("no rule");
     }
-    if winner.action != Action::Allow {
-        return decide(winner.action, Step::ToolRule, rule_reason(winner));
-    }
+    let (winners, reason) = if no_rule.is_some() {
+        (Vec::new(), "no rule".to_string())
+    } else {
+        let Some(top) = matches.iter().map(|(rank, _)| *rank).max() else {
+            return widen(
+                decide(Action::Ask, Step::NoRule, "no rule".to_string()),
+                None,
+            );
+        };
+        let winners: Vec<&Rule> = matches
+            .iter()
+            .filter(|(rank, _)| *rank == top)
+            .map(|(_, rule)| *rule)
+            .collect();
+        let Some(winner) = winners
+            .iter()
+            .copied()
+            .max_by_key(|rule| restrictiveness(rule.action))
+        else {
+            return widen(
+                decide(Action::Ask, Step::NoRule, "no rule".to_string()),
+                None,
+            );
+        };
+        if winner.action == Action::Ask && winner.tool == "bash" {
+            return widen(
+                decide(Action::Ask, Step::ToolRule, rule_reason(winner)),
+                Some(top),
+            );
+        }
+        if winner.action != Action::Allow {
+            return decide(winner.action, Step::ToolRule, rule_reason(winner));
+        }
+        let reason = rule_reason(winner);
+        (winners, reason)
+    };
     if let Some(r) = command_ask {
         let words = words_of(r);
         return decide(
@@ -1968,11 +2033,12 @@ pub fn evaluate(policy: &PolicyFile, call: &Call) -> Decision {
         );
     }
     if ambiguous {
-        return decide(
-            Action::Ask,
-            Step::AmbiguousServer,
-            "ambiguous server name: list the server in the policy's servers".to_string(),
-        );
+        let why = "ambiguous server name: list the server in the policy's servers";
+        match open {
+            // A rule on any of the names it could be was met above.
+            Some(run) => run.record(why),
+            None => return decide(Action::Ask, Step::AmbiguousServer, why.to_string()),
+        }
     }
     // Every tied `allow` must hold its pin: one changed description is enough
     // to ask (case 57).
@@ -1993,15 +2059,7 @@ pub fn evaluate(policy: &PolicyFile, call: &Call) -> Decision {
             );
         }
     }
-    allow_steps(
-        &policy.own_paths,
-        &normalized,
-        &folded,
-        plain,
-        escaped,
-        &decoded,
-        rule_reason(winner),
-    )
+    steps(&normalized, reason)
 }
 
 /// Step 7 for an allow that stands so far: control files, shell text the
@@ -2010,7 +2068,7 @@ pub fn evaluate(policy: &PolicyFile, call: &Call) -> Decision {
 /// ASCII character other than a letter, a digit or one of `_./:,+@%^` (not `-`: a folded dash can end option reading, G6R3-3): the
 /// splitters would read a blank, a quote, a `#` or nothing where bash reads a
 /// word character.
-fn char_fold_hides(text: &str) -> Option<char> {
+pub(crate) fn char_fold_hides(text: &str) -> Option<char> {
     let mut one = [0u8; 4];
     text.chars().filter(|c| !c.is_ascii()).find(|c| {
         let f = fold_text(c.encode_utf8(&mut one));
@@ -2199,7 +2257,7 @@ fn allow_steps(
 /// One answer: an ask or a deny carries its step's permission
 /// ([`permission_of`]), with the name first in the reason; an allow carries
 /// none.
-fn decision(normalized: &str, action: Action, step: Step<'_>, why: String) -> Decision {
+pub(crate) fn decision(normalized: &str, action: Action, step: Step<'_>, why: String) -> Decision {
     let permission = permission_of(step).filter(|_| action != Action::Allow);
     Decision {
         action,

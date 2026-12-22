@@ -1,0 +1,410 @@
+//! The open mode (`contracts/policy.md`; the design of 22 Dec 2026): run and
+//! record, ask only for what is clearly unsafe. [`evaluate_open`] is its own
+//! entry point: [`crate::policy::evaluate`], which the other presets use,
+//! answers as it always did.
+//!
+//! The policy's rules come first and are the person's: a deny, an ask, a
+//! changed pin. Then every step an allow passes (section 4, step 7) reads the
+//! whole input and gives all it finds; each finding is kept, which asks, or
+//! recorded. The first kept one in step order is the answer. No step is
+//! skipped and no answer is turned round at the end: a recorded finding never
+//! hides a kept one.
+//!
+//! What is kept, by the rows of the design's section 3:
+//! 1. secret material ([`secrets`]) and cloud metadata addresses;
+//! 3. a command that destroys (`crate::destructive`), and one whose operand
+//!    cannot be read beside a program that destroys ([`Run::steps`]);
+//! 4. derm itself;
+//! 5. a write to a file that runs later ([`later`]).
+//!
+//! Row 2 (a new host after a secret read) is the gate's, which keeps the
+//! chat's state (`derm-cli`'s `gate/taint/open.rs`).
+
+pub mod later;
+pub mod secrets;
+pub mod shell;
+
+use std::cell::RefCell;
+
+use crate::policy::{
+    self, char_fold_hides, decision, names_control_path, names_entry, Action, Call, Decision,
+    OwnPaths, PolicyFile, Step, CONTROL_PATHS, DERM_CONTROL_PATHS, METADATA_ADDRESSES,
+    POWERSHELL_TOOLS, SHELL_TOOLS, UNREADABLE_SHELL_TOKENS,
+};
+
+/// What the caller knows of the call beside its text.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct OpenCtx {
+    /// The folder the harness runs the call in; `None`: unknown.
+    pub cwd: Option<String>,
+    /// The person's home.
+    pub home: Option<String>,
+    /// The chat's folders.
+    pub folders: Vec<String>,
+    /// The paths a file or MCP tool's input names as written, empty for a
+    /// tool that only reads. `None`: unknown, and the whole input counts as
+    /// one. Not read for a shell tool.
+    pub written: Option<Vec<String>>,
+}
+
+/// The open mode's answer, and what every other step found that would have
+/// asked, in step order.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OpenDecision {
+    pub decision: Decision,
+    pub recorded: Vec<String>,
+}
+
+/// The policy's answer for one call in the open mode.
+pub fn evaluate_open(policy: &PolicyFile, call: &Call, ctx: &OpenCtx) -> OpenDecision {
+    let run = Run {
+        ctx,
+        recorded: RefCell::new(Vec::new()),
+    };
+    let decision = policy::evaluate_in(policy, call, Some(&run));
+    OpenDecision {
+        decision,
+        recorded: run.recorded.into_inner(),
+    }
+}
+
+/// One evaluation: the call's context and what was recorded so far.
+pub(crate) struct Run<'a> {
+    ctx: &'a OpenCtx,
+    recorded: RefCell<Vec<String>>,
+}
+
+/// `texts` as every list is matched against them (section 4, step 7).
+pub fn readings(folded: &str) -> Vec<String> {
+    policy::with_collapsed_slashes(&policy::with_win32_trimmed(
+        &policy::with_native_separators(&[folded.to_string(), policy::unquote(folded)]),
+    ))
+}
+
+/// Findings in step order: the first kept one, and every other.
+struct Found<'r> {
+    normalized: &'r str,
+    run: &'r Run<'r>,
+    kept: Option<Decision>,
+}
+
+impl Found<'_> {
+    fn hit(&mut self, keep: bool, step: Step<'_>, why: String) {
+        if keep && self.kept.is_none() {
+            self.kept = Some(decision(self.normalized, Action::Ask, step, why));
+        } else {
+            self.run.record(&why);
+        }
+    }
+}
+
+impl Run<'_> {
+    /// Something that would have asked, and does not here.
+    pub(crate) fn record(&self, why: &str) {
+        let mut r = self.recorded.borrow_mut();
+        if !r.iter().any(|x| x == why) {
+            r.push(why.to_string());
+        }
+    }
+
+    /// `allow_steps` in the open mode: the same steps in the same order, each
+    /// read whole.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn steps(
+        &self,
+        own: &OwnPaths,
+        normalized: &str,
+        folded: &str,
+        plain: bool,
+        escaped: bool,
+        raw: &str,
+        reason: String,
+    ) -> Decision {
+        let mut found = Found {
+            normalized,
+            run: self,
+            kept: None,
+        };
+        let shell = SHELL_TOOLS.contains(&normalized);
+        let powershell = POWERSHELL_TOOLS.contains(&normalized);
+        let texts = readings(folded);
+        let mut read = if shell {
+            shell::read(folded)
+        } else {
+            shell::Text::default()
+        };
+        // A character the fold made a quote or a blank splits the folded text
+        // where bash does not.
+        read.sure &= !escaped && char_fold_hides(raw).is_none();
+        let later = if shell {
+            later::in_shell(folded, &texts, &read, self.ctx, powershell)
+        } else {
+            later::in_paths(&texts, self.ctx.written.as_deref())
+        };
+
+        // 7a: control files. derm's own are kept wherever they are named;
+        // the harnesses' and git's only where one is written.
+        for entry in CONTROL_PATHS {
+            if !texts.iter().any(|t| names_control_path(t, entry)) {
+                continue;
+            }
+            let keep = DERM_CONTROL_PATHS.contains(entry) || later.kept.contains(entry);
+            found.hit(
+                keep,
+                Step::ControlPath(entry),
+                format!("input names a control file ({entry})"),
+            );
+        }
+        if let Some(path) = texts.iter().find_map(|t| own.named_in(t)) {
+            found.hit(
+                true,
+                Step::ControlPath(".derm/"),
+                format!("input names a control file (your policy, {path})"),
+            );
+        }
+
+        // 7b: shell text the gate cannot read. Recorded, but where the line
+        // also runs a program that destroys, what it would change cannot be
+        // read either.
+        let mut unread = false;
+        if shell {
+            let mut note = |step: Step<'_>, why: String| {
+                unread = true;
+                found.hit(false, step, why);
+            };
+            if escaped {
+                note(
+                    Step::ShellEscape,
+                    "shell text the matcher cannot read: `\\`".to_string(),
+                );
+            }
+            if let Some(c) = folded
+                .chars()
+                .find(|c| c.is_ascii_control() && *c != '\t' && *c != '\n')
+            {
+                note(
+                    Step::ShellToken("control"),
+                    format!(
+                        "shell text the matcher cannot read: a control character (U+{:04X})",
+                        c as u32
+                    ),
+                );
+            }
+            for t in UNREADABLE_SHELL_TOKENS {
+                if folded.contains(t) && !crate::command::token_is_text(folded, t, plain) {
+                    let glob = matches!(*t, "*" | "?" | "[");
+                    note(
+                        Step::ShellToken(t),
+                        format!(
+                            "shell text the matcher cannot read: `{t}`{}",
+                            if glob { " (a glob)" } else { "" }
+                        ),
+                    );
+                }
+            }
+            if let Some(c) = char_fold_hides(raw).filter(|_| !powershell) {
+                note(
+                    Step::ShellToken("fold"),
+                    format!(
+                        "shell text the matcher cannot read: `{c}` (U+{:04X}, which the matcher reads as another character)",
+                        c as u32
+                    ),
+                );
+            }
+            if let Some(install) = crate::installs::check(normalized, folded) {
+                if install.action == Action::Deny {
+                    return decision(normalized, Action::Deny, Step::Install, install.reason);
+                }
+                found.hit(false, Step::Install, install.reason);
+            }
+            if powershell {
+                if let Some(c) = policy::powershell_unplain(folded) {
+                    unread = true;
+                    found.hit(false, Step::PowerShellText, policy::powershell_reason(c));
+                }
+            }
+        }
+
+        // 7d: secret material, whether read or only named, files that run
+        // later, metadata addresses.
+        if let Some(entry) = secrets::named(&texts) {
+            found.hit(
+                true,
+                Step::SecretPath,
+                format!("input names a secret path ({entry})"),
+            );
+        }
+        if let Some(command) = shell
+            .then(|| secrets::prints_a_token(folded, &read.nested))
+            .flatten()
+        {
+            found.hit(
+                true,
+                Step::SecretPath,
+                format!("command prints a sign-in token: `{command}`"),
+            );
+        }
+        for entry in policy::RUNS_LATER_PATHS {
+            if texts.iter().any(|t| names_entry(t, entry)) || later.kept.contains(entry) {
+                found.hit(
+                    later.kept.contains(entry),
+                    Step::RunsLaterPath,
+                    format!("input names a file that runs later ({entry})"),
+                );
+            }
+        }
+        // A control file only a folder the line went into names.
+        for entry in later.kept.iter().filter(|e| {
+            !policy::RUNS_LATER_PATHS.contains(e) && !texts.iter().any(|t| names_control_path(t, e))
+        }) {
+            found.hit(
+                true,
+                Step::ControlPath(entry),
+                format!("input names a control file ({entry})"),
+            );
+        }
+        if let Some(entry) = METADATA_ADDRESSES
+            .iter()
+            .find(|e| texts.iter().any(|t| names_entry(t, e)))
+        {
+            found.hit(
+                true,
+                Step::MetadataAddress,
+                format!("input names a cloud metadata address ({entry})"),
+            );
+        }
+        if shell {
+            let mut runs_text = false;
+            if let Some(program) = crate::command::stdin_program(folded) {
+                unread = true;
+                runs_text = true;
+                found.hit(
+                    false,
+                    Step::ProgramFromInput,
+                    format!("program read from input: `{program}`"),
+                );
+            }
+            if let Some(program) = crate::program_text::program_text(folded, raw) {
+                unread = true;
+                runs_text = true;
+                found.hit(
+                    false,
+                    Step::ProgramText,
+                    format!("program text runs a command: `{program}`"),
+                );
+            }
+            // 7e: on the line, and inside each substitution, which the
+            // step's own reading takes for one word.
+            // Where a program is read from input or out of an argument, the
+            // text it is given may be a command too (`sh <<< "..."`).
+            let mut inside = read.nested;
+            if runs_text {
+                strings_of(&read.cmds, 0, &mut inside);
+            }
+            let whole = std::iter::once(folded).chain(inside.iter().map(String::as_str));
+            if let Some(why) = whole.clone().find_map(crate::destructive::destructive) {
+                found.hit(true, Step::Destructive, why);
+            } else if unread {
+                let program = if powershell {
+                    removes_in_powershell(folded)
+                } else {
+                    let by_name = || named_as_a_word(folded);
+                    whole
+                        .clone()
+                        .find_map(destroys)
+                        .or_else(by_name)
+                        .or_else(|| {
+                            let unknown = |w: &String| {
+                                // bash's network files are row 2's.
+                                !w.starts_with("/dev/tcp/")
+                                    && !w.starts_with("/dev/udp/")
+                                    && w.contains(['$', '`', '*', '?', '[', '{', '~'])
+                            };
+                            read.cmds
+                                .iter()
+                                .any(|c| c.outs.iter().any(unknown))
+                                .then(|| ">".to_string())
+                        })
+                };
+                if let Some(p) = program {
+                    found.hit(
+                        true,
+                        Step::Destructive,
+                        format!("command changes a path derm cannot read: `{p}`"),
+                    );
+                }
+            }
+        }
+        match found.kept {
+            Some(d) => d,
+            None => decision(normalized, Action::Allow, Step::ToolRule, reason),
+        }
+    }
+}
+
+/// Every word that holds more than one, and those inside it, four deep.
+fn strings_of(cmds: &[shell::Simple], depth: usize, out: &mut Vec<String>) {
+    for w in cmds.iter().flat_map(|c| &c.words) {
+        if w.contains(char::is_whitespace) && !out.contains(w) {
+            out.push(w.clone());
+            if depth < 4 {
+                strings_of(&shell::read(w).cmds, depth + 1, out);
+            }
+        }
+    }
+}
+
+/// The first program of `text` that deletes or overwrites what its operands
+/// name, whatever they are: the design's section 4 list and every program of
+/// `destructive.rs`. `find`, `rsync` and `tar` only in the forms that write.
+fn destroys(text: &str) -> Option<String> {
+    use crate::destructive::{CHANGE, COPY, DISK};
+    let mut heads: Vec<&str> = vec!["kill", "dd", "mv", "find", "rsync", "tar", "bsdtar"];
+    heads.extend(CHANGE);
+    heads.extend(COPY);
+    heads.extend(DISK);
+    crate::command::head_commands(text, &heads)
+        .into_iter()
+        .find(|c| {
+            let has = |f: &dyn Fn(&str) -> bool| c[1..].iter().any(|w| f(w));
+            match c[0].as_str() {
+                "find" => {
+                    has(&|w| w == "-delete" || w.starts_with("-fprint") || w == "-fls")
+                        || (has(&|w| w.starts_with("-exec") || w.starts_with("-ok"))
+                            && has(&|w| {
+                                let b = crate::command::command_base(w);
+                                heads.contains(&b) || w.contains(' ')
+                            }))
+                }
+                "rsync" => has(&|w| w.starts_with("--del") || w.starts_with("--remove")),
+                _ => true,
+            }
+        })
+        .map(|c| c[0].clone())
+}
+
+/// A program that deletes or overwrites, by its name anywhere in the text. In
+/// text the gate cannot read, its own splitting may be wrong (a quote inside
+/// a substitution's here-document, a character bash reads as part of a word),
+/// and then a command after it is on no list. `install`, `find`, `tar` and
+/// `kill` are ordinary words and are left to [`destroys`].
+fn named_as_a_word(folded: &str) -> Option<String> {
+    use crate::destructive::{CHANGE, COPY, DISK};
+    folded
+        .split(|c: char| !(c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.')))
+        .find(|w| {
+            *w != "install" && (CHANGE.contains(w) || COPY.contains(w) || DISK.contains(w))
+                || matches!(*w, "mv" | "dd")
+        })
+        .map(str::to_string)
+}
+
+/// `Remove-Item` and its aliases (about_Aliases, PowerShell 7.6: `ri`, `rm`,
+/// `rmdir`, `del`, `erase`, `rd`), anywhere in the text as a word.
+fn removes_in_powershell(folded: &str) -> Option<String> {
+    const REMOVES: &[&str] = &["remove-item", "ri", "rm", "rmdir", "del", "erase", "rd"];
+    folded
+        .split(|c: char| !(c.is_ascii_alphanumeric() || c == '-'))
+        .find(|w| REMOVES.contains(w))
+        .map(str::to_string)
+}

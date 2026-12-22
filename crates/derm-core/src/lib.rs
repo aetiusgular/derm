@@ -29,6 +29,9 @@ pub mod peer;
 pub mod platform;
 #[rustfmt::skip]
 mod fold_tables;
+// The open mode (design of 22 Dec 2026): its own entry point beside
+// `policy::evaluate`.
+pub mod open;
 pub mod policy;
 pub mod program_text;
 pub mod shell_text;
