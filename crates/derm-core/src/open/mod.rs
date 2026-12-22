@@ -74,6 +74,13 @@ pub(crate) struct Run<'a> {
     recorded: RefCell<Vec<String>>,
 }
 
+/// Strings read as commands of their own, at most.
+const MAX_STRINGS: usize = 256;
+
+/// Opening parentheses in text searched for a program read from input, at
+/// most.
+const MAX_GROUPS: usize = 2000;
+
 /// `texts` as every list is matched against them (section 4, step 7).
 pub fn readings(folded: &str) -> Vec<String> {
     policy::with_collapsed_slashes(&policy::with_win32_trimmed(
@@ -275,7 +282,17 @@ impl Run<'_> {
         }
         if shell {
             let mut runs_text = false;
-            if let Some(program) = crate::command::stdin_program(folded) {
+            // That step's time grows with the square of the groups it is in.
+            // The other presets ask before it; here it would hold the call.
+            if folded.matches('(').count() > MAX_GROUPS {
+                unread = true;
+                runs_text = true;
+                found.hit(
+                    false,
+                    Step::ProgramFromInput,
+                    "more groups than derm looks for a program read from input in".to_string(),
+                );
+            } else if let Some(program) = crate::command::stdin_program(folded) {
                 unread = true;
                 runs_text = true;
                 found.hit(
@@ -345,6 +362,10 @@ impl Run<'_> {
 /// Every word that holds more than one, and those inside it, four deep.
 fn strings_of(cmds: &[shell::Simple], depth: usize, out: &mut Vec<String>) {
     for w in cmds.iter().flat_map(|c| &c.words) {
+        // Past this many the rest is on the line for the word search.
+        if out.len() >= MAX_STRINGS {
+            return;
+        }
         if w.contains(char::is_whitespace) && !out.contains(w) {
             out.push(w.clone());
             if depth < 4 {

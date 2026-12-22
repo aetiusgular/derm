@@ -124,6 +124,8 @@ const SINKS: &[&str] = &[
     "crontab",
     "make",
 ];
+/// A folder's name built from more `cd`s than this starts again at the next.
+const MAX_AT: usize = 1024;
 const RESERVED: &[&str] = &[
     "if", "then", "else", "elif", "do", "while", "until", "!", "{", "time",
 ];
@@ -330,25 +332,24 @@ fn reads_only(c: &Simple, powershell: bool) -> bool {
     }
 }
 
-/// Whether something in the command's pipeline after it runs or acts on what
-/// it prints.
-fn feeds_a_sink(cmds: &[Simple], i: usize) -> bool {
-    cmds[i + 1..]
-        .iter()
-        .filter(|c| c.pipeline == cmds[i].pipeline && !c.comment)
-        .any(|c| {
-            let sink = |w: &String| {
-                let b = command_base(w);
-                SINKS.contains(&b) || b.starts_with("python") || b.starts_with("pypy")
-            };
+/// By pipeline, the last command that runs or acts on what it is given: what
+/// a command before it prints is fed to it.
+fn sinks(cmds: &[Simple]) -> std::collections::HashMap<usize, usize> {
+    let sink = |w: &String| {
+        let b = command_base(w);
+        SINKS.contains(&b) || b.starts_with("python") || b.starts_with("pypy")
+    };
+    cmds.iter()
+        .enumerate()
+        .filter(|(_, c)| {
             // Past a wrapper (`sudo sh`) the program is a later word.
-            c.words.first().is_some_and(sink)
-                || (!c
-                    .words
-                    .first()
-                    .is_some_and(|w| READERS.contains(&w.as_str()))
-                    && c.words.iter().any(sink))
+            let reader = |w: &String| READERS.contains(&w.as_str());
+            !c.comment
+                && (c.words.first().is_some_and(sink)
+                    || (!c.words.first().is_some_and(reader) && c.words.iter().any(sink)))
         })
+        .map(|(i, c)| (c.pipeline, i))
+        .collect()
 }
 
 /// What a shell call writes. `texts` are the whole input's readings. A path
@@ -387,16 +388,17 @@ pub(super) fn in_shell(
     // Where this reading may split the text wrongly nothing is known to read.
     let stand = text.sure && names_stand(folded, cmds);
     let quiet = |c: &Simple| c.outs.iter().all(|o| o == "/dev/null");
-    let reads = |i: usize| stand && reads_only(&cmds[i], powershell) && !feeds_a_sink(cmds, i);
+    let sinks = sinks(cmds);
+    let fed_on = |i: usize| sinks.get(&cmds[i].pipeline).is_some_and(|s| *s > i);
+    let reads = |i: usize| stand && reads_only(&cmds[i], powershell) && !fed_on(i);
     // Every command of the line reads, or does nothing to a file.
-    let line_reads = || {
-        cmds.iter().enumerate().all(|(i, c)| {
+    let line_reads = stand
+        && cmds.iter().enumerate().all(|(i, c)| {
             let w = command_words(c);
             let idle = w.iter().all(|w| assignment(w).is_some())
                 || w.first().is_some_and(|w| NEUTRAL.contains(&w.as_str()));
             quiet(c) && (idle || reads(i))
-        })
-    };
+        });
     let mut accounted: Vec<&'static str> = Vec::new();
     let mut at = start;
     for (i, c) in cmds.iter().enumerate() {
@@ -432,7 +434,7 @@ pub(super) fn in_shell(
                     false
                 } else if set || c.substituted {
                     // What it is used for is the rest of the line's to say.
-                    line_reads()
+                    line_reads
                 } else {
                     reads(i)
                 };
@@ -453,7 +455,9 @@ pub(super) fn in_shell(
         if matches!(head, "cd" | "pushd" | "set-location" | "sl") {
             if let Some(to) = w[1..].iter().find(|w| !w.starts_with('-')) {
                 at = Some(match &at {
-                    Some(at) if !to.starts_with(['/', '~', '$']) => format!("{at}/{to}"),
+                    Some(at) if at.len() < MAX_AT && !to.starts_with(['/', '~', '$']) => {
+                        format!("{at}/{to}")
+                    }
                     _ => to.clone(),
                 });
             }

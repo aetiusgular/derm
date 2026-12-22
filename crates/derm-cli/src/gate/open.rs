@@ -244,7 +244,8 @@ fn linked_words(text: &str, base: Option<&Path>, homes: &[PathBuf]) -> Vec<(Stri
         }
         if matches!(c.words.first().map(String::as_str), Some("cd" | "pushd")) {
             if let (Some(to), Some(from)) = (c.words.get(1), &at) {
-                at = Some(from.join(to));
+                let next = from.join(to);
+                at = (next.as_os_str().len() <= MAX_PATH).then_some(next);
             }
         }
     }
@@ -263,10 +264,15 @@ pub fn reads_a_secret(call: &GateCall, normalized: &str, env: &Env) -> bool {
         let mut read = shell::read(&folded);
         read.sure &= raw.is_ascii();
         let linked = linked_words(&raw, base, &homes);
-        return secrets::prints_a_token(&folded, &read.nested).is_some()
-            || secrets::read_by(&read, &|w| {
-                is_named(w) || linked.iter().any(|(l, _)| l == w)
-            });
+        if secrets::prints_a_token(&folded, &read.nested).is_some() {
+            return true;
+        }
+        if linked.is_empty() && secrets::named(&readings(&folded)).is_none() {
+            return false;
+        }
+        return secrets::read_by(&read, &|w| {
+            is_named(w) || linked.iter().any(|(l, _)| l == w)
+        });
     }
     if super::taint::facts::WRITERS.contains(&normalized) {
         return false;

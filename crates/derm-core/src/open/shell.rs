@@ -10,6 +10,9 @@ use crate::shell_text::segments;
 /// Substitutions and groups read into, at most; deeper text stays in the word
 /// that holds it.
 const MAX_DEPTH: usize = 12;
+/// Characters of substitutions kept as text of their own, at most: one inside
+/// another is kept again. Past it the reading is not sure.
+const MAX_NESTED: usize = 64 * 1024;
 
 /// One simple command.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -45,6 +48,8 @@ struct Reader {
     /// The text inside each substitution.
     nested: Vec<String>,
     pipelines: usize,
+    /// The size of every substitution read.
+    held: usize,
     /// A quote or a substitution ran to the end of the text.
     open: bool,
 }
@@ -120,7 +125,10 @@ impl Reader {
         let text: String = self.chars[inner..self.i.min(self.chars.len())]
             .iter()
             .collect();
-        self.nested.push(text);
+        self.held += text.len();
+        if self.held <= MAX_NESTED {
+            self.nested.push(text);
+        }
         self.i = (self.i + 1).min(self.chars.len());
         o.word.extend(&self.chars[from..self.i]);
         o.in_word = true;
@@ -330,12 +338,13 @@ pub fn read(text: &str) -> Text {
             out: Vec::new(),
             nested: Vec::new(),
             pipelines: base,
+            held: 0,
             open: false,
         };
         r.list(None, false, None, 0);
         // A closer with no opener ends nothing at the top.
         base = r.pipelines + 1;
-        open |= r.open && n == 0;
+        open |= (r.open && n == 0) || r.held > MAX_NESTED;
         out.append(&mut r.out);
         nested.append(&mut r.nested);
     }
