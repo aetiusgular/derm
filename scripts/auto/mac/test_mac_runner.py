@@ -10,6 +10,7 @@ scripts/auto/ci/mac-runner.sh for GitHub's macOS runner, and in the research
 note's list of Mac-only checks (auto_G2a_P1b.md).
 """
 
+import ctypes
 import os
 import pty
 import re
@@ -1706,7 +1707,13 @@ class Bridge(unittest.TestCase):
             ),
             "sudo": '#!/bin/sh\n[ "$1" = -n ] && shift\n[ "$1" = -u ] && shift 2\nexec "$@"\n',
             "dscl": f'#!/bin/sh\ncase "$*" in *NFSHomeDirectory*) echo "NFSHomeDirectory: {self.home}" ;; esac\nexit 0\n',
-            "id": '#!/bin/sh\n[ "$1" = -u ] && [ "${2-}" = derm-runner ] && { echo 1234; exit 0; }\nexec /usr/bin/id "$@"\n',
+            "id": (
+                '#!/bin/sh\n[ "$1" = -u ] && [ "${2-}" = derm-runner ] && { echo 1234; exit 0; }\n'
+                # Apple's id -A (shell_cmds id/id.c): derm-runner's audit
+                # session, as over the runner's SSH, unless a test names another.
+                '[ "$1" = -A ] && { printf "auid=%s\\nmask.success=0x0\\nasid=100042\\n" "${FAKE_AUID-1234}"; exit 0; }\n'
+                'exec /usr/bin/id "$@"\n'
+            ),
             "sw_vers": "#!/bin/sh\necho 27.2.1\n",
             # BSD stat -f (a format); Linux's -f reads the file system, whose
             # free counts change under the run.
@@ -2201,6 +2208,177 @@ class Bridge(unittest.TestCase):
         # The rig's auto-mac kills a step at STEP_LIMIT = 900 s (lane/auto-tests
         # scripts/auto/lib/autolib/mac.py); mac-run's own checks come first.
         self.assertLessEqual(wait + 60, 900)
+
+    # Option D (Tony, 22 Dec 2026): the step started by hand, from a Terminal
+    # at the Mac, whose audit user is the person there (501 here), not
+    # derm-runner (1234). derm's root copy refuses unless SUDO_USER is the
+    # audit user (root_cmd.rs person()), so the work gets a new audit session
+    # of derm-runner's.
+    def by_hand(self, floor="0", fda=True):
+        self.audit = self.d / "audit-calls"
+        perl = self.bin / "audit-perl"
+        # A stand-in for /usr/bin/perl in open_session alone: Linux has no
+        # setaudit_addr. It says which command it got, and from there on the
+        # audit user is derm-runner's, unless FAKE_AUDIT names the call (1,
+        # 2) that the kernel refuses. The real call runs in mac-runner.sh.
+        perl.write_text(
+            '#!/bin/sh\n[ "$1" = -e ] || exit 99\nshift 2\n'
+            f'echo "$1 $2" >>"{self.audit}"\n'
+            f'n=$(grep -c "" "{self.audit}")\n'
+            'if [ "${FAKE_AUDIT-}" = "$n" ]; then echo "setaudit_addr: Invalid argument" >&2; else FAKE_AUID=1234; export FAKE_AUID; fi\n'
+            'exec "$@"\n'
+        )
+        perl.chmod(0o755)
+        tcc = self.d / "TCC.db"
+        if fda:
+            tcc.write_text("x")
+        if floor is not None:
+            (self.lib / "floor-gb").write_text(f"{floor}\n")
+        text = self.step.read_text()
+        for name, value in (("AUDIT_PERL", perl), ("TCC_DB", tcc), ("SPACE", self.d)):
+            text, n = re.subn(rf"(?m)^{name}=.*$", f"{name}={value}", text)
+            self.assertEqual(n, 1, name)
+        self.step.write_text(text)
+
+    def test_d_by_hand_the_work_runs_in_an_audit_session_of_derm_runners(self):
+        self.by_hand()
+        z, size, sha = bridge_bundle(self.d)
+        self.write_pin(size, sha)
+        rc, out = self.run_step(FAKE_ZIP=z, FAKE_AUID="501")
+        self.assertEqual(rc, 0, out)
+        res = self.result.read_text()
+        self.assertIn("\naudit user: 1234 (derm-runner is 1234)\nFull Disk Access: yes\n", res)
+        self.assertTrue(res.endswith("exit 0; inventory: equal)\n"), res)
+        self.assertIn("started by hand (audit user 501)", out)
+        self.assertIn("Full Disk Access in the new session: yes", out)
+        # Two sessions: the look before anything starts, and the work.
+        calls = self.audit.read_text().splitlines()
+        self.assertEqual(len(calls), 2, calls)
+        self.assertRegex(calls[1], rf"^/bin/sh {re.escape(str(self.tmp))}/derm-g2a-bridge\.\w+$")
+        self.assertFalse(self.lock.exists())
+        self.assertEqual(list(self.tmp.iterdir()), [])
+
+    def test_d_over_ssh_nothing_changes_but_two_lines_in_the_record(self):
+        """No new session, no floor of its own (mac-run has it) and no stop
+        without Full Disk Access, which root over SSH never had."""
+        self.by_hand(floor="999999", fda=False)
+        z, size, sha = bridge_bundle(self.d)
+        self.write_pin(size, sha)
+        rc, out = self.run_step(FAKE_ZIP=z)
+        self.assertEqual(rc, 0, out)
+        self.assertFalse(self.audit.exists(), "a session was opened")
+        self.assertIn("\naudit user: 1234 (derm-runner is 1234)\nFull Disk Access: no\n", self.result.read_text())
+        self.assertNotIn("by hand", out)
+
+    def test_d_by_hand_without_full_disk_access_nothing_starts(self):
+        self.by_hand(fda=False)
+        self.write_pin(10, "a" * 64)
+        rc, out = self.run_step(FAKE_AUID="501")
+        self.assertEqual(rc, 64, out)
+        self.assertIn("Full Disk Access in the new session: no", out)
+        self.assertIn("refused: no Full Disk Access", out)
+        self.nothing_happened()
+
+    def test_d_a_session_the_kernel_refuses_stops_before_any_fetch(self):
+        self.by_hand()
+        self.write_pin(10, "a" * 64)
+        rc, out = self.run_step(FAKE_AUID="501", FAKE_AUDIT="1")
+        self.assertEqual(rc, 64, out)
+        self.assertIn("setaudit_addr: Invalid argument", out)
+        self.assertIn("refused: no audit session of derm-runner's", out)
+        self.nothing_happened()
+        # Refused at the work's own session: the work stops, and says so.
+        self.audit.unlink()
+        rc, out = self.run_step(FAKE_AUID="501", FAKE_AUDIT="2")
+        self.assertEqual(rc, 1, out)
+        self.assertIn("g2a-bridge: end: FAIL (the audit user is 501, not derm-runner's 1234)", out)
+        self.assertFalse(self.calls.exists(), "a fetch was made")
+        self.assertFalse(self.lock.exists())
+
+    def test_d_an_audit_user_that_is_nobodys_sign_in_is_refused(self):
+        self.by_hand()
+        self.write_pin(10, "a" * 64)
+        for auid in ("0", "-1", "4294967295", "", "x"):
+            with self.subTest(auid=auid):
+                rc, out = self.run_step(FAKE_AUID=auid)
+                self.assertEqual(rc, 64, out)
+                self.assertIn("refused: the audit user", out)
+                self.assertFalse(self.audit.exists(), "a session was opened")
+                self.nothing_happened()
+
+    def test_d_by_hand_the_floor_is_checked_as_mac_run_does(self):
+        self.by_hand(floor="999999")
+        self.write_pin(10, "a" * 64)
+        rc, out = self.run_step(FAKE_AUID="501")
+        self.assertEqual(rc, 64, out)
+        self.assertRegex(out, r"refused: \d+ GB free on \S+, below the floor of 999999 GB")
+        self.nothing_happened()
+        floor = self.lib / "floor-gb"
+        for text in ("x\n", "", "-1\n"):
+            with self.subTest(floor=text):
+                floor.write_text(text)
+                rc, out = self.run_step(FAKE_AUID="501")
+                self.assertEqual(rc, 64, out)
+                self.assertIn("holds no whole number of GB", out)
+                self.nothing_happened()
+        floor.write_text("0\n")
+        rc, out = self.run_step(FAKE_AUID="501", FAKE_OTHER=str(floor))
+        self.assertEqual(rc, 64, out)
+        self.assertIn(f"refused: {floor} is not root's alone", out)
+        self.assertFalse(self.audit.exists(), "a session was opened")
+        self.nothing_happened()
+
+    def test_d_the_session_can_only_be_derm_runners_and_only_this_step_opens_one(self):
+        text = BRIDGE.read_text()
+        code = "\n".join(x for x in text.splitlines() if not x.lstrip().startswith("#"))
+        body = re.search(r"(?m)^open_session\(\) \{\n(.*?)^\}$", text, re.S)[1]
+        # The name is in the program itself: no argument, variable or
+        # constant of the step names whose session it is.
+        self.assertEqual(re.findall(r"getpwnam\((.*?)\)", code), ['"derm-runner"'])
+        self.assertNotIn("$PERSON", body)
+        self.assertNotIn("ENV", body)
+        self.assertEqual(code.count("syscall("), 2, "getaudit_addr and setaudit_addr alone")
+        self.assertEqual(re.findall(r"syscall\((\d+)", body), ["357", "358"])
+        for f in [*HERE.glob("steps/*"), HERE / "mac-run", HERE / "block-body.sh", LIB]:
+            if f != BRIDGE:
+                self.assertNotRegex(f.read_text(), r"syscall|setaudit|open_session", f.name)
+
+    def test_d_the_struct_is_xnus_auditinfo_addr(self):
+        """xnu bsd/bsm/audit.h: auid, mask (2), termid (port, type, addr[4]),
+        asid, then the flags, 8 bytes aligned to 8."""
+
+        class Info(ctypes.Structure):
+            _fields_ = [
+                ("auid", ctypes.c_uint32),
+                ("mask", ctypes.c_uint32 * 2),
+                ("port", ctypes.c_int32),
+                ("type", ctypes.c_uint32),
+                ("addr", ctypes.c_uint32 * 4),
+                ("asid", ctypes.c_int32),
+                ("flags", ctypes.c_uint64),
+            ]
+
+        text = BRIDGE.read_text()
+        pack = re.search(r"\bpack\(.*?\);", text)[0][:-1]
+        got = subprocess.run(
+            ["perl", "-e", f'my ($uid, @mask) = (510, 7, 9); print unpack("H*", {pack})'], capture_output=True, text=True, timeout=30
+        )
+        # A new session (AU_ASSIGN_ASID, -1), AU_IPv4 (4) with no address, no flag.
+        want = Info(510, (7, 9), 0, 4, (0, 0, 0, 0), -1, 0)
+        self.assertEqual(got.stdout, bytes(want).hex(), got.stderr)
+        self.assertEqual(ctypes.sizeof(Info), 48)
+        self.assertIn('"\\0" x 48', text)
+
+    def test_d_ci_proves_the_session_with_the_real_calls(self):
+        ci = (HERE.parent / "ci/mac-runner.sh").read_text()
+        for w in (
+            "the step's own session: the audit user is derm-runner's",
+            "derm's person() refuses derm-runner's name in this script's session",
+            "derm's person() takes derm-runner in the step's session",
+            "a user who is not root opens no session",
+            "the step by hand, up to its fetch",
+        ):
+            self.assertIn(w, ci)
 
     def test_the_result_step_says_when_there_is_none_or_a_run_is_going(self):
         p = subprocess.run(["/bin/sh", str(self.rstep)], capture_output=True, text=True, timeout=30, env={"PATH": "/usr/bin:/bin"})
