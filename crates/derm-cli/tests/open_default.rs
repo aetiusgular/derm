@@ -594,6 +594,21 @@ fn no_text_holds_the_gate() {
     });
 }
 
+/// A text past any size a command has is refused by its size.
+#[test]
+fn a_huge_command_is_refused_before_it_is_read() {
+    let p = Person::open();
+    let event = json!({"session_id": "c", "permission_mode": "default",
+        "hook_event_name": "PreToolUse", "tool_name": "Bash", "tool_use_id": "t",
+        "tool_input": {"command": format!("echo {}", "ab ".repeat(7_000_000))}, "cwd": p.project});
+    let start = std::time::Instant::now();
+    let (_, out, _) = p.hook("claude-code", "pre", &event, &[]);
+    assert!(out.contains("deny"), "{out:.300}");
+    assert!(out.contains("too long"), "{out:.300}");
+    let took = start.elapsed();
+    assert!(took.as_secs() < 5, "{took:?}");
+}
+
 /// Every step that would have asked is named, on a refusal too, however many.
 #[test]
 fn the_record_names_every_step_on_a_refusal_too() {
