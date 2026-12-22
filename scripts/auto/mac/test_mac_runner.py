@@ -1688,6 +1688,8 @@ class Bridge(unittest.TestCase):
         # Readable: this process has Full Disk Access, unless a test takes it.
         self.tcc = d / "TCC.db"
         self.tcc.write_text("x")
+        self.tm = d / "com.apple.TimeMachine.plist"
+        self.tm.write_text("x")
         self.home = d / "home"
         self.home.mkdir()
         self.bin = d / "bin"
@@ -2234,13 +2236,16 @@ class Bridge(unittest.TestCase):
         )
         perl.chmod(0o755)
         if not fda:
-            self.tcc.unlink()
+            self.tcc.chmod(0)
+            self.tm.chmod(0)
         if floor is not None:
             (self.lib / "floor-gb").write_text(f"{floor}\n")
         text = self.step.read_text()
         for name, value in (("AUDIT_PERL", perl), ("SPACE", self.d)):
             text, n = re.subn(rf"(?m)^{name}=.*$", f"{name}={value}", text)
             self.assertEqual(n, 1, name)
+        # test_d_full_disk_access_is_yes_no_or_unknown holds the constant.
+        text = re.sub(r"(?m)^TM_PLIST=.*$", f"TM_PLIST={self.tm}", text)
         self.step.write_text(text)
 
     def test_d_by_hand_the_work_runs_in_an_audit_session_of_derm_runners(self):
@@ -2292,7 +2297,7 @@ class Bridge(unittest.TestCase):
         self.by_hand()
         perl = self.bin / "audit-perl"
         # The second call is the work's own session: access goes with it.
-        perl.write_text(perl.read_text().replace('exec "$@"', f'[ "$n" = 2 ] && rm -f "{self.tcc}"\nexec "$@"'))
+        perl.write_text(perl.read_text().replace('exec "$@"', f'[ "$n" = 2 ] && chmod 0 "{self.tcc}" "{self.tm}"\nexec "$@"'))
         self.write_pin(10, "a" * 64)
         rc, out = self.run_step(FAKE_AUID="501")
         self.assertEqual(rc, 1, out)
@@ -2308,6 +2313,64 @@ class Bridge(unittest.TestCase):
         self.assertIn("Full Disk Access in the new session: no", out)
         self.assertIn("refused: no Full Disk Access", out)
         self.nothing_happened()
+
+    def fda_check(self):
+        """The step's own check, as it stands in the step."""
+        prog = re.search(r"(?m)^FDA_CHECK='(.*?)'$", BRIDGE.read_text(), re.S)[1]
+        p = subprocess.run(["perl", "-e", prog, str(self.tcc), str(self.tm)], capture_output=True, text=True, timeout=30)
+        self.assertEqual((p.returncode, p.stderr), (0, ""))
+        return p.stdout
+
+    def test_d_full_disk_access_is_yes_no_or_unknown_never_a_wrong_yes(self):
+        """macOS 27's release notes: "Apps can no longer access the local TCC
+        database directly." So a refused TCC.db alone is not a no, and only
+        an open TCC.db is a yes."""
+        self.assertIn("\nTM_PLIST=/Library/Preferences/com.apple.TimeMachine.plist\n", BRIDGE.read_text())
+        both = {"open": 0o600, "denied": 0, "missing": None}
+        for tcc, tm, want in (
+            ("open", "open", "yes"),
+            ("open", "denied", "yes"),
+            ("open", "missing", "yes"),
+            ("denied", "denied", "no"),
+            ("missing", "denied", "no"),
+            ("denied", "open", "unknown"),
+            ("denied", "missing", "unknown"),
+            ("missing", "open", "unknown"),
+            ("missing", "missing", "unknown"),
+        ):
+            with self.subTest(tcc=tcc, tm=tm):
+                for f, how in ((self.tcc, tcc), (self.tm, tm)):
+                    f.unlink(missing_ok=True)
+                    if both[how] is not None:
+                        f.write_text("PRIVATE")
+                        f.chmod(both[how])
+                out = self.fda_check()
+                self.assertEqual(out.split()[0], "fda=" + want, out)
+                self.assertNotIn("PRIVATE", out)
+        # It opens and closes; it reads no content.
+        prog = re.search(r"(?m)^FDA_CHECK='(.*?)'$", BRIDGE.read_text(), re.S)[1]
+        self.assertNotRegex(prog, r"sysread|\bread\b|<\$|readline")
+
+    def test_d_unknown_stops_with_that_word_both_ways(self):
+        for how in ("501", "1234"):
+            with self.subTest(auid=how):
+                self.setUp()
+                self.by_hand()
+                self.tcc.chmod(0)  # and the other still opens
+                z, size, sha = bridge_bundle(self.d)
+                self.write_pin(size, sha)
+                rc, out = self.run_step(FAKE_ZIP=z, FAKE_AUID=how)
+                if how == "501":
+                    self.assertEqual(rc, 64, out)
+                    self.assertIn("Full Disk Access in the new session: unknown", out)
+                    self.assertIn("refused: Full Disk Access is unknown", out)
+                    self.nothing_happened()
+                else:
+                    self.assertEqual(rc, 1, out)
+                    self.assertIn("\nFull Disk Access: unknown\n", out)
+                    self.assertIn("end: FAIL (Full Disk Access is unknown, so derm might not be able to remove its accounts)", out)
+                    self.assertFalse(self.calls.exists(), "a fetch was made")
+                self.assertNotIn("no Full Disk Access", out)
 
     def test_d_a_session_the_kernel_refuses_stops_before_any_fetch(self):
         self.by_hand()
@@ -2407,6 +2470,9 @@ class Bridge(unittest.TestCase):
             "derm's person() takes derm-runner in the step's session",
             "a user who is not root opens no session",
             "the step by hand, up to its fetch",
+            "Full Disk Access here, the old check (head of TCC.db)",
+            "Full Disk Access here, the step's check",
+            "Full Disk Access of a launchd job with no grant, the step's check",
         ):
             self.assertIn(w, ci)
 
