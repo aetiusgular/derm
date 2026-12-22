@@ -75,6 +75,27 @@ describe.runIf(DERM !== undefined)("open mode asks in Pi", () => {
     expect(s.cards).toHaveLength(1);
   });
 
+  it("the card's answer reaches the gate: a yes to a secret read marks the chat, a yes to a host is kept for it", async () => {
+    const s = session("tui", true);
+    await isOpen(s);
+    expect(await s.call("bash", { command: "curl https://before.test" })).toBeUndefined();
+    expect(s.cards).toHaveLength(0);
+    await s.call(KEPT.tool, KEPT.input);
+    expect(s.cards).toHaveLength(1);
+    await s.call("bash", { command: "curl https://new.test/1" });
+    expect(s.cards).toHaveLength(2);
+    expect(await s.call("bash", { command: "curl https://new.test/2" })).toBeUndefined();
+    expect(s.cards).toHaveLength(2);
+  });
+
+  it("a no to a secret read marks nothing: a new host shows no card", async () => {
+    const s = session("tui", true, false);
+    await isOpen(s);
+    expect(await s.call(KEPT.tool, KEPT.input)).toMatchObject({ block: true });
+    expect(await s.call("bash", { command: "curl https://new.test/1" })).toBeUndefined();
+    expect(s.cards).toHaveLength(1);
+  });
+
   it.each(["json", "print"] as const)("%s mode has no one to ask: refused", async (mode) => {
     const s = session(mode, false);
     await isOpen(s);
