@@ -1685,6 +1685,9 @@ class Bridge(unittest.TestCase):
         (self.at / "at.deny").write_text("")
         self.dropin = d / "sshd_config.d/100-derm.conf"
         self.dropin.parent.mkdir()
+        # Readable: this process has Full Disk Access, unless a test takes it.
+        self.tcc = d / "TCC.db"
+        self.tcc.write_text("x")
         self.home = d / "home"
         self.home.mkdir()
         self.bin = d / "bin"
@@ -1741,6 +1744,7 @@ class Bridge(unittest.TestCase):
             ("AT", self.at),
             ("DERM_SSHD", self.dropin),
             ("DERM_DIRS", '"' + " ".join(map(str, self.derm)) + '"'),
+            ("TCC_DB", self.tcc),
             ("API", "https://api.example.invalid"),
             ("ROOT_UID", os.getuid()),
             ("WAIT", 30),
@@ -2229,13 +2233,12 @@ class Bridge(unittest.TestCase):
             'exec "$@"\n'
         )
         perl.chmod(0o755)
-        tcc = self.d / "TCC.db"
-        if fda:
-            tcc.write_text("x")
+        if not fda:
+            self.tcc.unlink()
         if floor is not None:
             (self.lib / "floor-gb").write_text(f"{floor}\n")
         text = self.step.read_text()
-        for name, value in (("AUDIT_PERL", perl), ("TCC_DB", tcc), ("SPACE", self.d)):
+        for name, value in (("AUDIT_PERL", perl), ("SPACE", self.d)):
             text, n = re.subn(rf"(?m)^{name}=.*$", f"{name}={value}", text)
             self.assertEqual(n, 1, name)
         self.step.write_text(text)
@@ -2258,17 +2261,44 @@ class Bridge(unittest.TestCase):
         self.assertFalse(self.lock.exists())
         self.assertEqual(list(self.tmp.iterdir()), [])
 
-    def test_d_over_ssh_nothing_changes_but_two_lines_in_the_record(self):
-        """No new session, no floor of its own (mac-run has it) and no stop
-        without Full Disk Access, which root over SSH never had."""
-        self.by_hand(floor="999999", fda=False)
+    def test_d_over_ssh_with_full_disk_access_nothing_changes_but_two_lines(self):
+        """No new session and no floor of its own (mac-run has it)."""
+        self.by_hand(floor="999999")
         z, size, sha = bridge_bundle(self.d)
         self.write_pin(size, sha)
         rc, out = self.run_step(FAKE_ZIP=z)
         self.assertEqual(rc, 0, out)
         self.assertFalse(self.audit.exists(), "a session was opened")
-        self.assertIn("\naudit user: 1234 (derm-runner is 1234)\nFull Disk Access: no\n", self.result.read_text())
+        self.assertIn("\naudit user: 1234 (derm-runner is 1234)\nFull Disk Access: yes\n", self.result.read_text())
         self.assertNotIn("by hand", out)
+
+    def test_d_over_ssh_without_full_disk_access_nothing_is_fetched_or_installed(self):
+        """A run that cannot delete its accounts must not make them: that is
+        how derm-cim15 was left on 19 Dec (m-20261219-0700)."""
+        self.by_hand(fda=False)
+        z, size, sha = bridge_bundle(self.d)
+        self.write_pin(size, sha)
+        rc, out = self.run_step(FAKE_ZIP=z)
+        self.assertEqual(rc, 1, out)
+        self.assertIn("\nFull Disk Access: no\n", out)
+        self.assertIn("g2a-bridge: end: FAIL (no Full Disk Access, so derm could not remove its accounts)", out)
+        self.assertFalse(self.audit.exists(), "a session was opened")
+        self.assertFalse(self.calls.exists(), "a fetch was made")
+        self.assertFalse(Path(self.d, "tests-ran").exists(), "the tests ran")
+        self.assertEqual(list(self.work.iterdir()), [], "a work folder was made")
+        self.assertFalse(self.lock.exists(), "the lock is left")
+
+    def test_d_by_hand_access_lost_in_the_works_own_session_stops_it(self):
+        self.by_hand()
+        perl = self.bin / "audit-perl"
+        # The second call is the work's own session: access goes with it.
+        perl.write_text(perl.read_text().replace('exec "$@"', f'[ "$n" = 2 ] && rm -f "{self.tcc}"\nexec "$@"'))
+        self.write_pin(10, "a" * 64)
+        rc, out = self.run_step(FAKE_AUID="501")
+        self.assertEqual(rc, 1, out)
+        self.assertIn("Full Disk Access in the new session: yes", out)
+        self.assertIn("end: FAIL (no Full Disk Access, so derm could not remove its accounts)", out)
+        self.assertFalse(self.calls.exists(), "a fetch was made")
 
     def test_d_by_hand_without_full_disk_access_nothing_starts(self):
         self.by_hand(fda=False)
