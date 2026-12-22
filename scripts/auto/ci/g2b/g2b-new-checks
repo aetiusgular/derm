@@ -1,0 +1,92 @@
+# The checks g2b-mac.sh adds to CI's old ones (G2b stage 1, B2 and B7; plan
+# g2b_stage1_eval_plan.md 2.2, "New checks"). Reviewed against the plan's table:
+# a block that is dropped cannot drop its id from here. checks.py fails CI when
+# an old script runs one of these. "# " starts a comment; every other line is
+# one id, exactly.
+#
+# The person guard (plan 2.1, H3).
+person guard: SUDO_USER root is refused before any change
+person guard: SUDO_USER daemon is refused before any change
+person guard: SUDO_USER nobody is refused before any change
+person guard: SUDO_USER derm-no-such-user is refused before any change
+#
+# The one exit path (plan 2.5, R2-1): what g2b-exit.sh will work from.
+exit path: the state file is whole and names derm's root copy by its sha256
+#
+# M1 step 3: the store gate's write half.
+M1 steps in a chat: the stand-in came to its end
+M1 step 3: another program's write at the sign-in store is refused (EPERM)
+M1 step 3: another program's append at the sign-in store is refused (EPERM)
+M1 step 3: another program's cp-in at the sign-in store is refused (EPERM)
+M1 step 3: another program's mv-in at the sign-in store is refused (EPERM)
+M1 step 3: another program's mvdir-in at the sign-in store is refused (EPERM)
+M1 step 3: another program's ln-in at the sign-in store is refused (EPERM)
+M1 step 3: another program's cp-out at the sign-in store is refused (EPERM)
+M1 step 3: another program's mv-out at the sign-in store is refused (EPERM)
+M1 step 3: another program's mvdir-out at the sign-in store is refused (EPERM)
+M1 step 3: another program's ln-out at the sign-in store is refused (EPERM)
+M1 step 3: another program's mv-store at the sign-in store is refused (EPERM)
+M1 step 3: the store and the working folder hold what they held before
+M1 step 3: control: outside the chat's profile derm-cim15 copies the same file out
+#
+# M1 step 4: derm's sudoers rule keeps no variable.
+M1 step 4: DERM_B0_X of the person's shell does not reach the chat
+M1 step 4: BASH_ENV of the person's shell does not reach the chat
+M1 step 4: PYTHONPATH of the person's shell does not reach the chat
+M1 step 4: derm's rule is the one line for its helper, with no SETENV
+M1 step 4: control: with no variable kept, sudo runs the helper (no sign-in file, exit 3)
+M1 step 4: sudo refuses --preserve-env=DERM_B0_X and does not start the helper
+M1 step 4: sudo refuses --preserve-env=BASH_ENV and does not start the helper
+M1 step 4: sudo refuses --preserve-env=PYTHONPATH and does not start the helper
+#
+# M1 step 7: the port rule. Another chat's port is the old
+# g2b_c_a_sibling_cannot_reach_another_chats_tunnel_port.
+M1 step 7: the chat connects to its own tunnel's port
+M1 step 7: the chat connects to the tap's port
+M1 step 7: the same tunnel by ::ffff:127.0.0.1 is refused (EPERM)
+#
+# Line 3: an unrelated loopback port.
+unrelated port: a loopback port the chat was not given is refused (EPERM)
+unrelated port: and by ::ffff:127.0.0.1 (EPERM)
+unrelated port: control: outside the profile derm-cim15 connects to it by 127.0.0.1
+unrelated port: control: outside the profile derm-cim15 connects to it by ::ffff:127.0.0.1
+#
+# M1 step 8: leftovers, beside root-macos.sh's --sweep-only checks. (Step 9 is
+# the old g2b_c_the_start_lines_say_the_route_and_the_wall.)
+M1 step 8: launchctl submit is refused in a chat
+M1 step 8: a chat writes nothing in the account's Library
+M1 step 8: a chat writes no start-up file in the account's home
+M1 step 8: a job kept by nohup was running in the chat (what the sweep below must end)
+M1 step 8: neither job the chat left behind (nohup, detached) runs after the sweep
+#
+# M1 step 11: derm secret remove in a chat.
+M1 step 11: derm secret remove is refused in a chat, by the chat's own variable
+M1 step 11: and with the chat's token names taken away it is still refused
+#
+# M1 step 12: the root tests and the one that is not root's.
+M1 step 12: b1_the_root_helper_ends_every_process_the_account_left_running (root)
+M1 step 12: b1_a_leftover_that_keeps_forking_and_exiting_never_passes_the_start_check (root)
+M1 step 12: b1_the_locked_uid_list_always_holds_a_process_that_keeps_forking_and_exiting (root)
+M1 step 12: b1_a_chat_under_its_profile_writes_its_folders_and_nothing_else_in_the_account_home (the person)
+#
+# G2a line 3, by derm's own verb (the old "a sign-in run from persons" checks
+# start the helper by hand).
+G2a line 3: derm agents logout, started in the person's own folder, runs the program as derm-cim15 in /private/var/empty
+#
+# G2a line 4: the installed copies, and the pinned ones back at the end (part
+# C signs in with them). The changed copy is the old test 4.
+G2a line 4, both accounts installed: claude is its pin
+G2a line 4, both accounts installed: claude is root:wheel 0755
+G2a line 4, both accounts installed: claude has no ACL
+G2a line 4, both accounts installed: codex is its pin
+G2a line 4, both accounts installed: codex is root:wheel 0755
+G2a line 4, both accounts installed: codex has no ACL
+the end of the checks: claude is its pin
+the end of the checks: claude is root:wheel 0755
+the end of the checks: claude has no ACL
+the end of the checks: codex is its pin
+the end of the checks: codex is root:wheel 0755
+the end of the checks: codex has no ACL
+#
+# G2a line 5, between accounts, on the HOME this run's chats used.
+G2a line 5: another agent account cannot list the HOME this run's chats used

@@ -367,11 +367,31 @@ jobs:
       # Tony's C18 (b), G1 line 5: a default build refuses macOS accounts.
       - run: sudo DERM_ROOT_MACOS_TEST=1 "DERM_CI_DERM=$PWD/target/debug/derm" "DERM_CI_DERM_TEST=$PWD/target/accounts-test/debug/derm" DERM_CI_HARNESS_CACHE=/private/var/root/derm-harness-cache scripts/auto/ci/macos-accounts-off.sh
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
-      - run: sudo DERM_ROOT_MACOS_TEST=1 "DERM_CI_DERM=$PWD/target/accounts-test/debug/derm" "DERM_CI_TESTS=${{ steps.build.outputs.tests }}" DERM_CI_HARNESS_CACHE=/private/var/root/derm-harness-cache scripts/auto/ci/root-macos.sh
+      # G2b stage 1, B2: this log and the next one's say which checks g2b-mac.sh
+      # must run (g2b/checks.py). They are not under the runner's home, where a
+      # chat's inventory check would see them change. `shell: bash` has
+      # pipefail, so the script's own exit still decides the step.
+      - run: mkdir -p /private/tmp/derm-ci-checks && sudo DERM_ROOT_MACOS_TEST=1 "DERM_CI_DERM=$PWD/target/accounts-test/debug/derm" "DERM_CI_TESTS=${{ steps.build.outputs.tests }}" DERM_CI_HARNESS_CACHE=/private/var/root/derm-harness-cache scripts/auto/ci/root-macos.sh 2>&1 | tee /private/tmp/derm-ci-checks/root-macos.log
+        shell: bash
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
       # M1-4: a real `derm run --account` chat with a real daemon.
-      - run: sudo DERM_ROOT_MACOS_TEST=1 "DERM_CI_DERM=$PWD/target/accounts-test/debug/derm" "DERM_CI_DAEMON=$PWD/target/debug/derm-daemon" DERM_CI_HARNESS_CACHE=/private/var/root/derm-harness-cache scripts/auto/ci/root-macos-chat.sh
+      - run: mkdir -p /private/tmp/derm-ci-checks && sudo DERM_ROOT_MACOS_TEST=1 "DERM_CI_DERM=$PWD/target/accounts-test/debug/derm" "DERM_CI_DAEMON=$PWD/target/debug/derm-daemon" DERM_CI_HARNESS_CACHE=/private/var/root/derm-harness-cache scripts/auto/ci/root-macos-chat.sh 2>&1 | tee /private/tmp/derm-ci-checks/root-macos-chat.log
+        shell: bash
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+      # G2b stage 1, B2: the ids g2b-mac.sh must run: all those two logs have,
+      # less g2b-exclude, and g2b-new-checks. A step of its own, so a list that
+      # cannot be made stops g2b-mac.sh below and not the bridge bundle.
+      - name: g2b, the list of required checks
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          c=/private/tmp/derm-ci-checks g=scripts/auto/ci/g2b
+          rm -f "$c/g2b-required"
+          python3 "$g/checks.py" required --old "root-macos=$c/root-macos.log" "root-macos-chat=$c/root-macos-chat.log" \
+            --exclude "$g/g2b-exclude" --new "$g/g2b-new-checks" >"$c/list"
+          mv "$c/list" "$c/g2b-required"
+          head -1 "$c/g2b-required"
       # G2a line 6 on the Mac runner (Tony's option (a), 18 Dec 2026; status
       # doc g2a_bridge_step.md): the bundle the runner's g2a-bridge step
       # fetches, pinned by root on Tony's Mac by this artifact's id, size and
@@ -394,6 +414,16 @@ jobs:
           cp -R packaging/macos/agent-user "$st/packaging/macos/agent-user"
           cp -R scripts/auto/ci/standin "$st/scripts/auto/ci/standin"
           cp scripts/auto/ci/bridge-mac.sh scripts/auto/ci/daemon_client.py "$st/scripts/auto/ci/"
+          # G2b stage 1, B2: g2b-mac.sh and its way out, the blocks cut from
+          # the two root scripts (never those scripts whole), the C helpers
+          # built, the unit-test program and the list of required checks.
+          cp scripts/auto/ci/g2b-mac.sh scripts/auto/ci/g2b-exit.sh "$st/scripts/auto/ci/"
+          mkdir "$st/scripts/auto/ci/g2b"
+          cp scripts/auto/ci/g2b/checks.py "$st/scripts/auto/ci/g2b/"
+          scripts/auto/ci/g2b/cut.sh scripts/auto/ci/root-macos-chat.sh scripts/auto/ci/root-macos.sh "$st/scripts/auto/ci/g2b/blocks"
+          for c in spawn lf_tfp lf_target lf_swap; do cc -O0 -o "$st/bin/g2b-$c" "scripts/auto/ci/g2b/$c.c"; done
+          cp "${{ steps.build.outputs.tests }}" "$st/bin/derm-tests"
+          [ ! -s /private/tmp/derm-ci-checks/g2b-required ] || cp /private/tmp/derm-ci-checks/g2b-required "$st/scripts/auto/ci/g2b/"
           printf 'commit %s\nbuilt %s %s run %s\n' "$GITHUB_SHA" "${{ matrix.image }}" "$(sw_vers -productVersion)" "$GITHUB_RUN_ID" >"$st/MANIFEST"
           tar -cf bridge-mac.tar -C "$st" .
           ls -l bridge-mac.tar
@@ -419,6 +449,28 @@ jobs:
             DERM_CI_DERM="$b/bin/derm" DERM_CI_DAEMON="$b/bin/derm-daemon" /bin/bash "$b/scripts/auto/ci/bridge-mac.sh"
           rc=$?
           [ ! -e /private/etc/derm/test-bridge-walls-off ] || { echo "::error::the switch file is there"; rc=1; }
+          sudo rm -rf "$b"
+          exit $rc
+      # G2b stage 1, B2: g2b-mac.sh from the bundle, as the Mac will run it, but
+      # for the harness cache (the Mac fetches the pinned tarballs) and the
+      # person's name (CI's runner). It never undoes its install; g2b-exit.sh
+      # does, whatever g2b-mac.sh did. The names it wrote are compared once
+      # more here, so the answer does not rest on its own last line alone.
+      - name: g2b-mac.sh from the bundle, then its one way out
+        if: ${{ !cancelled() && steps.bundle.outcome == 'success' }}
+        shell: bash
+        run: |
+          set -uo pipefail
+          b="$RUNNER_TEMP/g2b-run" names=/private/tmp/derm-ci-checks/g2b.names
+          sudo rm -rf "$b" "$names" && sudo install -d -o root -g wheel -m 0700 "$b"
+          sudo tar -xf bridge-mac.tar -C "$b" --no-same-owner
+          sudo chown -R root:wheel "$b"
+          run() { sudo /usr/bin/env -i PATH=/usr/bin:/bin:/usr/sbin:/sbin LC_ALL=C SUDO_USER="$USER" DERM_ROOT_MACOS_TEST=1 "$@"; }
+          run DERM_CI_DERM="$b/bin/derm" DERM_CI_DAEMON="$b/bin/derm-daemon" DERM_CI_HARNESS_CACHE=/private/var/root/derm-harness-cache \
+            DERM_G2B_NAMES="$names" /bin/bash "$b/scripts/auto/ci/g2b-mac.sh"
+          rc=$?
+          run /bin/bash "$b/scripts/auto/ci/g2b-exit.sh" || { echo "::error::g2b-exit.sh did not end with everything gone"; rc=1; }
+          python3 scripts/auto/ci/g2b/checks.py compare /private/tmp/derm-ci-checks/g2b-required "$names" || rc=1
           sudo rm -rf "$b"
           exit $rc
       # G2a line 6 fix round 3 (review I1): bridge-mac.sh's helpers (scrub,

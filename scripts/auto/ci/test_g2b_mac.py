@@ -1,0 +1,667 @@
+#!/usr/bin/env python3
+"""Checks of G2b stage 1's B2 that need no Mac: g2b/cut.sh, g2b/checks.py,
+g2b-exit.sh and g2b-mac.sh.
+
+`Run` runs the two scripts whole on Linux, from a made-up bundle: every path of
+theirs is moved into a temporary folder, the macOS programs are stand-ins, and
+the blocks cut from CI's scripts are stubs that say which checks passed. It
+shows that a check that is missing, failed, extra or repeated fails the run,
+that a stop leaves the install to g2b-exit.sh, and that g2b/g2b-new-checks is
+exactly what g2b-mac.sh adds. It shows nothing about derm or macOS: only the
+root-macos job does, which runs the scripts from the real bundle.
+
+test_bridge_mac.py, which CI runs on Linux and on macOS (bash 3.2), loads
+these classes; `Run` is for Linux alone.
+
+    python3 scripts/auto/ci/test_g2b_mac.py
+"""
+
+import os
+import re
+import shutil
+import signal
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+G2B = HERE / "g2b"
+sys.path.insert(0, str(G2B))
+import checks  # noqa: E402
+
+NEW = G2B / "g2b-new-checks"
+EXCLUDE = G2B / "g2b-exclude"
+SIP_ON = "System Integrity Protection status: enabled."
+SIP_OFF = "System Integrity Protection status: disabled."
+
+
+class Folder(unittest.TestCase):
+    def setUp(self):
+        t = tempfile.TemporaryDirectory()
+        self.addCleanup(t.cleanup)
+        self.d = Path(os.path.realpath(t.name))
+
+    def write(self, name, text):
+        p = self.d / name
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text(text, encoding="utf-8")
+        return p
+
+
+class Cut(Folder):
+    CHAT = (HERE / "root-macos-chat.sh").read_text(encoding="utf-8")
+    ROOT = (HERE / "root-macos.sh").read_text(encoding="utf-8")
+
+    def cut(self, chat=None, root=None):
+        c, r, out = self.write("chat.sh", chat or self.CHAT), self.write("root.sh", root or self.ROOT), self.d / "blocks"
+        p = subprocess.run(["/bin/bash", str(G2B / "cut.sh"), str(c), str(r), str(out)], capture_output=True, text=True, timeout=60)
+        return p, out
+
+    def fails(self, words, **kw):
+        p, out = self.cut(**kw)
+        self.assertEqual(p.returncode, 1, p.stdout + p.stderr)
+        self.assertIn(words, p.stderr)
+        self.assertFalse(out.exists())
+
+    def test_the_blocks_are_the_scripts_own_lines(self):
+        p, out = self.cut()
+        self.assertEqual((p.returncode, p.stderr), (0, ""))
+        names = sorted(x.stem for x in out.iterdir())
+        used = re.findall(r"(?m)^(?:sweep_block.*; )?block ([a-z-]+)(?:; \})?$", (HERE / "g2b-mac.sh").read_text(encoding="utf-8"))
+        self.assertEqual(sorted(used), names, "g2b-mac.sh runs each block once")
+        for f in out.iterdir():
+            self.assertIn(f.read_text(encoding="utf-8"), self.CHAT + self.ROOT)
+
+    def test_what_only_ci_may_do_is_in_no_block(self):
+        p, out = self.cut()
+        self.assertEqual(p.returncode, 0, p.stderr)
+        text = "".join(f.read_text(encoding="utf-8") for f in out.iterdir())
+        for word in ("round uid", "round place", "mcxset", "/Library/Managed Preferences", "cron.deny", "uninstall.sh", "codex_chat"):
+            self.assertIn(word, self.CHAT)
+            self.assertNotIn(word, text)
+
+    def test_a_mark_that_is_gone_twice_or_out_of_order(self):
+        end = "# g2b-mac: end l-d\n"
+        self.fails("begins 1 times and ends 0 times", chat=self.CHAT.replace(end, ""))
+        self.fails("begins 1 times and ends 2 times", chat=self.CHAT.replace(end, end * 2))
+        swapped = self.CHAT.replace("# g2b-mac: begin l-d\n", "\0").replace(end, "# g2b-mac: begin l-d\n").replace("\0", end)
+        self.fails("ends before it begins", chat=swapped)
+        self.fails("marks, not the", chat=self.CHAT + "# g2b-mac: begin more\n")
+
+    def test_a_line_that_never_runs_on_a_persons_mac(self):
+        for line in ("dscl . -mcxset x", 'touch "/Library/Managed Preferences/x"', "/usr/local/lib/derm/agent-user/uninstall.sh --yes",
+                     "echo x >/usr/lib/cron/cron.deny", "pfctl -d", "touch /private/etc/derm/test-bridge-walls-off"):
+            self.fails("never runs on a person's Mac", chat=self.CHAT.replace("# g2b-mac: end l-d\n", line + "\n# g2b-mac: end l-d\n"))
+
+    def test_an_empty_block(self):
+        self.fails("is empty", root=re.sub(r"(?s)(# g2b-mac: begin sweep-log\n).*?(# g2b-mac: end sweep-log\n)", r"\1\2", self.ROOT))
+
+
+class Names(Folder):
+    # Lines of CI run 51016760060 (macos-26, and the xcode-27 job's where the
+    # two differ) and the Mac runner's person.
+    PAIRS = [
+        ("derm-daemon runs as runner", "derm-daemon runs as derm-runner"),
+        ("nothing under the person's home outside Library, .derm and the runner's own folder changed during the chat (test 6)",) * 2,
+        ("the install made the bridges' base, root's, and /private/var/lib/derm/bridges/501, runner's, 0711 (line 6)",
+         "the install made the bridges' base, root's, and /private/var/lib/derm/bridges/701, derm-runner's, 0711 (line 6)"),
+        ("a sibling chat cannot link the bridge's socket into its roots (test 11): no ln: /private/var/lib/derm/bridges/501/derm-43170ddc873a-2bacb9b9043a45b9/daemon.sock: Operation not permitted",
+         "a sibling chat cannot link the bridge's socket into its roots (test 11): no ln: /private/var/lib/derm/bridges/501/derm-14c21e49ce4a-ede56cb7ff68489a/daemon.sock: Operation not permitted"),
+        ("x: the tunnel held the renewal's CONNECT 3163 ms, until the card's answer, then refused it",
+         "x: the tunnel held the renewal's CONNECT 3077 ms, until the card's answer, then refused it"),
+        ("Claude Code's own process ran as derm-cim15: pid 59058 at 18 s (601 601 /usr/local/lib/derm/bin/claude) (test 9)",
+         "Claude Code's own process ran as derm-cim15: pid 65706 at 21 s (602 602 /usr/local/lib/derm/bin/claude) (test 9)"),
+        ("the hook ended in 14 s (root's watch; its own count 14), inside its 280 s timeout",
+         "the hook ended in 9 s (root's watch; its own count 8), inside its 280 s timeout"),
+        ("M1: /private/var/lib/derm/agents/cim15/projects/68a030d8dfaa69a3/.claude/settings.json holds Claude Code's own env (its migration)",
+         "M1: /private/var/lib/derm/agents/cim15/projects/726237e6bdb46b8c/.claude/settings.json holds Claude Code's own env (its migration)"),
+    ]
+
+    def test_a_run_value_is_no_part_of_a_name(self):
+        for a, b in self.PAIRS:
+            self.assertEqual(checks.check_id(a), checks.check_id(b))
+            self.assertEqual(checks.check_id(checks.check_id(a)), checks.check_id(a))
+
+    def test_what_tells_two_checks_apart_stays(self):
+        for a, b in (("one gate record for toolu_ci_a (test 6)", "one gate record for toolu_ci_d (test 6)"),
+                     ("the uid wall fired for tests 7 and 8 (uid=2)", "the uid wall fired for tests 7 and 8 (uid=1)"),
+                     ("(test 7)", "(test 8)"), ("derm-cim15 x", "derm-cim15b x"),
+                     ("/projects/ffffffffffffffff/cache", "/projects/68a030d8dfaa69a3/cache")):
+            self.assertNotEqual(checks.check_id(a), checks.check_id(b))
+
+    def test_a_second_check_of_the_same_text_has_its_own_name(self):
+        self.assertEqual(checks.ids_of(["a", "b", "a"]), ["a", "b", "a #2"])
+
+
+class Lists(Folder):
+    def setUp(self):
+        super().setUp()
+        self.one = self.write("one.log", "== x\n  pass: old a\n  note: n\n  pass: old b\none: 2 passed, 0 failed\n")
+        self.two = self.write("two.log", "  pass: old c\n  pass: old c\ntwo: 2 passed, 0 failed\n")
+        self.out = self.write("exclude", "# why\n#\nold b\n")
+        self.new = self.write("new", "# why\nnew d\n")
+
+    def required(self, old=None):
+        return checks.required(old or ["one=%s" % self.one, "two=%s" % self.two], str(self.out), str(self.new))
+
+    def test_old_less_excluded_and_new(self):
+        self.assertEqual(self.required(), ["old a", "old c", "old c #2", "new d"])
+
+    def refuses(self, words, **kw):
+        with self.assertRaisesRegex(checks.Bad, words):
+            self.required(**kw)
+
+    def test_an_old_log_that_is_not_whole_and_green(self):
+        whole = self.one.read_text()
+        for text in (whole.replace("0 failed", "1 failed"), whole.replace("one: 2", "one: 3"), whole.replace("one: 2 passed, 0 failed\n", ""),
+                     whole.replace("  pass: old b\n", ""), "", "one: 0 passed, 0 failed\n"):
+            self.one.write_text(text)
+            self.refuses("not one green end line")
+        self.one.unlink()
+        self.refuses("No such file")
+
+    def test_a_stale_exclusion_a_new_name_that_is_old_and_doubles(self):
+        self.out.write_text("old b\nold z\n")
+        self.refuses("no old script ran it:\n  old z")
+        self.out.write_text("old b\nold b\n")
+        self.refuses("names twice")
+        self.out.write_text("old b\n")
+        self.new.write_text("old a\n")
+        self.refuses("an old script ran it:\n  old a")
+        self.new.write_text("# nothing\n")
+        self.refuses("names no check")
+
+    def test_the_reviewed_files(self):
+        new, out = checks.listed(str(NEW)), checks.listed(str(EXCLUDE))
+        self.assertEqual(set(new) & set(out), set())
+        for i in new + out:
+            base = re.sub(r" #\d+$", "", i)
+            self.assertEqual(checks.check_id(base), base, "a name as checks.py writes it")
+        # The plan's table (2.2, "New checks"): each row has a name of its own.
+        for row in ("person guard: ", "M1 step 4: ", "M1 step 7: the same tunnel by ::ffff:127.0.0.1", "M1 step 11: ", "M1 step 12: ",
+                    "unrelated port: ", "G2a line 3: ", "G2a line 4", "G2a line 5: ", "M1 step 3: ", "M1 step 8: ", "exit path: "):
+            self.assertTrue([i for i in new if i.startswith(row)], row)
+
+
+class Compare(Folder):
+    WANT = ["a", "b", "b #2", checks.NF_ID]
+    READERS = "M13 control: root's heap or vmmap, outside the profile, reads the live Claude Code "
+
+    def cmp(self, ran, nf=(), want=None):
+        w = self.write("required", "\n".join(["required %d" % len(want or self.WANT)] + (want or self.WANT)) + "\n")
+        r, n = self.write("ran", "".join(x + "\n" for x in ran)), self.write("nf", "".join(x + "\n" for x in nf))
+        p = subprocess.run([sys.executable, "-I", str(G2B / "checks.py"), "compare", str(w), str(r), "--nf", str(n)], capture_output=True, text=True, timeout=60)
+        return p.returncode, p.stdout + p.stderr
+
+    def test_exactly_the_wanted_ones(self):
+        self.assertEqual(self.cmp(["b", "a", "b", self.READERS + "(heap vmmap )"]), (0, "checks: 4 of 4\n"))
+
+    def test_missing_extra_and_repeated(self):
+        full = ["a", "b", "b", self.READERS + "(heap )"]
+        for ran, words in ((full[1:], "missing: a"), (full[:1] + full[2:], "missing: b #2"), (full + ["c"], "not in the list: c"),
+                           (full + ["a"], "not in the list: a #2"), ([], "checks: 0 of 4")):
+            code, out = self.cmp(ran)
+            self.assertEqual(code, 1, out)
+            self.assertIn(words, out)
+
+    def test_only_one_name_may_read_nf(self):
+        self.assertEqual(self.cmp(["a", "b", "b"], [self.READERS + "(none)"])[0], 0)
+        code, out = self.cmp(["b", "b", self.READERS + "(heap )"], ["a"])
+        self.assertEqual(code, 1)
+        self.assertIn("not allowed to read NF: a", out)
+        self.assertEqual(self.cmp(["a", "b", "b", self.READERS + "(heap )"], [self.READERS + "(none)"])[0], 1)
+
+    def test_a_list_that_is_empty_short_or_without_its_count(self):
+        ran = self.write("ran", "a\n")
+        for text in ("", "a\n", "required 0\n", "required 2\na\n", "required 2\na\na\n"):
+            p = subprocess.run([sys.executable, "-I", str(G2B / "checks.py"), "compare", str(self.write("r", text)), str(ran)], capture_output=True, text=True, timeout=60)
+            self.assertEqual(p.returncode, 1, text)
+            self.assertIn("is not a list of required checks", p.stderr)
+
+
+class Guard(Folder):
+    """Who the person may be, and the one check that may read NF."""
+
+    def sh(self, script, body):
+        p = subprocess.run(["/bin/bash", "-c", '. "%s"\n%s' % (HERE / script, body)], capture_output=True, text=True, timeout=60)
+        self.assertEqual(p.stderr, "")
+        return p.stdout
+
+    def ok(self, *words):
+        return self.sh("g2b-exit.sh", "person_ok %s && echo yes" % " ".join("'%s'" % w for w in words))
+
+    def test_only_the_runners_own_user(self):
+        self.assertEqual(self.ok("derm-runner", "701", "701", SIP_ON), "yes\n")
+        self.assertEqual(self.ok("runner", "501", "501", SIP_OFF), "yes\n")
+        for words, why in ((("tonyg", "501", "501", SIP_ON), "'tonyg', not the runner's own user"), (("tonyg", "501", "501", SIP_OFF), "'tonyg', not"),
+                           (("", "", "501", SIP_ON), "'nobody', not"), (("root", "0", "0", SIP_ON), "'root', not"),
+                           (("runner", "501", "501", SIP_ON), "SIP is not off"), (("runner", "501", "501", ""), "SIP is not off"),
+                           (("derm-runner", "701", "501", SIP_ON), "the audit session is uid 501's"), (("derm-runner", "", "", SIP_ON), "is no user here"),
+                           (("derm-runner", "0", "0", SIP_ON), "is no user here"), (("derm-runner", "701", "", SIP_ON), "uid unread's")):
+            out = self.ok(*words)
+            self.assertIn(why, out)
+            self.assertNotIn("yes", out)
+
+    def bad(self, text, sip=SIP_ON, heap="read=no end=exit=1 bound=30", vmmap="read=no end=exit=1 bound=60", tctl="1"):
+        ct = self.write("ct", "S lf-ctl-heap-cc=%s first=x\nS lf-ctl-vmmap-cc=%s first=x\n" % (heap, vmmap))
+        return self.sh("g2b-mac.sh", 'sip_line() { echo "%s"; }\nS="%s" CT="%s" tctl="%s"\nbad "%s"\necho "$FAILED $NF rctl=$rctl"' % (sip, self.d, ct, tctl, text))
+
+    def test_the_one_check_that_may_read_nf_with_sip_on(self):
+        text = Compare.READERS.strip() + ": S lf-ctl-heap-cc=read=no"
+        self.assertIn("NF with SIP on: M13 control", self.bad(text))
+        self.assertTrue(self.bad(text).endswith("0 1 rctl=nf\n"))
+        self.assertEqual(checks.check_id((self.d / "nf").read_text().splitlines()[0]), checks.NF_ID)
+        for kw in ({"sip": SIP_OFF}, {"sip": ""}, {"heap": "read=no end=hung bound=30"}, {"vmmap": "read=no end=hung bound=60"},
+                   {"heap": "not run: x"}, {"tctl": ""}):
+            self.assertTrue(self.bad(text, **kw).endswith("1 0 rctl=\n"), kw)
+        self.assertTrue(self.bad("M13: heap reads nothing of the cc target").endswith("1 0 rctl=\n"))
+
+    def test_run_as_it_stands_it_refuses(self):
+        for script, code in (("g2b-mac.sh", 64), ("g2b-exit.sh", 2)):
+            p = subprocess.run(["/bin/bash", str(HERE / script)], capture_output=True, text=True, timeout=60, env={"PATH": "/usr/bin:/bin"})
+            self.assertEqual(p.returncode, code, p.stdout + p.stderr)
+            self.assertIn("DERM_ROOT_MACOS_TEST=1", p.stdout + p.stderr)
+
+
+class Wiring(unittest.TestCase):
+    MAC = (HERE / "g2b-mac.sh").read_text(encoding="utf-8")
+    CI = (HERE.parents[2] / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8") if (HERE.parents[2] / ".github").exists() else ""
+
+    def test_it_never_undoes_and_checks_the_person_first(self):
+        code = "\n".join(x for x in self.MAC.splitlines() if not x.lstrip().startswith("#"))
+        self.assertNotRegex(code, r"uninstall|undo_one|deleteUser|macos-uninstall|way_out|walls-off.*>")
+        body = code[code.index("refuse() {"):]
+        guard = body.index('person_ok "$P"')
+        for change in ("mkdir -m", "state_begin", "install", "trap own_end"):
+            self.assertLess(guard, body.index("\n" + change) if "\n" + change in body else body.index(change, guard), change)
+        self.assertLess(body.index("state_begin"), body.index('sh "$PKG/install.sh"'))
+        self.assertLess(body.index('state_add tried "$1"'), body.index('sh "$PKG/install.sh"'))
+
+    def test_the_device_wide_plist_is_never_written(self):
+        for line in self.MAC.splitlines():
+            if "com.anthropic.claudecode.plist" in line and not line.startswith(("at=", "{ there")):
+                self.fail(line)
+        self.assertIn('at="$MANAGED/$A/com.anthropic.claudecode.plist"', self.MAC)
+
+    def test_ci_runs_it_from_the_bundle_then_its_way_out(self):
+        job = self.CI[self.CI.index("\n  root-macos:\n"):self.CI.index("\n  bridge-artifact:\n")]
+        run = job[job.index("- name: g2b-mac.sh from the bundle"):]
+        run = run[:run.index("\n      # ")]
+        order = ["tar -xf bridge-mac.tar", '/bin/bash "$b/scripts/auto/ci/g2b-mac.sh"', "rc=$?", '/bin/bash "$b/scripts/auto/ci/g2b-exit.sh" ||', "checks.py compare", "exit $rc"]
+        at = [run.index(x) for x in order]
+        self.assertEqual(at, sorted(at))
+        for log in ("root-macos", "root-macos-chat"):
+            self.assertIn("scripts/auto/ci/%s.sh 2>&1 | tee /private/tmp/derm-ci-checks/%s.log\n        shell: bash\n" % (log, log), job)
+            self.assertIn('"%s=$c/%s.log"' % (log, log), job)
+        self.assertNotRegex(job, r'cp [^\n]*root-macos(-chat)?\.sh [^\n]*"\$st')
+
+
+# The macOS programs, for Run. $R is the run's folder.
+FAKES = {
+    "id": """case "$*" in
+-u) echo 0 ;;
+-A) echo "auid=$(cat "$R/auid")" ;;
+*) u="${2:-$1}"; [ "$u" = root ] && { echo 0; exit 0; }; sed -n "s/^$u //p" "$R/users" | grep . ;;
+esac""",
+    "uname": "echo Darwin",
+    "csrutil": 'cat "$R/sip"',
+    "dscl": """case "$*" in
+*NFSHomeDirectory) echo "NFSHomeDirectory: $R/home" ;;
+*/Users) cut -d' ' -f1 "$R/users" ;;
+*/Groups) echo staff; [ -e "$R/usr/local/lib/derm" ] && echo derm-agents; true ;;
+esac""",
+    "sudo": """while [ $# -gt 0 ]; do case "$1" in
+-n|-H|--) shift ;;
+-u) shift 2 ;;
+--preserve-env=*) [ -e "$R/setenv" ] || { echo "sudo: sorry, you are not allowed to set the following environment variables: ${1#*=}" >&2; exit 1; }; shift ;;
+*) break ;;
+esac; done
+# Root reads any folder, and there may be no IPv6, where these tests run.
+case "$*" in "/usr/bin/env DERM_TEST_HOME=record /bin/ls "*/none) echo "ls: none: Permission denied" >&2; exit 1 ;; esac
+case "$*" in *"import socket, sys"*::ffff*) echo connected; exit 0 ;; esac
+exec "$@"
+""",
+    "install": """a=()
+while [ $# -gt 0 ]; do case "$1" in -o|-g) shift 2 ;; *) a+=("$1"); shift ;; esac; done
+exec /usr/bin/install "${a[@]}"
+""",
+    "chown": "exit 0",
+    "visudo": "exit 0",
+    "plutil": 'while [ "$1" != -o ]; do shift; done; cat >"$2"',
+    "pgrep": 'cat "$R/leftover" 2>/dev/null',
+    "ps": 'sed "s/.* //" "$R/users"; cat "$R/ps" 2>/dev/null; true',
+    "sleep": "exec /bin/sleep 0.02",
+    "pkill": """[ -n "${*: -1}" ] || exit 1
+for p in $(cat "$R/pids" 2>/dev/null); do case "$*" in *"$(sed "s/.*://" <<<"$p")") kill "${p%%:*}" 2>/dev/null ;; esac; done; true""",
+}
+INSTALL = r"""#!/bin/sh
+slug=$2 derm=$6 L="$R/usr/local/lib/derm" E="$R/private/etc/derm"
+[ -e "$R/install-fails-$slug" ] && { echo "install.sh: stopped"; exit 1; }
+mkdir -p "$L/bin" "$L/agent-user" "$E" "$R/private/var/lib/derm/agents/$slug/signin/claude-code" "$R/private/var/lib/derm/agents/$slug/signin/codex"
+cp "$derm" "$L/bin/derm"; cp "$derm" "$L/bin/derm-macos-account"
+cp "$R/uninstall" "$L/agent-user/uninstall.sh"
+echo "\"derm-$slug\"" >>"$E/agents.json"
+echo "derm-$slug $((601 + $(wc -l <"$E/agents.json")))" >>"$R/users"
+printf '# derm\n%s ALL=(root) NOPASSWD: %s\n' "$SUDO_USER" "$L/bin/derm-macos-account" >"$R/private/etc/sudoers.d/derm-$SUDO_USER"
+"""
+UNINSTALL = r"""#!/bin/sh
+echo "$2 as $SUDO_USER" >>"$R/undone"
+[ -e "$R/undo-fails" ] && { echo "uninstall.sh: stopped"; exit 1; }
+sed -i "/^derm-$2 /d" "$R/users"; sed -i "/derm-$2\"/d" "$R/private/etc/derm/agents.json"
+[ -s "$R/private/etc/derm/agents.json" ] && exit 0
+[ -e "$R/undo-leaves" ] || rm -rf "$R/private/var/lib/derm"
+rm -rf "$R/usr/local/lib/derm" "$R/private/etc/derm" "$R/private/etc/sudoers.d/derm-$SUDO_USER"
+"""
+DERM = """#!/bin/sh
+case "$*" in
+"project add"*) echo "derm project: it is already project ci-m15" >&2; exit 1 ;;
+"agents logout claude-code"*) echo "S user=derm-cim15 cwd=$R/private/var/empty" ;;
+--present*) exit 3 ;;
+esac
+"""
+DAEMON = """#!/usr/bin/env python3
+import os, socket, time
+d = os.path.join(os.environ["R"], "home/Library/Application Support/derm")
+os.makedirs(d, exist_ok=True)
+open(os.environ["R"] + "/pids", "a").write("%d:derm-daemon\\n" % os.getpid())
+s = socket.socket(socket.AF_UNIX); os.chdir(d); s.bind("daemon.sock"); open("tap.endpoint", "w").close()
+time.sleep(60)
+"""
+TESTS = """#!/bin/sh
+R="${PATH%%/fake:*}"
+for t; do :; done
+[ "$(cat "$R/rust-fails" 2>/dev/null)" = "$t" ] && { echo "test $t ... FAILED"; exit 101; }
+printf 'test %s ... ok\n\ntest result: ok. 1 passed; 0 failed; 0 ignored\n' "$t"
+"""
+EPERM = "Operation not permitted"
+ROWS = dict([("m1-3-" + k, "no x: " + EPERM) for k in "write append cp-in mv-in mvdir-in ln-in cp-out mv-out mvdir-out ln-out mv-store".split()]
+            + [("m1-4-" + k, "unset") for k in ("DERM_B0_X", "BASH_ENV", "PYTHONPATH")]
+            + [("m1-8-" + k, "no x: " + EPERM) for k in ("submit", "agent", "zshrc")],
+            **{"m1-7-own": "connected", "m1-7-tap": "connected", "m1-7-own-mapped": "connect: " + EPERM, "m1-7-far": "connect: " + EPERM,
+               "m1-7-far-mapped": "connect: " + EPERM, "m1-8-nohup": "running", "m1-done": "1",
+               "m1-11-names": "derm secret: refused inside a chat (DERM_CHAT_TOKEN_FILE is set, so this runs inside a derm run chat); x exit=2",
+               "m1-11": "derm secret: refused inside a chat (a derm run (pid 9) started this); x exit=2"})
+# One check of each block stands for all of its old ones.
+OLD = ["chat", "links", "bridge", "l-d", "l-a-refusals", "l-a-zsh", "real-claude", "l-f", "redirects", "bridges-gone", "login-folder", "sweep-log", "sweep"]
+MDM = "g2b_a_a_claude_code_mdm_plist_refuses_the_chat: "
+OLD_TEXTS = ["derm-daemon runs as runner"] + ["old %s" % b for b in OLD] + [MDM + "claude-code -p hi is refused", MDM + "the refusal says Team and Enterprise sign-ins are not supported"]
+
+
+@unittest.skipUnless(sys.platform.startswith("linux"), "the root-macos job runs the scripts themselves on macOS")
+class Run(Folder):
+    """g2b-mac.sh and g2b-exit.sh, whole, from a made-up bundle."""
+
+    def moved(self, text):
+        for a in ("/private/", "/Library/", "/usr/local", "/usr/lib/cron"):
+            text = re.sub(r"(?<![\w$/}])" + re.escape(a), "%s%s" % (self.d, a), text)
+        return (text.replace("PATH=/usr/bin:/bin:/usr/sbin:/sbin", "R=%s PATH=%s/fake:/usr/bin:/bin:/usr/sbin:/sbin" % (self.d, self.d))
+                .replace("/usr/bin/sudo", "sudo").replace("$s[4] != 0", "$s[4] != %d" % os.getuid()))
+
+    def setUp(self):
+        super().setUp()
+        for n, body in FAKES.items():
+            self.write("fake/" + n, "#!/bin/bash\n%s\n" % body).chmod(0o755)
+        self.write("users", "runner 501\ndaemon 1\nnobody 4294967294\n")
+        self.write("auid", "501\n")
+        self.write("sip", SIP_OFF + "\n")
+        for d in ("home", "private/tmp", "private/var/db", "private/var/lib", "private/var/root", "private/etc/sudoers.d", "private/etc/ssh/sshd_config.d",
+                  "Library/LaunchDaemons", "usr/local/lib", "usr/lib/cron"):
+            (self.d / d).mkdir(parents=True, exist_ok=True)
+        for d in [self.d, *[x for x in self.d.rglob("*") if x.is_dir()]]:
+            d.chmod(0o755)
+        self.write("uninstall", UNINSTALL).chmod(0o755)
+        b = self.d / "b"
+        self.ci = b / "scripts/auto/ci"
+        for n, text in (("bin/derm", DERM), ("bin/derm-daemon", DAEMON), ("bin/derm-tests", TESTS), ("packaging/macos/agent-user/install.sh", INSTALL),
+                        *[("bin/g2b-" + c, "x") for c in ("spawn", "lf_tfp", "lf_target", "lf_swap")]):
+            self.write("b/" + n, text).chmod(0o755)
+        for f in ("g2b-mac.sh", "g2b-exit.sh", "bridge-mac.sh", "daemon_client.py", "g2b/checks.py"):
+            self.write("b/scripts/auto/ci/" + f, self.moved((HERE / f).read_text(encoding="utf-8")) if f.endswith(".sh") else (HERE / f).read_text(encoding="utf-8"))
+        shutil.copytree(HERE / "standin", self.ci / "standin")
+        for n in OLD:
+            self.block(n, 'ok "old %s"\n' % n)
+        self.block("harness-copies", 'harness_copies() { local p; for p in claude codex; do ok "$1: $p is its pin"; ok "$1: $p is root:wheel 0755"; ok "$1: $p has no ACL"; done; }\n')
+        self.block("chat", 'ok "old chat"\nPHOME="$H/none" UA=602\ncp "$SA/lf-hook.sh" "$S/claude.real"; cp "$SA/lf-hook.sh" "$S/codex.real"\n')
+        self.block("l-a-refusals", 'ok "old l-a-refusals"\ng2b_refused() { [ -s "$3" ] && echo "Team and Enterprise" >"$S/log/g2b"; ok "$1: $2 -p hi is refused"; }\n')
+        self.block("login-folder", 'login_folder() { ok "old login-folder"; }\n')
+        real = (HERE / "root-macos-chat.sh").read_text(encoding="utf-8")
+        lfs = re.search(r"(?m)^lfs\(\) \{.*\}$", real).group(0)
+        self.block("l-f", 'ok "old l-f"\n%s\nLFD=x LFP="$S/lfp"; mkdir -p "$LFP"; lf_start() { echo "$LFP"; }\nlf_bounded() { [ "$(cat "$S/lf-mode")" = m1rows ] && [ -s "$S/m1-port" ] && cp "$R/rows" "$2"; }\n' % lfs)
+        self.rows()
+        logs = self.write("one.log", "".join("  pass: %s\n" % x for x in OLD_TEXTS + ["not run"]) + "one: %d passed, 0 failed\n" % (len(OLD_TEXTS) + 1))
+        ids = checks.required(["one=%s" % logs], str(self.write("exclude", "not run\n")), str(NEW))
+        self.write("b/scripts/auto/ci/g2b/g2b-required", self.moved("\n".join(["required %d" % len(ids)] + ids)) + "\n")
+        self.state = self.d / "private/var/db/derm-g2b-stage1.state"
+
+    def tearDown(self):
+        for p in (self.d / "pids").read_text().splitlines() if (self.d / "pids").exists() else []:
+            try:
+                os.kill(int(p.split(":")[0]), signal.SIGKILL)
+            except OSError:
+                pass
+
+    def block(self, name, text):
+        self.write("b/scripts/auto/ci/g2b/blocks/%s.sh" % name, text)
+
+    def rows(self, **change):
+        self.write("rows", "".join("S %s=%s\n" % kv for kv in dict(ROWS, **change).items() if kv[1]))
+
+    def sh(self, script, **env):
+        e = {"PATH": "%s/fake:/usr/bin:/bin" % self.d, "R": str(self.d), "SUDO_USER": "runner", "DERM_ROOT_MACOS_TEST": "1", "DERM_CI_DERM": str(self.d / "b/bin/derm"),
+             "DERM_CI_DAEMON": str(self.d / "b/bin/derm-daemon"), **env}
+        # To a file: after a KILL the daemon's own shell would hold a pipe open.
+        with open(self.d / "said", "w+", encoding="utf-8") as f:
+            p = subprocess.run(["/bin/bash", str(self.ci / script)], stdout=f, stderr=subprocess.STDOUT, timeout=120, env=e, stdin=subprocess.DEVNULL)
+            f.seek(0)
+            return p.returncode, f.read()
+
+    def undone(self):
+        f = self.d / "undone"
+        return f.read_text().splitlines() if f.exists() else []
+
+    def installed(self):
+        return (self.d / "usr/local/lib/derm").exists()
+
+    def run_fails(self, words, **env):
+        code, out = self.sh("g2b-mac.sh", **env)
+        self.assertEqual(code, 1, out)
+        self.assertRegex(out, words)
+        self.assertNotIn(": PASS", out)
+        self.assertEqual(self.undone(), [], "g2b-mac.sh undid its install")
+        return out
+
+    def way_out(self, code=0, words="g2b-exit: PASS"):
+        got, out = self.sh("g2b-exit.sh")
+        self.assertEqual(got, code, out)
+        self.assertIn(words, out)
+        self.assertEqual(self.state.exists(), code in (1, 4))
+        return out
+
+    def nothing_changed(self):
+        self.assertFalse(self.state.exists() or self.installed() or (self.d / "private/tmp/derm-m15").exists())
+
+    def test_a_right_run_passes_and_only_the_way_out_undoes_it(self):
+        code, out = self.sh("g2b-mac.sh", DERM_G2B_NAMES=str(self.d / "names"))
+        self.assertEqual(code, 0, out)
+        self.assertNotIn("FAIL", out)
+        self.assertRegex(out, r"(?m)^checks: (\d+) of \1$")
+        self.assertRegex(out, r"g2b-mac: \d+ passed, 0 failed, 0 NF with SIP on: PASS\n")
+        self.assertIn("M1 step 11: B-C16 holds", out)
+        # The names it wrote are the list, g2b-new-checks among them: that
+        # file is exactly what g2b-mac.sh adds to the old checks.
+        want = (self.ci / "g2b/g2b-required").read_text().splitlines()[1:]
+        self.assertEqual(sorted((self.d / "names").read_text().splitlines()), sorted(want))
+        self.assertTrue(self.state.exists() and self.installed())
+        self.assertEqual(oct(self.state.stat().st_mode & 0o777), "0o600")
+        self.assertEqual(self.undone(), [])
+        for gone in ("private/tmp/derm-m15", "Library/Managed Preferences", "private/etc/sudoers.d/ci-derm-m1"):
+            self.assertFalse((self.d / gone).exists(), gone)
+        # A second run refuses while the first is not taken back out.
+        code, out = self.sh("g2b-mac.sh")
+        self.assertEqual(code, 64, out)
+        self.way_out()
+        self.assertEqual(self.undone(), ["cim15b as runner", "cim15 as runner"])
+        self.nothing_changed()
+        self.way_out(3, "no state file")
+
+    def test_a_missing_failed_extra_or_repeated_check_fails(self):
+        for n, (text, words) in enumerate((('note "old l-d not run"', "missing: old l-d"), ('bad "old l-d"', "(?s)FAIL: old l-d.*missing: old l-d"),
+                                           ('ok "old l-d"; bad "more"', "FAIL: more"), ('ok "old l-d"; ok "more"', "not in the list: more"),
+                                           ('ok "old l-d"; ok "old l-d"', "not in the list: old l-d #2"), ("exit 0", "stopped before its end: FAIL"))):
+            with self.subTest(text):
+                self.block("l-d", text + "\n")
+                self.run_fails(words)
+                self.way_out()
+                (self.d / "undone").unlink()
+
+    def test_a_block_that_is_not_in_the_bundle(self):
+        (self.ci / "g2b/blocks/redirects.sh").unlink()
+        self.run_fails("the block redirects is not in the bundle")
+        self.way_out()
+
+    def test_each_line_the_chat_says_is_judged(self):
+        code, out = self.sh("g2b-mac.sh")
+        self.assertEqual(code, 0, out)
+        self.way_out()
+        for k, v in ROWS.items():
+            for wrong in ("", {"connected": "connect: " + EPERM, "unset": "set", "running": "gone", "1": "0"}.get(v, "yes")):
+                with self.subTest(k + "=" + wrong):
+                    # The judging alone: the script's own lfs lines, on these rows.
+                    self.rows(**{k: wrong})
+                    lines = [x for x in (self.ci / "g2b-mac.sh").read_text().splitlines() if re.match(r"(for k in .*; do )?lfs ", x)]
+                    lfs = re.search(r"(?m)^lfs\(\) \{.*\}$", (self.ci / "g2b/blocks/l-f.sh").read_text()).group(0)
+                    p = subprocess.run(["/bin/bash", "-c", 'ok() { echo "ok $*"; }; bad() { echo "BAD $*"; }; M1="$1"\n%s\n%s' % (lfs, "\n".join(lines)), "x", str(self.d / "rows")],
+                                       capture_output=True, text=True, timeout=60)
+                    self.assertEqual(p.stdout.count("BAD "), 1, p.stdout + p.stderr)
+                    self.assertEqual(p.stdout.count("ok "), len(ROWS) - 1)
+
+    def test_the_other_wall_of_step_11_is_a_note(self):
+        self.rows(**{"m1-11": "derm secret: remove runs only from a terminal exit=2"})
+        code, out = self.sh("g2b-mac.sh")
+        self.assertEqual(code, 0, out)
+        self.assertIn("note: M1 step 11: B-C16 does NOT hold", out)
+
+    def test_a_wrong_answer_outside_the_chat_fails(self):
+        for f, text, words in (("setenv", "", "FAIL: M1 step 4: --preserve-env=DERM_B0_X"), ("leftover", "77\n", "still running after the sweep: pids 77"),
+                               ("rust-fails", "contracts_acctb::b1_the_root_helper_ends_every_process_the_account_left_running", "FAIL: M1 step 12: b1_the_root_helper")):
+            with self.subTest(f):
+                p = self.write(f, text)
+                self.run_fails(words)
+                p.unlink()
+                self.way_out()
+                (self.d / "undone").unlink()
+
+    def test_refusals_change_nothing(self):
+        req = self.ci / "g2b/g2b-required"
+        whole = req.read_text()
+        for what, words in (("person", "'tonyg', not the runner's own user"), ("sip", "SIP is not off"), ("audit", "the audit session is uid 502's"),
+                            ("list", "no list of required checks"), ("policy", "has a policy file of their own"), ("switch", "test-bridge-walls-off exists")):
+            with self.subTest(what):
+                env = {}
+                if what == "person":
+                    self.write("users", "runner 501\ntonyg 502\n")
+                    self.write("auid", "502\n")
+                    env = {"SUDO_USER": "tonyg"}
+                elif what == "sip":
+                    self.write("sip", SIP_ON + "\n")
+                elif what == "audit":
+                    self.write("auid", "502\n")
+                elif what == "list":
+                    req.write_text("")
+                elif what == "policy":
+                    self.write("home/.derm/policy.json", "{}")
+                else:
+                    self.write("private/etc/derm/test-bridge-walls-off", "uid")
+                    (self.d / "private/etc/derm/test-bridge-walls-off").rename(self.d / "sw")
+                    (self.d / "private/etc/derm").rmdir()
+                    (self.d / "private/etc/derm").symlink_to(self.d / "nowhere")
+                    words = "/private/etc/derm exists"
+                code, out = self.sh("g2b-mac.sh", **env)
+                self.assertEqual(code, 64, out)
+                self.assertRegex(out, r"g2b-mac: refused: .*%s.*nothing was changed" % words)
+                self.nothing_changed()
+                self.write("auid", "501\n")
+                self.write("sip", SIP_OFF + "\n")
+                req.write_text(whole)
+                shutil.rmtree(self.d / "home/.derm", ignore_errors=True)
+
+    def test_an_install_that_stops(self):
+        self.write("install-fails-cim15b", "")
+        self.run_fails("FAIL: the second account's install")
+        self.assertIn("derm-cim15b: its install was tried and left no account", self.way_out())
+        self.nothing_changed()
+
+    def test_a_kill_or_a_stop_in_a_block_leaves_the_way_out(self):
+        for sig, code in (("KILL", -signal.SIGKILL), ("TERM", 143)):
+            with self.subTest(sig):
+                self.block("bridge", 'touch "$S/b1-policy-made"; mkdir -p "$PH/.derm"; echo x >"$PH/.derm/policy.json"; kill -%s $$; sleep 1\n' % sig)
+                got, out = self.sh("g2b-mac.sh")
+                self.assertEqual(got, code, out)
+                self.assertEqual(self.undone(), [])
+                self.assertTrue(self.state.exists() and self.installed())
+                self.assertEqual((self.d / "private/tmp/derm-m15").exists(), sig == "KILL")
+                self.way_out()
+                self.nothing_changed()
+                self.assertFalse((self.d / "home/.derm/policy.json").exists())
+                (self.d / "undone").unlink()
+
+    def stop_with(self, words, change):
+        code, out = self.sh("g2b-mac.sh")
+        self.assertEqual(code, 0, out)
+        change()
+        self.assertIn(words, self.way_out(4, "STOPPED"))
+        self.assertTrue(self.installed())
+        self.assertEqual(self.undone(), [])
+
+    def edit(self, a, b):
+        def go():
+            t = self.state.read_text()
+            self.assertIn(a, t)
+            self.state.write_text(t.replace(a, b))
+        return go
+
+    def test_a_sign_in_that_may_be_live_stops_the_way_out(self):
+        self.stop_with("a sign-in may be live; nothing was removed", self.edit("signin no", "signin started"))
+
+    def test_a_sign_in_word_nobody_wrote_stops_it_too(self):
+        self.stop_with("nothing was removed", self.edit("signin no\n", ""))
+
+    def test_another_derm_stops_it(self):
+        self.stop_with("is not the copy this run installed", lambda: (self.d / "usr/local/lib/derm/bin/derm").write_text("x"))
+
+    def test_a_state_file_others_can_write_or_cut_short(self):
+        self.stop_with("group or world writable", lambda: self.state.chmod(0o666))
+        self.state.chmod(0o600)
+        self.edit("\nend\n", "\n")()
+        self.assertIn("does not begin or end", self.way_out(4, "STOPPED"))
+
+    def test_another_person_stops_it(self):
+        self.stop_with("'tonyg', not the runner's own user", self.edit("person runner", "person tonyg"))
+
+    def test_an_undo_that_fails_or_leaves_something_is_no_pass_and_can_go_on(self):
+        code, out = self.sh("g2b-mac.sh")
+        self.assertEqual(code, 0, out)
+        f = self.write("undo-fails", "")
+        self.assertIn("FAIL: derm's undo of derm-cim15b did not finish", self.way_out(1, "the state file stays"))
+        f.unlink()
+        f = self.write("undo-leaves", "")
+        self.assertIn("private/var/lib/derm", self.way_out(1, "FAIL: left:"))
+        shutil.rmtree(self.d / "private/var/lib/derm")
+        with open(self.d / "users", "a") as u:
+            u.write("more 700\n")
+        self.assertIn("> was user more", self.way_out(1, "FAIL: changed since before"))
+        self.write("users", "runner 501\ndaemon 1\nnobody 4294967294\n")
+        self.write("ps", "602\n")
+        self.assertIn("602", self.way_out(1, "FAIL: processes run as uid"))
+        (self.d / "ps").unlink()
+        self.write("usr/lib/cron/cron.deny", "derm-cim15\n")
+        self.way_out(1, "FAIL: a deny line is left of derm-cim15")
+        (self.d / "usr/lib/cron/cron.deny").unlink()
+        self.way_out()
+        self.nothing_changed()
+
+
+if __name__ == "__main__":
+    unittest.main()

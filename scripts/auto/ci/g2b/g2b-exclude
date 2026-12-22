@@ -1,0 +1,273 @@
+# What root-macos.sh and root-macos-chat.sh check in CI and g2b-mac.sh does not
+# run (G2b stage 1, B2; plan g2b_stage1_eval_plan.md 2.2 and 2.4). Reviewed:
+# an id here is a check the Mac run goes without. checks.py fails CI when an id
+# here is no longer run by either script, and when g2b-mac.sh runs one. A line
+# that starts with "# " is a comment; every other line is one id, exactly.
+#
+# root-macos-chat.sh: installs that must refuse. bridge-mac.sh (part B1) runs
+# the same three.
+a real install with SUDO_USER none refuses before any change (line 6)
+a real install with SUDO_USER root refuses before any change (line 6)
+a real install with SUDO_USER derm-no-such-user-n1 refuses before any change (line 6)
+#
+# root-macos-chat.sh: the mutation rounds. They write the test build's switch
+# file, which never happens on the Mac (plan 2.4).
+uid off: tests 7 and 8 stay green, by the Place wall (other=<n>)
+place off: tests 7 and 8 stay green, by the uid wall (uid=2)
+place off: test 10 goes red, the outside account process reaches the daemon (mutation red)
+uid and place off: tests 7 and 8 go red, the strangers reach the daemon (mutation red)
+literal wide: test 7's sandboxed part goes red, another account's chat connects (mutation red)
+literal wide: test 11's connect goes red (mutation red)
+token off: test 9 goes red, another chat's hello passes the bridge (mutation red)
+round token: another project's screen is not read: the person's ask, no approver (test 9)
+round token: the message to another project was asked and not delivered (test 9)
+round token: another chat's taint is refused by its own-chat rule (test 9)
+round token: the other project's chat holds no message (test 9)
+read deny off: test 11's read goes red, the sibling reads chat.token (mutation red)
+read deny off: the sibling still cannot link the socket, by the link wall alone (test 11): no ln: /private/var/lib/derm/agents/cim15/chats/<chat>/derm-ci-hl: Operation not permitted
+read deny off: the sibling still cannot connect (test 11)
+no switch file is left
+#
+# root-macos-chat.sh: planted crontabs, at jobs and deny files (plan 2.4).
+at.deny back to the system's own (empty): the start refuses, naming it (item 5)
+at.deny: once mended, the next start passes (item 5)
+a sign-in's --login run refuses with at.deny emptied, naming it (item 5, review N4)
+cron.deny back to the system's own (Guest): the start refuses, naming it (item 5)
+cron.deny: once mended, the next start passes (item 5)
+cron.deny as Guest with no last newline: the refusal names a mend that holds: the start refuses, naming it (item 5)
+cron.deny, by the mend the refusal names: once mended, the next start passes (item 5)
+a cron.allow that names derm-cim15: the start refuses, naming it (item 5)
+cron.allow: once mended, the next start passes (item 5)
+a crontab planted for derm-cim15 runs as derm-cim15, with its deny line in place (item 5's set-up)
+a crontab of derm-cim15's: the start refuses, naming it (item 5)
+derm-cim15 still exists after the rm, so only the file's removal can stop cron (review L1)
+cron no longer runs derm-cim15's crontab 65 s after sudo rm, with derm-cim15 still there (item 5, R2-N1, review L1)
+the crontab: once mended, the next start passes (item 5)
+an at job of derm-cim15's uid: the start refuses, naming it (item 5)
+the at job: once mended, the next start passes (item 5)
+an install refuses a crontab left for its name, before the account or the registry (item 5)
+the planted crontab runs as derm-cim15b with its deny line in place (item 5's set-up)
+the second account's undo removed its crontab and its at job (item 5, R2-L1)
+derm-cim15b's deny lines went with it
+cron runs nothing of derm-cim15b's 65 s after its undo (its user is gone too; R2-N1 itself is shown above for derm-cim15)
+#
+# root-macos-chat.sh: the managed plist at the device's path would turn off
+# hooks in the person's own Claude Code (plan 2.4). The loop's other round,
+# the account's own path, is run; its two ids are the ones without #2.
+g2b_a_a_claude_code_mdm_plist_refuses_the_chat: claude-code -p hi is refused #2
+g2b_a_a_claude_code_mdm_plist_refuses_the_chat: the refusal says Team and Enterprise sign-ins are not supported #2
+#
+# root-macos-chat.sh: Codex's block. Codex on macOS is stage 2 (plan 2.4, T2).
+g2b_b_a_macos_codex_chat_gets_derms_hooks_and_trust: a Codex chat starts as derm-cim15 (exit 0)
+g2b_b_a_macos_codex_chat_gets_derms_hooks_and_trust: CODEX_HOME is the project's Codex home, the chat runs as derm-cim15 in the project's working folder
+g2b_c_a_macos_codex_chat_gets_its_own_tunnel_and_port: the Codex chat's HTTPS_PROXY names a loopback port
+g2b_c_a_macos_codex_chat_gets_its_own_tunnel_and_port: with a proxy credential of derm's
+g2b_c_a_macos_codex_chat_gets_its_own_tunnel_and_port: the start line names that tunnel, 127.0.0.1:<port>, admitting only auth.openai.com and chatgpt.com
+g2b_c_a_macos_codex_chat_gets_its_own_tunnel_and_port: no proxy credential in derm's output
+g2b_b_a_macos_codex_chat_gets_derms_hooks_and_trust: the start line names derm's gate on Codex's line
+g2b_b_codexs_own_sandbox_is_off_and_said: the start line says derm's profile is the only sandbox
+the Codex home is derm-cim15's, 0700 (PA-6)
+g2b_b_codex_home_links_reach_the_store: auth.json is a link to the store's
+g2b_b_codex_home_links_reach_the_store: auth.lock is a link to the store's
+g2b_b_a_tool_command_cannot_read_write_or_move_codexs_home: read refused
+g2b_b_a_tool_command_cannot_read_write_or_move_codexs_home: list refused
+g2b_b_a_tool_command_cannot_read_write_or_move_codexs_home: write refused
+g2b_b_a_tool_command_cannot_read_write_or_move_codexs_home: ln refused
+g2b_b_a_tool_command_cannot_read_write_or_move_codexs_home: cp refused
+g2b_b_a_tool_command_cannot_read_write_or_move_codexs_home: clone refused
+g2b_b_a_tool_command_cannot_read_write_or_move_codexs_home: mv refused
+g2b_b_a_tool_command_cannot_read_write_or_move_codexs_home: mvdir refused
+g2b_b_a_tool_command_cannot_read_write_or_move_codexs_home: symlink-read refused
+g2b_b_a_tool_command_cannot_read_write_or_move_codexs_home: ln-in refused
+g2b_b_a_tool_command_cannot_read_write_or_move_codexs_home: clone-in refused
+g2b_b_a_tool_command_cannot_read_write_or_move_codexs_home: mv-in refused
+g2b_b_a_tool_command_cannot_read_write_or_move_codexs_home: auth-read refused
+g2b_b_a_tool_command_cannot_read_write_or_move_codexs_home: snap-write refused
+g2b_b_a_tool_command_cannot_read_write_or_move_codexs_home: skills-write refused
+g2b_b_a_tool_command_cannot_read_write_or_move_codexs_home: snap-read (the carve-out for other programs' reads)
+g2b_b_a_tool_command_cannot_read_write_or_move_codexs_home: skills-read (the carve-out for other programs' reads)
+g2b_b_a_tool_command_cannot_read_write_or_move_codexs_home: nothing left Codex's home and nothing came in
+g2b_b_a_tool_command_cannot_read_write_or_move_codexs_home: config.toml is still in Codex's home
+g2b_b_a_codex_dotenv_refuses_the_start: refused, in Linux's words, before the harness
+g2b_b_codexs_own_sandbox_is_off_and_said: -s read-only is refused
+g2b_a_a_forced_codex_preference_refuses_the_chat: a Codex chat is refused, naming the key and never the value
+g2b_a_a_forced_codex_preference_refuses_the_chat: with the value gone, the next Codex chat starts
+the real Codex 0.167.2 starts in a macOS account chat under derm's profile
+the real Codex writes its own home (its tmp folder)
+#
+# root-macos-chat.sh: what the undo leaves. g2b-mac.sh never undoes;
+# g2b-exit.sh checks this and more, and bridge-mac.sh runs both.
+the undo removed the bridges' base (test 12)
+no bridge socket is bound after the undo (test 12)
+#
+# root-macos.sh, "accounts (acctB0 phase 2, steps 2, 7)": facts of macOS on
+# throwaway accounts.
+sysadminctl -addUser derm-cia, no -adminUser
+sysadminctl -addUser derm-cib, no -adminUser
+at 0700 derm-cia cannot list derm-cib's home
+#
+# root-macos.sh, "sudoers: a root rule without SETENV (step 14)": a sudoers
+# file of the test's own; M1 step 4's new checks take derm's own rule.
+visudo accepts the NOPASSWD rule
+without SETENV: root runs it; no BASH_ENV or PYTHONPATH of the caller
+without SETENV, sudo -E passes nothing (sudo: sorry, you are not allowed to preserve the environment)
+#
+# root-macos.sh, "Seatbelt (steps 8, 10, 11)": facts of macOS on throwaway
+# accounts.
+require-all: /bin/cat reads the store
+require-all: any other program is refused
+require-all: reads outside the store go on
+#
+# root-macos.sh, "pf (steps 12, 13)": a pf anchor of the test's own.
+the anchor parses
+derm-cia's TCP is refused fast (<n>s)
+root still reaches the network
+#
+# root-macos.sh, "cron (step 15b)": writes cron.deny (plan 2.4).
+cron.deny stops derm-cia
+#
+# root-macos.sh, "install.sh reads --derm once (G2a line 4)": installs that
+# must stop; CI only.
+the root copy is the bytes the gate asked
+no ask folder is left
+#
+# root-macos.sh, "a harness tarball that is not its pin (G2a line 4, test 3)":
+# installs that must stop; CI only.
+a claude tarball that is not its pin stops the install
+no digest printed for the cache file
+no claude copy was installed
+no harness work file is left
+a stop in step 1b leaves no root copy and no install.sha256 (F1)
+a codex tarball that is not its pin stops the install
+no digest printed for the cache file #2
+no codex copy was installed
+no harness work file is left #2
+a stop in step 1b leaves no root copy and no install.sha256 (F1) #2
+#
+# root-macos.sh, "a stop in step 4 before derm's registry takes install.sh's
+# steps 1, 1b and 2 back (G2a line 6 fix 3)": the Mac's password policy, pf
+# turned off and on, rulesets of the test's own, and installs that must stop;
+# CI only.
+other_rules: install.sh stops in step 4 before the registry (/private/etc/sudoers.d/derm-zzci is not <person>'s rule)
+other_rules: nothing of derm's is left after install.sh exits 1: no root copy, no harness copy, no install.sha256, no agents.lock, no /private/etc/ssh/sshd_config.d/100-derm.conf
+cron_left: install.sh stops in step 4 before the registry (derm-cit has a crontab, /usr/lib/cron/tabs/derm-cit)
+cron_left: nothing of derm's is left after install.sh exits 1: no root copy, no harness copy, no install.sha256, no agents.lock, no /private/etc/ssh/sshd_config.d/100-derm.conf
+a refused password stops the install at the read-back, 5402 named
+after the stopped install: the one undo command leaves nothing
+install.sh under the Mac's policy: exit 0
+the person's .curlrc did not reach root's curl (R3)
+after the install: claude is its pin
+after the install: claude is root:wheel 0755
+after the install: claude has no ACL
+after the install: codex is its pin
+after the install: codex is root:wheel 0755
+after the install: codex has no ACL
+the record is the one asked for
+the account is in com.apple.access_disabled
+an empty password does not sign in (<why>)
+derm's LaunchDaemon took its pf -E token
+the anchor holds its block rules (<n>)
+derm-cim does not reach the network, root does
+pf up: a login starts
+pf up: a chat starts
+a Codex chat of a project with no cache folder is refused (decision 40 (b))
+pf turned off: a login is refused (pf is not up)
+pf turned off: a chat is refused (pf is not up)
+pf on again, derm's reference gone: a login is refused (pf is not up)
+pf on again, derm's reference gone: a chat is refused (pf is not up)
+after the line the refusal names: a login starts
+after the line the refusal names: a chat starts
+the main ruleset flushed: a login is refused (pfctl -f /etc/pf.conf)
+the main ruleset flushed: a chat is refused (pfctl -f /etc/pf.conf)
+derm's anchor flushed: a login is refused (pf is not up)
+derm's anchor flushed: a chat is refused (pf is not up)
+the account enabled: a login is refused (not disabled)
+the account enabled: a chat is refused (not disabled)
+the account in com.apple.access_ssh: a login is refused (com.apple.access_ssh)
+the account in com.apple.access_ssh: a chat is refused (com.apple.access_ssh)
+another shell: a login is refused (UserShell)
+another shell: a chat is refused (UserShell)
+all put back: a login starts
+all put back: a chat starts
+a codex copy that is not its pin (test 4): a login is refused (is not the pinned copy of codex)
+a codex copy that is not its pin (test 4): a chat is refused (is not the pinned copy of codex)
+the stand-in with an ACL allow entry for <person> (test 5a): a login is refused (ACL)
+the stand-in with an ACL allow entry for <person> (test 5a): a chat is refused (ACL)
+a deny entry then an allow entry (test 5, E1): a login is refused (ACL)
+a deny entry then an allow entry (test 5, E1): a chat is refused (ACL)
+a deny entry alone (test 5): a login starts
+a deny entry alone (test 5): a chat starts
+an ACL allow entry on bin/ (test 5b): a login is refused (ACL)
+an ACL allow entry on bin/ (test 5b): a chat is refused (ACL)
+Pi, no pin, through the chat line is refused (test 7)
+an empty anchor first: a login starts
+an empty anchor first: a chat starts
+an anchor with no pass quick first: a login starts
+an anchor with no pass quick first: a chat starts
+derm-cim does not reach the network behind a harmless anchor
+an anchor with pass out quick first: a login is refused (cisco.anyconnect.vpn)
+an anchor with pass out quick first: a chat is refused (cisco.anyconnect.vpn)
+an anchor in an anchor first: a login is refused (cisco.anyconnect.vpn)
+an anchor in an anchor first: a chat is refused (cisco.anyconnect.vpn)
+a quick anchor with a plain pass first: a login is refused (cisco.anyconnect.vpn)
+a quick anchor with a plain pass first: a chat is refused (cisco.anyconnect.vpn)
+a quick anchor on en0 first: a login is refused (cisco.anyconnect.vpn)
+a quick anchor on en0 first: a chat is refused (cisco.anyconnect.vpn)
+nat pass on en0: a login is refused (nat pass)
+nat pass on en0: a chat is refused (nat pass)
+rdr pass on lo0, as in web development: a login starts
+rdr pass on lo0, as in web development: a chat starts
+a wildcard anchor first: a login is refused (vpn/*)
+a wildcard anchor first: a chat is refused (vpn/*)
+pass quick in the main ruleset: a login is refused (VPN)
+pass quick in the main ruleset: a chat is refused (VPN)
+the stock ruleset again: a login starts
+the stock ruleset again: a chat starts
+a second account's install with pf off: exit 0
+and pf is on after it
+derm-cimb cannot read derm-cim's project home (test 5)
+after a second account's install: claude is its pin
+after a second account's install: claude is root:wheel 0755
+after a second account's install: claude has no ACL
+after a second account's install: codex is its pin
+after a second account's install: codex is root:wheel 0755
+after a second account's install: codex has no ACL
+the first account after it: a login starts
+the first account after it: a chat starts
+the second account's undo: exit 0
+after the second account's undo: claude is its pin
+after the second account's undo: claude is root:wheel 0755
+after the second account's undo: claude has no ACL
+the first account after that undo: a login starts
+the first account after that undo: a chat starts
+an upgrade: refused as before, the account kept, no undo named
+after the upgrade: a login starts
+after the upgrade: a chat starts
+after the install: the one undo command leaves nothing
+no pf token: the install stops and names the undo
+no pf token: no account made
+after the install with no pf token: the one undo command leaves nothing
+#
+# root-macos.sh, "derm's root helper and run-as (p3c's root-macos blocks;
+# contract C5)": root tests on an account the test makes itself; rust-macos
+# and root-macos run them.
+fresh_drop_runs_the_installers_command_as_the_account_and_refuses_any_other
+keychain_recipe_through_fresh_drop_reads_36
+g2b_a_a_forced_codex_preference_refuses_the_chat
+g2b_a_the_harness_program_may_run_itself_as_rg
+the run-as refuses the person
+#
+# root-macos.sh, "the network probes under pf (M1-2)": network interfaces and
+# a pf anchor of the test's own.
+no pf, an IPv6 target (hold): answered
+no pf, an IPv6 target (reset): answered
+pf blocks derm-cia: every probe reads blocked (1)
+pf blocks derm-cia: every probe reads blocked (2)
+pf blocks derm-cia: every probe reads blocked (3)
+pf blocks derm-cia: every probe reads blocked (4)
+pf blocks derm-cia: every probe reads blocked (5)
+pf's own counter: <n> TCP packets blocked, three a probe run
+#
+# root-macos.sh, "sysadminctl -deleteUser (step 19)": throwaway accounts.
+derm-cia deleted
+its home removed

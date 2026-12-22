@@ -2,7 +2,7 @@
 """G2b stage 1, B1: judges one seam turn (contract G2-macos-accounts.md,
 acceptance lines 2 and 8) from what the stand-in model wrote down
 (lf_model.py) and the daemon's records of the turn's chat (daemon_client.py
-tail). CI only.
+tail). CI's, and g2b-mac.sh's.
 
   lf_judge.py <chat> <model log> <records> <offered> <call>...
 

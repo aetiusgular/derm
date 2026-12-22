@@ -10,6 +10,8 @@
 # It makes a group and two accounts, a sudoers file, a pf anchor and a cron
 # deny line, and removes every one of them at the end (a trap). Never run it
 # on a person's Mac. Written for /bin/bash 3.2. Exit 0 when every check passed.
+# The blocks between "# g2b-mac: begin" and "end" marks, and nothing else of it,
+# also run in g2b-mac.sh, on the Mac too (g2b/cut.sh).
 set -u
 export LC_ALL=C PATH=/usr/bin:/bin:/usr/sbin:/sbin
 [ "${DERM_ROOT_MACOS_TEST:-}" = 1 ] || { echo "set DERM_ROOT_MACOS_TEST=1: this test changes the system" >&2; exit 2; }
@@ -386,6 +388,7 @@ starts_block() {
 	install -o root -g wheel -m 0755 "$SA/codex-echo.sh" "$LIB/bin/codex"
 	starts "after the upgrade" run
 }
+# g2b-mac: begin harness-copies
 # G2a line 4: the harnesses' root copies (lane_2_rootcopies_research.md).
 # Each pinned copy as derm's root copy prints it: root:wheel 0755, no ACL,
 # the pinned sha256, and codesign's verdict and team (read, never run).
@@ -412,6 +415,7 @@ work_left() {
 	local f
 	for f in "$LIB"/.harness.* "$LIB"/bin/.*.new; do [ -e "$f" ] && printf '%s ' "$f"; done
 }
+# g2b-mac: end harness-copies
 curlrc_plant() { # $1 the person
 	local ph
 	ph="$(dscl . -read "/Users/$1" NFSHomeDirectory | sed 's/^NFSHomeDirectory: //')"
@@ -569,6 +573,7 @@ takeback_block() {
 		rm -rf "$LIB" "$REGDIR" "$dropin"
 	done
 }
+# g2b-mac: begin login-folder
 # M1-3: where a sign-in's harness runs when the person runs derm in a folder
 # of their own: 0700, and one open to all below it, which an inherited
 # working folder would hand the account past the 0700. The harness is a
@@ -590,6 +595,7 @@ login_folder() {
 	note "$(ls -ldeO /private/var/empty | tr '\n' ';')"
 	install -o root -g wheel -m 0755 "$SA/codex-echo.sh" "$LIB/bin/codex"
 }
+# g2b-mac: end login-folder
 # M12-1: pf ends at a "quick" rule in an anchor the main ruleset names before
 # com.apple/*, as Cisco's VPN is reported to write one. Real rulesets, with
 # the stock one put back.
@@ -721,6 +727,7 @@ derm_blocks() {
 	printf '# derm CI (contract C5)\n%s ALL=(root) NOPASSWD: %s\n' "$P" "$LIB/bin/derm-macos-account" >"$S/hsudoers"
 	visudo -cf "$S/hsudoers" >/dev/null || { bad "visudo refused C5's rule"; return; }
 	install -o root -g wheel -m 0440 "$S/hsudoers" "$HSUDOERS"
+	# g2b-mac: begin sweep
 	local helper=(/usr/bin/sudo -n -- "$LIB/bin/derm-macos-account")
 	local rel=signin/codex/auth.json
 	out="$(as "$P" "${helper[@]}" --present --account "$C" --home "$CH" -- "$rel" 2>&1)"; code=$?
@@ -778,9 +785,11 @@ derm_blocks() {
 	out="$(as "$P" "${helper[@]}" --account "$C" --home "$CH" --chat ci-i6 --chat-dir "$CH/chats/ci-i6" --store "$CH/signin/codex" --plan "$T/plan" --idle -- "$LIB/bin/codex" 2>&1)"; code=$?
 	note "a start with --idle: exit $code: $(printf '%s' "$out" | tr '\n' ';' | cut -c1-600)"
 	i6_log
+	# g2b-mac: end sweep
 	rm -f "$HSUDOERS"
 }
 
+# g2b-mac: begin sweep-log
 # I-6: each sweep's entry in the system log, read by the contract's command
 # (C2 (6), "The sweep's record") for up to 30 s: root's, and its text in
 # clear. Not by program path: macOS 26 gives the helper's entries the path of
@@ -809,6 +818,7 @@ i6_log() {
 	done
 	[ "$(grep -c 'mode=' "$S/log.ours")" -ge 2 ] || { head -5 "$S/log.err"; cut -c1-1200 "$S/log.out" | head -8; } | sed 's/^/    /'
 }
+# g2b-mac: end sweep-log
 derm_blocks
 
 echo "== the network probes under pf (M1-2)"

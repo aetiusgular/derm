@@ -9,7 +9,9 @@
 #
 #   sudo DERM_ROOT_MACOS_TEST=1 DERM_CI_DERM=.. DERM_CI_DAEMON=.. scripts/auto/ci/root-macos-chat.sh
 #
-# Never run it on a person's Mac. Written for /bin/bash 3.2.
+# Never run it on a person's Mac. Written for /bin/bash 3.2. The blocks between
+# "# g2b-mac: begin" and "end" marks, and nothing else of it, also run in
+# g2b-mac.sh, on the Mac too (g2b/cut.sh; plan g2b_stage1_eval_plan.md 2.4).
 set -u
 export LC_ALL=C PATH=/usr/bin:/bin:/usr/sbin:/sbin
 # derm's test-home guard (S-8): a debug derm in a Cargo build folder, or one
@@ -88,6 +90,7 @@ for _ in $(seq 1 50); do [ -S "$RUN/daemon.sock" ] && [ -f "$RUN/tap.endpoint" ]
 as "$P" "$DERM_CI_DERM" project add "$S/web" --name ci-m15 || bad "derm project add"
 # G2a line 6, test 7: a second account, for another account's chat.
 sh "$PKG/install.sh" --account "${SLUG}b" --subscription CI --derm "$DERM_CI_DERM" ${HCARGS[@]+"${HCARGS[@]}"} --yes >"$S/install-b.out" 2>&1 || { bad "the second account's install.sh"; tail -8 "$S/install-b.out"; }
+# g2b-mac: begin chat
 BB="/private/var/lib/derm/bridges/$(id -u "$P")"
 if [ "$(stat -f '%Su %Lp' /private/var/lib/derm/bridges 2>&1)" = "root 755" ] && [ "$(stat -f '%Su %Lp' "$BB" 2>&1)" = "$P 711" ]; then ok "the install made the bridges' base, root's, and $BB, $P's, 0711 (line 6)"; else bad "the bridges' base: $(ls -ld /private/var/lib/derm/bridges "$BB" 2>&1 | tr '\n' ' ')"; fi
 # The stand-in's own steps for line 6 wait for these; chats outside the
@@ -255,7 +258,9 @@ if [ "$(cat "$S/code")" = 0 ] && grep -q "a note, not a stop: .*settings.local.j
 	grep -v '^S ' "$S/log/chat" | tail -4 | cut -c1-600 | sed 's/^/    /'
 fi
 as "$A" /bin/rm "$d/settings.local.json"
+# g2b-mac: end chat
 
+# g2b-mac: begin links
 # G2a line 5, test 7 (P3): links planted as the account, outside any
 # sandbox, before a start of the same project. Each start refuses naming the
 # link, or replaces the name without following it, and nothing is written at
@@ -316,7 +321,9 @@ chat -p hi
 if [ ! -e "$CFGW/.config.json" ] && ls "$CFGW"/.config.json.derm-aside-* >/dev/null 2>&1; then ok "a config folder's .config.json is moved aside (test 8, decision 46)"; else
 	bad "CFG/.config.json: exit $(cat "$S/code"); $(ls -a "$CFGW" 2>&1 | tr '\n' ' ')"
 fi
+# g2b-mac: end links
 
+# g2b-mac: begin bridge
 # G2a line 6: the daemon bridge (`lane_2_bridge_research.md` section 9).
 # Each round starts a stand-in chat A of the first account; while it waits,
 # strangers try A's bridge from outside, then a sibling chat of the same
@@ -492,6 +499,7 @@ t9_checks base
 case "$(sline a-base t9-tail)" in *"only its own chat"*) ok "another chat's records are not tailed (test 9)" ;; *) bad "t9-tail: $(sline a-base t9-tail)" ;; esac
 got_reply "$(sline a-base t9-other)" && bad "another chat's hello passed this bridge: $(sline a-base t9-other)" || ok "another chat's token does not pass this bridge (test 9)"
 note "test 9's replies: list $(sline a-base t9-list | cut -c1-200); take $(sline a-base t9-take | cut -c1-200)"
+# g2b-mac: end bridge
 
 # Mutation rounds (R2-M1, R3-L1): each walls-off set, and what it must show.
 echo "-- mutation: the uid check off alone"
@@ -524,6 +532,7 @@ case "$(sline s-read sib-conn)" in *"not permitted"*) ok "read deny off: the sib
 # Later stand-in chats skip the approver again.
 touch "$S/approver-gone"
 
+# g2b-mac: begin l-d
 # G2b L-D (PA-12; acceptance line 4): a renewal in ask mode inside a macOS
 # account chat. The CI approver answers the start card yes and the renewal
 # card no after 3 s; the stand-in's route= is the renewal, through its own
@@ -569,6 +578,7 @@ case " $DREC " in *" ask:renewal:$A:no:approver "*) ok "$T1D: the daemon's renew
 held="$(printf '%s\n' $DREC | sed -n 's/^conn:refused:True:no:\([0-9]*\)$/\1/p' | head -1)"
 if [ -n "$held" ] && [ "$held" -ge 2500 ]; then ok "$T1D: the tunnel held the renewal's CONNECT $held ms, until the card's answer, then refused it"; else bad "$T1D: the tunnel's record of the renewal: '$DREC'"; fi
 [ "$(cat "$S/code-d-ask" 2>/dev/null)" = 0 ] && ok "$T1D: derm run: exit 0" || bad "$T1D: derm run: exit $(cat "$S/code-d-ask" 2>/dev/null)"
+# g2b-mac: end l-d
 
 # G2a item 5 (E5 (b); lane_2_e5b_research.md section 5): the cron and at
 # walls are read at every start. Each case breaks one wall as an upgrade, a
@@ -642,6 +652,7 @@ if [ "$code" != 0 ] && printf '%s' "$out" | grep -qF "$CD/tabs/${A}c" && ! id "$
 fi
 rm -f "$CD/tabs/${A}c"
 
+# g2b-mac: begin l-a-refusals
 # G2b lane L-A (design lane_3_g2b_design.md sections 3.1 and 6; contract
 # G2-macos-accounts.md lines 1 and 2): what a macOS account chat refuses, and
 # the walls it starts inside. The stand-in is still Claude Code's.
@@ -678,6 +689,7 @@ g2b_refused g2b_a_codexs_driver_words_are_refused_on_a_macos_account codex "app-
 g2b_refused g2b_a_codexs_driver_words_are_refused_on_a_macos_account codex "mcp-server lets another program drive Codex" -- mcp-server
 g2b_refused g2b_a_codexs_driver_words_are_refused_on_a_macos_account codex "exec-server lets another program drive Codex" exec-server
 g2b_refused g2b_a_codexs_driver_words_are_refused_on_a_macos_account codex "remote-control lets another program drive Codex" remote-control
+# g2b-mac: end l-a-refusals
 # PA-3: Claude Code's managed preferences, PR-6c's steps: a root-written
 # plist with disableAllHooks, at the device's path, then at the account's.
 MP="/Library/Managed Preferences"
@@ -693,6 +705,7 @@ for at in "$MP/com.anthropic.claudecode.plist" "$MP/$A/com.anthropic.claudecode.
 done
 rmdir "$MP/$A" 2>/dev/null
 [ -n "$MPNEW" ] && rmdir "$MP" 2>/dev/null
+# g2b-mac: begin l-a-zsh
 # PA-4: the installer's empty root folder, and one chat whose HOME holds a
 # .zshenv that would end every zsh at once (PR-2: zsh read it, -c too).
 # G2b decision 43 (L-F; design 2.4; changed check, recorded: the folder was
@@ -721,7 +734,9 @@ has "route-sandbox-exec=refused" "g2b_a_no_process_in_the_chat_runs_the_harness_
 grep -q "^S route-.*=store" "$S/log/chat" && bad "g2b_a_no_process_in_the_chat_runs_the_harness_program: a route read the store" || ok "g2b_a_no_process_in_the_chat_runs_the_harness_program: no route read the store (a copy runs, and cannot)"
 [ "$(cat "$S/code")" = 0 ] && ok "the G2b chat: derm run exit 0" || bad "the G2b chat: derm run exit $(cat "$S/code")"
 g2b_settings "after G2b's chats"
+# g2b-mac: end l-a-zsh
 
+# g2b-mac: begin real-claude
 # G2a line 5, test 9 (rewritten for item 3's review Q1): the real pinned
 # Claude Code in the account chat, with no sign-in. It must get past derm's
 # inline --settings (which it writes under CLAUDE_CODE_TMPDIR, else under
@@ -841,7 +856,9 @@ elif [ -n "${DERM_CI_HARNESS_CACHE:-}" ]; then
 else
 	note "test 9 not run: no pinned Claude Code (DERM_CI_HARNESS_CACHE unset)"
 fi
+# g2b-mac: end real-claude
 
+# g2b-mac: begin l-f
 # G2b lane L-F (contract G2-macos-accounts.md v4, decisions 38 to 50 and
 # acceptance line 19; design g2b_settings_port_design.md revision 3,
 # section 4): the settings port's red checks M1 to M11, M13 and M14, M12's
@@ -1718,7 +1735,9 @@ elif [ -n "${DERM_CI_HARNESS_CACHE:-}" ]; then
 else
 	note "L-F: the real Claude Code's steps (M1 to M6, M8's hook, M10, M11, M13, M14, B1) not run: no project folder or no pinned Claude Code (DERM_CI_HARNESS_CACHE unset)"
 fi
+# g2b-mac: end l-f
 
+# g2b-mac: begin redirects
 # G2b L-F round 3: the (b) redirects (decision 40 (b); design
 # g2b_settings_port_design.md 3.2; reviews A F-1 and B M-2). In a real
 # account chat of the L-F project (the stand-in, mode "redirects"): every
@@ -1821,6 +1840,7 @@ if [ -n "$LFP" ]; then
 else
 	bad "round 3: the (b) redirects: not judged: no L-F project folder"
 fi
+# g2b-mac: end redirects
 
 # G2b lane L-B (design lane_3_g2b_design.md sections 3.2 and 6; contract
 # G2-macos-accounts.md line 5): Codex's own home, its gate and its .env. The
@@ -1915,11 +1935,13 @@ else
 	note "the real Codex not run: no pinned Codex (DERM_CI_HARNESS_CACHE unset)"
 fi
 
+# g2b-mac: begin bridges-gone
 # G2a line 6, test 12: no chat's bridge outlives its chat, and the undo
 # leaves no bridge folder and no bound bridge socket.
 echo "== G2a line 6, test 12: nothing of the bridges is left"
 left="$(find "$BB" -mindepth 1 -maxdepth 1 2>/dev/null | head -5 | tr '\n' ' ')"
 [ -z "$left" ] && ok "every chat's bridge folder went with its chat (test 12)" || bad "bridge folders left after their chats: $left"
+# g2b-mac: end bridges-gone
 # G2a item 5 (review R2-L1, R2-N1): the second account's undo, not the
 # last, removes its own crontab and at job before its deny line goes, and
 # cron stops running the crontab once it is gone.

@@ -1,6 +1,7 @@
 #!/usr/bin/python3
 """G2b L-F's loopback stand-in model (design g2b_settings_port_design.md
-section 4, the test seam). CI only, never on a person's Mac.
+section 4, the test seam). CI's, and g2b-mac.sh's on the Mac (plan
+g2b_stage1_eval_plan.md 2.4); nothing else runs it on a person's Mac.
 
 Rules section 9 item 12's exception, named here: this is hand-written from
 the Messages API's public streaming shape (message_start, content_block_*,

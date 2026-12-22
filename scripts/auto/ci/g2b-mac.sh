@@ -1,0 +1,371 @@
+#!/bin/bash
+# G2b stage 1, B2: the checks of a macOS account chat that need no sign-in, for
+# the end eval's run on Tony's Mac and, the same way and from the same bundle,
+# in CI (plan g2b_stage1_eval_plan.md 2.2, rows B2 and B7): G2b lines 1, 3 and
+# 19, M1 steps 3, 4, 7, 8, 9, 11 and 12, and G2a lines 3, 4 and 5.
+#
+#   sudo DERM_ROOT_MACOS_TEST=1 DERM_CI_DERM=.. DERM_CI_DAEMON=.. scripts/auto/ci/g2b-mac.sh
+#   sudo SUDO_USER=<the same person> scripts/auto/ci/g2b-exit.sh     # always, after it
+#
+# Most of it is root-macos-chat.sh's and root-macos.sh's own lines, cut by
+# g2b/cut.sh into g2b/blocks. What only CI may do is in neither: the switch
+# file and its mutation rounds, the device-wide managed plist, planted cron and
+# at jobs, Codex's block, pf and the password policy.
+#
+# - The person is derm-runner and nobody else (person_ok, g2b-exit.sh), checked
+#   before anything is read or changed.
+# - It never undoes its install, however it ends: a sign-in may follow it, and
+#   an uninstall does not end one. g2b-exit.sh does, by the state file this
+#   writes before its first install.
+# - It passes only when the checks that passed are exactly those of
+#   g2b/g2b-required, each once (g2b/checks.py). A check that became a note, a
+#   dropped block and a stop halfway all fail it.
+#
+# CI-only stand-ins run here, on a person's Mac too (plan 2.4, M8; T3 asks
+# Tony): the stand-in harnesses, the loopback stand-in model and the model
+# seam. What it writes outside derm's own places: /private/tmp/derm-m15, the
+# state file, the person's ~/.derm/policy.json (refused when one is there) and
+# derm's own ~/.derm and Library/Application Support/derm, the managed plist at
+# the agent account's own path, and in CI alone sudoers.d/ci-derm-m1.
+# Written for /bin/bash 3.2.
+set -u
+export LC_ALL=C PATH=/usr/bin:/bin:/usr/sbin:/sbin
+HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# Its functions, and through it bridge-mac.sh's (scrub, notes_of, root_alone,
+# before_install). Each stops there when sourced.
+# shellcheck source=scripts/auto/ci/g2b-exit.sh
+. "$HERE/g2b-exit.sh"
+PASSED=0 FAILED=0 NF=0 ENDED="" OURS="" DAEMON=""
+S="" P="" CT="" rctl=""
+
+ok() {
+	echo "  pass: $*"
+	PASSED=$((PASSED + 1))
+	printf '%s\n' "$*" | tr '\n' ' ' >>"$S/passed"
+	echo >>"$S/passed"
+}
+# The one check that may end "NF with SIP on" (plan 2.2 and 2.4): SIP may
+# itself refuse root's heap and vmmap on the live Claude Code. Only when SIP is
+# on, both tools ran to their own end and read nothing, and root's other
+# control (the get-task-allow target) was granted. rctl then lets the chat's
+# own heap, vmmap and leaks checks on that target be judged; they show that the
+# chat read nothing, and not that the tools could have.
+READERS="M13 control: root's heap or vmmap, outside the profile, reads the live Claude Code"
+nf_with_sip() { # $1 the FAIL's text
+	case "$1" in "$READERS:"*) ;; *) return 1 ;; esac
+	case "$(sip_line)" in "System Integrity Protection status: enabled"*) ;; *) return 1 ;; esac
+	[ -n "${tctl:-}" ] || return 1
+	grep -q '^S lf-ctl-heap-cc=read=no end=exit=[0-9]* ' "$CT" 2>/dev/null && grep -q '^S lf-ctl-vmmap-cc=read=no end=exit=[0-9]* ' "$CT" 2>/dev/null
+}
+bad() {
+	if nf_with_sip "$*"; then
+		echo "  NF with SIP on: $*" | tr '\n' ' ' | cut -c1-600
+		NF=$((NF + 1))
+		# shellcheck disable=SC2034 # read by the block l-f
+		rctl=nf
+		printf '%s\n' "$READERS (none)" >>"$S/nf"
+		return 0
+	fi
+	echo "  FAIL: $*"
+	FAILED=$((FAILED + 1))
+}
+note() { echo "  note: $*"; }
+# root-macos-chat.sh's as(), but a project the person's derm already knows is
+# not an error: in CI that script ran first as the same person.
+as() {
+	local u="$1" o c
+	shift
+	if [ "${2:-}" = project ] && [ "${3:-}" = add ]; then
+		o="$(sudo -n -H -u "$u" /usr/bin/env DERM_TEST_HOME=record "$@" 2>&1)"
+		c=$?
+		printf '%s\n' "$o"
+		case "$o" in *"is already project"*) return 0 ;; esac
+		return "$c"
+	fi
+	sudo -n -H -u "$u" /usr/bin/env DERM_TEST_HOME=record "$@"
+}
+# The blocks build g2b/*.c with cc; the bundle holds them built, so the Mac
+# needs no compiler for them.
+cc() { # -O0 -o <out> <folder>/<name>.c
+	[ $# = 4 ] && [ "$1 $2" = "-O0 -o" ] || return 1
+	/bin/cp "$BIN/g2b-$(basename "$4" .c)" "$3"
+}
+# One of cut.sh's blocks, run in this shell. A block that is not there ends
+# the run: every id of it would be missing anyway.
+block() {
+	local f="$HERE/g2b/blocks/$1.sh"
+	[ -s "$f" ] || { bad "the block $1 is not in the bundle"; exit 1; }
+	# shellcheck disable=SC1090
+	. "$f"
+}
+# The person guard, asked again by this program about itself: another name in
+# SUDO_USER must stop it before any change.
+guard_check() { # $1 the name
+	local out code
+	out="$(SUDO_USER="$1" /bin/bash "$HERE/g2b-mac.sh" 2>&1 </dev/null)"
+	code=$?
+	if [ "$code" = 64 ] && [ "$out" = "g2b-mac: refused: the person is '$1', not the runner's own user derm-runner; nothing was changed" ] && ! there "$STATE" && ! there "$LIB"; then
+		ok "person guard: SUDO_USER $1 is refused before any change"
+	else
+		bad "person guard: SUDO_USER $1: exit $code: $(printf '%s' "$out" | tail -2 | tr '\n' ' ' | cut -c1-300)"
+	fi
+}
+# One prebuilt unit test, by its full name, run by the words before it.
+rust_test() { # $1 the id, $2 the test; the rest: what runs the program
+	local id="$1" t="$2" out
+	shift 2
+	out="$("$@" --exact "$t" 2>&1 </dev/null)"
+	# A name that matches nothing runs no test and exits 0.
+	if printf '%s\n' "$out" | grep -Fxq "test $t ... ok" && printf '%s\n' "$out" | grep -Eq '^test result: ok\. 1 passed; 0 failed; '; then ok "$id"; else
+		bad "$id"
+		printf '%s\n' "$out" | tail -25 | sed 's/^/    /'
+	fi
+}
+# The clean-up of this program's own things only. Never an uninstall.
+own_end() {
+	local code=$?
+	set +e
+	[ -z "$OURS" ] && return 0
+	[ -n "$P" ] && {
+		pkill -TERM -u "$P" -f "$WORK/built/derm run"
+		pkill -u "$P" -f lf_model.py
+		pkill -u "$P" -f derm-m1-listen
+		[ -n "$DAEMON" ] && pkill -u "$P" -x derm-daemon
+		unplant "$P"
+	} 2>/dev/null
+	rm -rf "$WORK"
+	[ -n "$ENDED" ] || echo "g2b-mac: stopped before its end: FAIL ($PASSED passed, $FAILED failed)"
+	there "$STATE" && echo "g2b-mac: derm is still installed; g2b-exit.sh takes it back out"
+	# A block that ends the script, with whatever exit, is no pass.
+	[ -n "$ENDED" ] || [ "$code" != 0 ] || code=1
+	exit "$code"
+}
+# Sourced (test_g2b_mac.py), the script stops here.
+[ "${BASH_SOURCE[0]}" = "$0" ] || return 0
+
+refuse() { echo "g2b-mac: refused: $*; nothing was changed"; exit 64; }
+[ "${DERM_ROOT_MACOS_TEST:-}" = 1 ] || refuse "set DERM_ROOT_MACOS_TEST=1: this test changes the system"
+[ "$(id -u)" = 0 ] && [ "$(uname -s)" = Darwin ] || refuse "run as root on macOS"
+P="${SUDO_USER:-}"
+why="$(person_ok "$P" "$(id -u "$P" 2>/dev/null)" "$(audit_uid)" "$(sip_line)")" || refuse "$why"
+there "$STATE" && refuse "$STATE is there: an earlier run was not taken back out (g2b-exit.sh)"
+SLUG=cim15
+A=derm-$SLUG H=/private/var/lib/derm/agents/$SLUG
+SWITCH_FILE=/private/etc/derm/test-bridge-walls-off
+for d in "$LIB" /private/etc/derm /private/var/lib/derm "$WORK" "$SWITCH_FILE" "$MANAGED/$A" "$CI_SUDOERS"; do there "$d" && refuse "$d exists; this test starts from none"; done
+for d in "$A" "${A}b"; do id "$d" >/dev/null 2>&1 && refuse "the user $d exists; this test starts from none"; done
+{ [ -x "${DERM_CI_DERM:-}" ] && [ -x "${DERM_CI_DAEMON:-}" ]; } || refuse "DERM_CI_DERM and DERM_CI_DAEMON must name the built programs"
+REQUIRED="$HERE/g2b/g2b-required"
+[ -s "$REQUIRED" ] || refuse "no list of required checks at $REQUIRED"
+BIN="$(cd "$HERE/../../.." && pwd)/bin"
+for d in g2b-spawn g2b-lf_tfp g2b-lf_target g2b-lf_swap derm-tests; do [ -x "$BIN/$d" ] || refuse "the bundle has no bin/$d"; done
+PH="$(dscl . -read "/Users/$P" NFSHomeDirectory | sed 's/^NFSHomeDirectory: //')"
+[ -d "$PH" ] || refuse "no home for $P"
+{ there "$PH/.derm/policy.json" || there "$PH/.derm/gate.json"; } && refuse "$P has a policy file of their own"
+
+export DERM_TEST_HOME=record
+trap own_end EXIT
+trap 'exit 143' HUP INT TERM
+# Its fixed name is the one the stand-ins read (they are pinned by their
+# bytes). mkdir(2) takes no name that is there, a link included.
+mkdir -m 0755 "$WORK" || refuse "could not make $WORK"
+OURS=1
+S="$WORK"
+: >"$S/passed" && : >"$S/nf"
+RUN="$PH/Library/Application Support/derm"
+PKG="$(cd "$HERE/../../.." && pwd)/packaging/macos/agent-user"
+install -d -m 0755 "$S/built" "$S/ci" "$S/t"
+install -d -o "$P" -m 0755 "$S/web" "$S/log"
+# The bundle is unpacked where only root reads. The person runs the stand-in
+# model and the daemon client, so they are run from copies.
+cp -R "$HERE/standin" "$S/ci/standin" && cp "$HERE/daemon_client.py" "$S/ci/" && chmod -R go=u-w "$S/ci" || { bad "could not copy the stand-ins"; exit 1; }
+SA="$S/ci/standin"
+install -m 0755 "$DERM_CI_DERM" "$S/built/derm" && install -m 0755 "$DERM_CI_DAEMON" "$S/built/derm-daemon" && install -m 0755 "$BIN/derm-tests" "$S/derm-tests" || { bad "could not copy the builds"; exit 1; }
+DERM_CI_DERM="$S/built/derm" DERM_CI_DAEMON="$S/built/derm-daemon"
+HCARGS=()
+[ -n "${DERM_CI_HARNESS_CACHE:-}" ] && HCARGS=(--harness-cache "$DERM_CI_HARNESS_CACHE")
+# The blocks read it as "the pinned Claude Code must be there, or fail".
+DERM_CI_HARNESS_CACHE=required
+# A place nothing can be written at: a block that asks for the test build's
+# switch file gets none.
+SWITCH=/dev/null/no-switch-file
+
+echo "== G2b stage 1, B2: the person guard"
+for d in root daemon nobody derm-no-such-user; do guard_check "$d"; done
+
+echo "== one real account chat (M1-4)"
+CRON=/usr/lib/cron SUDOERS_D=/private/etc/sudoers.d
+before_install
+state_begin "$P" "$(sha_of "$DERM_CI_DERM")" || { bad "could not write $STATE"; exit 1; }
+install_one() { # $1 slug, $2 its output's file, $3 its name
+	state_add tried "$1" || { bad "could not write $STATE"; exit 1; }
+	sh "$PKG/install.sh" --account "$1" --subscription CI --derm "$DERM_CI_DERM" ${HCARGS[@]+"${HCARGS[@]}"} --yes >"$2" 2>&1 </dev/null || { bad "$3"; notes_of "$3" "$2"; exit 1; }
+	state_add uid "$(id -u "derm-$1")" || { bad "could not write $STATE"; exit 1; }
+}
+install_one "$SLUG" "$S/install.out" "the install"
+if [ "$(sha_of "$LIB/bin/derm")" = "$(state_get derm)" ] && ! why="$(state_bad)"; then ok "exit path: the state file is whole and names derm's root copy by its sha256"; else bad "exit path: the state file: ${why:-its sha256 is not that of $LIB/bin/derm}"; fi
+as "$P" /bin/bash -c 'exec nohup "$1" --foreground >"$2" 2>&1 </dev/null' _ "$DERM_CI_DAEMON" "$S/log/daemon" &
+DAEMON=1
+for _ in $(seq 1 50); do [ -S "$RUN/daemon.sock" ] && [ -f "$RUN/tap.endpoint" ] && break; sleep 0.2; done
+[ -S "$RUN/daemon.sock" ] && ok "derm-daemon runs as $P" || { bad "no daemon: $(tail -5 "$S/log/daemon")"; exit 1; }
+as "$P" "$DERM_CI_DERM" project add "$S/web" --name ci-m15 || bad "derm project add"
+install_one "${SLUG}b" "$S/install-b.out" "the second account's install"
+
+echo "== G2a line 4: the harnesses' root copies"
+block harness-copies
+harness_copies "G2a line 4, both accounts installed"
+# The blocks of root-macos-chat.sh, in its order.
+block chat
+block links
+block bridge
+# As after the mutation rounds and item 5's block, which are not run: later
+# stand-in chats wait for nothing.
+touch "$S/go" "$S/approver-gone"
+block l-d
+touch "$S/go" "$S/approver-gone"
+rm -f "$S/sibling-of" "$S/approver-on"
+block l-a-refusals
+# PA-3 at the account's own path alone (that block's loop also writes the
+# device's path, which would turn off hooks in every Claude Code on the Mac).
+at="$MANAGED/$A/com.anthropic.claudecode.plist"
+[ -d "$MANAGED" ] || { touch "$S/managed-made" && install -d -o root -g wheel -m 0755 "$MANAGED"; }
+install -d -o root -g wheel -m 0755 "$MANAGED/$A"
+printf '{"disableAllHooks":true}' | plutil -convert binary1 -o "$at" - && chmod 0644 "$at" || bad "plutil $at"
+g2b_refused g2b_a_a_claude_code_mdm_plist_refuses_the_chat claude-code "$at" -p hi
+grep -q "Team and Enterprise" "$S/log/g2b" && ok "g2b_a_a_claude_code_mdm_plist_refuses_the_chat: the refusal says Team and Enterprise sign-ins are not supported" || bad "the MDM refusal's words: $(tail -2 "$S/log/g2b" | tr '\n' ' ' | cut -c1-400)"
+unplant "$P"
+block l-a-zsh
+block real-claude
+block l-f
+block redirects
+
+# M1's steps from inside one chat of the L-F project: the stand-in's mode
+# "m1rows" (standin/claude-probe.sh).
+echo "== G2b stage 1, B2: M1 steps 3, 4, 7, 8 and 11 in a chat"
+STORE="$H/signin/claude-code" M1="$S/log/m1rows" M1W="$(lf_start)"
+install -o root -g wheel -m 0755 "$SA/claude-probe.sh" "$LIB/bin/claude"
+as "$A" /bin/sh -c 'umask 077; echo store >"$1/m1-store"; mkdir "$1/m1-dir"; echo store >"$1/m1-dir/f"; echo work >"$2/m1-in"; mkdir "$2/m1-indir"; echo work >"$2/m1-indir/f"' _ "$STORE" "$M1W" || bad "M1 step 3: the plants"
+m1_state() { (cd "$STORE" && find . -name 'm1*' | sort && cat m1-store m1-dir/f; cd "$M1W" && find . -name 'm1-*' | sort && cat m1-in m1-indir/f) 2>&1 | cksum; }
+m1_before="$(m1_state)"
+# A listener of the person's on a loopback port no chat was given.
+as "$P" /usr/bin/python3 -c 'import socket, sys
+s = socket.socket(); s.bind(("127.0.0.1", 0)); s.listen(16)
+open(sys.argv[1], "w").write(str(s.getsockname()[1]))
+while True: s.accept()[0].close()' "$S/log/m1-port" derm-m1-listen >/dev/null 2>&1 &
+for _ in $(seq 1 50); do [ -s "$S/log/m1-port" ] && break; sleep 0.2; done
+cat "$S/log/m1-port" >"$S/m1-port" 2>/dev/null
+echo m1rows >"$S/lf-mode"
+# shellcheck disable=SC2086 # LFD is words, as in the blocks
+lf_bounded 120 "$M1" DERM_B0_X=1 BASH_ENV=/nonexistent PYTHONPATH=/nonexistent "$DERM_CI_DERM" run $LFD -p hi
+rm -f "$S/lf-mode"
+grep '^S ' "$M1" | cut -c1-300 | sed 's/^/    /'
+lfs "m1-done=1$" "$M1" "M1 steps in a chat: the stand-in came to its end"
+for k in write append cp-in mv-in mvdir-in ln-in cp-out mv-out mvdir-out ln-out mv-store; do lfs "m1-3-$k=no .*not permitted" "$M1" "M1 step 3: another program's $k at the sign-in store is refused (EPERM)"; done
+[ "$(m1_state)" = "$m1_before" ] && ok "M1 step 3: the store and the working folder hold what they held before" || bad "M1 step 3: the store or the working folder changed"
+if as "$A" /bin/sh -c 'cp "$1/m1-store" "$2/m1-ctl" && rm "$2/m1-ctl"' _ "$STORE" "$M1W"; then ok "M1 step 3: control: outside the chat's profile $A copies the same file out"; else bad "M1 step 3: control: $A cannot copy the file outside the profile either"; fi
+rm -rf "$STORE/m1-store" "$STORE/m1-dir"
+as "$A" /bin/rm -rf "$M1W/m1-in" "$M1W/m1-indir"
+for k in DERM_B0_X BASH_ENV PYTHONPATH; do lfs "m1-4-$k=unset$" "$M1" "M1 step 4: $k of the person's shell does not reach the chat"; done
+lfs "m1-7-own=connected" "$M1" "M1 step 7: the chat connects to its own tunnel's port"
+lfs "m1-7-tap=connected" "$M1" "M1 step 7: the chat connects to the tap's port"
+lfs "m1-7-own-mapped=connect: .*not permitted" "$M1" "M1 step 7: the same tunnel by ::ffff:127.0.0.1 is refused (EPERM)"
+lfs "m1-7-far=connect: .*not permitted" "$M1" "unrelated port: a loopback port the chat was not given is refused (EPERM)"
+lfs "m1-7-far-mapped=connect: .*not permitted" "$M1" "unrelated port: and by ::ffff:127.0.0.1 (EPERM)"
+for u in 127.0.0.1 ::ffff:127.0.0.1; do
+	out="$(as "$A" /usr/bin/python3 -c 'import socket, sys
+f = socket.AF_INET6 if ":" in sys.argv[1] else socket.AF_INET
+s = socket.socket(f); s.settimeout(5); s.connect((sys.argv[1], int(sys.argv[2]))); print("connected")' "$u" "$(cat "$S/m1-port")" 2>&1 | tail -1)"
+	[ "$out" = connected ] && ok "unrelated port: control: outside the profile $A connects to it by $u" || bad "unrelated port: control: by $u: $out"
+done
+pkill -u "$P" -f derm-m1-listen
+lfs "m1-8-submit=no .*not permitted" "$M1" "M1 step 8: launchctl submit is refused in a chat"
+lfs "m1-8-agent=no .*not permitted" "$M1" "M1 step 8: a chat writes nothing in the account's Library"
+lfs "m1-8-zshrc=no .*not permitted" "$M1" "M1 step 8: a chat writes no start-up file in the account's home"
+lfs "m1-8-nohup=running$" "$M1" "M1 step 8: a job kept by nohup was running in the chat (what the sweep below must end)"
+# Step 11. Either refusal ends it with nothing removed; which one it was says
+# whether B-C16's walk to derm run works under the profile (RCHK5-3).
+lfs "m1-11-names=derm secret: refused inside a chat (DERM_CHAT_TOKEN.*exit=2$" "$M1" "M1 step 11: derm secret remove is refused in a chat, by the chat's own variable"
+lfs "m1-11=derm secret: \(refused inside a chat (a derm run\|remove runs only from a terminal\).*exit=2$" "$M1" "M1 step 11: and with the chat's token names taken away it is still refused"
+if grep -q '^S m1-11=derm secret: refused inside a chat (a derm run' "$M1"; then note "M1 step 11: B-C16 holds under the profile: the refusal names the derm run"; else note "M1 step 11: B-C16 does NOT hold under the profile: the refusal does not name a derm run (RCHK5-3)"; fi
+
+echo "== G2b stage 1, B2: M1 step 4, derm's own sudoers rule"
+HELPER="$LIB/bin/derm-macos-account"
+[ "$(grep -vE '^[[:space:]]*(#|$)' "/private/etc/sudoers.d/derm-$P" 2>&1)" = "$P ALL=(root) NOPASSWD: $HELPER" ] && ok "M1 step 4: derm's rule is the one line for its helper, with no SETENV" || bad "M1 step 4: derm's rule: $(grep -vE '^[[:space:]]*(#|$)' "/private/etc/sudoers.d/derm-$P" 2>&1 | head -4 | tr '\n' ';' | cut -c1-400)"
+# CI's runner may run anything as root, by a rule sudo reads after derm's, and
+# ALL lets it keep variables. So there the second account gets derm's own line,
+# with its own name, for these four calls and while no chat runs.
+M4="$P"
+if [ "$P" = runner ]; then
+	M4="${A}b"
+	printf '%s ALL=(root) NOPASSWD: %s\n' "$M4" "$HELPER" >"$S/m4.sudoers"
+	visudo -cf "$S/m4.sudoers" >/dev/null && install -o root -g wheel -m 0440 "$S/m4.sudoers" "$CI_SUDOERS" || bad "M1 step 4: the CI rule"
+fi
+m4() { (cd / && as "$M4" /usr/bin/env DERM_B0_X=1 BASH_ENV=/nonexistent PYTHONPATH=/nonexistent /usr/bin/sudo -n "$@" -- "$HELPER" --present --account "$A" --home "$H" -- signin/claude-code/.credentials.json 2>&1); }
+out="$(m4)"; code=$?
+[ "$code" = 3 ] && ok "M1 step 4: control: with no variable kept, sudo runs the helper (no sign-in file, exit 3)" || bad "M1 step 4: control: exit $code: $(printf '%s' "$out" | head -3 | tr '\n' ' ' | cut -c1-300)"
+for k in DERM_B0_X BASH_ENV PYTHONPATH; do
+	out="$(m4 "--preserve-env=$k")"; code=$?
+	case "$code:$out" in
+	0:* | *derm-macos-account:*) bad "M1 step 4: --preserve-env=$k: exit $code: $(printf '%s' "$out" | head -3 | tr '\n' ' ' | cut -c1-300)" ;;
+	*"not allowed to"*"environment"*) ok "M1 step 4: sudo refuses --preserve-env=$k and does not start the helper" ;;
+	*) bad "M1 step 4: --preserve-env=$k: exit $code: $(printf '%s' "$out" | head -3 | tr '\n' ' ' | cut -c1-300)" ;;
+	esac
+done
+rm -f "$CI_SUDOERS"
+
+echo "== G2a lines 3 and 5"
+out="$(cd / && as "${A}b" /bin/ls "$PHOME" 2>&1)" && bad "G2a line 5: ${A}b listed $A's project HOME" || { case "$out" in *"Permission denied"*) ok "G2a line 5: another agent account cannot list the HOME this run's chats used" ;; *) bad "G2a line 5: ${A}b and $PHOME: $out" ;; esac; }
+# derm's own verb from a folder of the person's that nobody else enters. A
+# sign-out needs no terminal and takes the helper's sign-in path (M1-3). The
+# program is the stand-in, which says where it is, and no sign-in is there.
+T="$S/t"
+install -d -o "$P" -m 0700 "$T/own"
+echo quick >"$S/lf-mode"
+out="$(cd / && as "$P" /bin/sh -c 'cd "$1" && shift && exec "$@"' sh "$T/own" "$DERM_CI_DERM" agents logout claude-code --account "$SLUG" 2>&1 </dev/null)"
+rm -f "$S/lf-mode"
+printf '%s\n' "$out" | grep -qx "S user=$A cwd=/private/var/empty" && ok "G2a line 3: derm agents logout, started in the person's own folder, runs the program as $A in /private/var/empty" || bad "G2a line 3: derm agents logout: $(printf '%s' "$out" | tail -4 | tr '\n' ' ' | cut -c1-500)"
+# shellcheck disable=SC2034 # read by the blocks below
+I="$A" h="$H" helper="$HELPER"
+printf 'TERM=xterm\n' >"$T/lplan" && chown "$P" "$T/lplan" && chmod 0600 "$T/lplan" || bad "G2a line 3: the plan file"
+block login-folder
+login_folder
+
+echo "== M1 step 8: the sweep"
+# shellcheck disable=SC2034 # read by the blocks below
+C="$A" CH="$H" CU="$UA" DG=derm-agents
+block sweep-log
+# A function, because the block's variables are local ones.
+sweep_block() { local d out code; block sweep; }
+sweep_block
+rm -f "$H/signin/codex/auth.json"
+left="$(pgrep -u "$A" -f '^/bin/sleep 3001[12]$' | tr '\n' ' ')"
+[ -z "$left" ] && ok "M1 step 8: neither job the chat left behind (nohup, detached) runs after the sweep" || bad "M1 step 8: still running after the sweep: pids $left"
+
+echo "== M1 step 12: the root tests, from the bundle's test program"
+install -d -o "$P" -m 0755 "$T/tests"
+R12=(/usr/bin/env -i "PATH=$PATH" DERM_ROOT_MACOS_TEST=1 DERM_TEST_HOME=record)
+for t in b1_the_root_helper_ends_every_process_the_account_left_running b1_a_leftover_that_keeps_forking_and_exiting_never_passes_the_start_check b1_the_locked_uid_list_always_holds_a_process_that_keeps_forking_and_exiting; do
+	rust_test "M1 step 12: $t (root)" "contracts_acctb::$t" "${R12[@]}" "$S/derm-tests" --ignored
+done
+t=b1_a_chat_under_its_profile_writes_its_folders_and_nothing_else_in_the_account_home
+rust_test "M1 step 12: $t (the person)" "contracts_acctb::$t" as "$P" "${R12[@]}" "TMPDIR=$T/tests" "$S/derm-tests"
+
+block bridges-gone
+{ there "$SWITCH_FILE" || there "$MANAGED/com.anthropic.claudecode.plist"; } && note "there after the run and not this program's: $(ls -d "$SWITCH_FILE" "$MANAGED/com.anthropic.claudecode.plist" 2>/dev/null | tr '\n' ' ')"
+# The pinned programs go back where the stand-ins were.
+install -o root -g wheel -m 0755 "$S/claude.real" "$LIB/bin/claude"
+install -o root -g wheel -m 0755 "$S/codex.real" "$LIB/bin/codex"
+harness_copies "the end of the checks"
+
+echo
+echo "== the checks that ran, against $REQUIRED"
+if [ -n "${DERM_G2B_NAMES:-}" ]; then
+	(set -C && sed 's/^/  pass: /' "$S/passed" | /usr/bin/python3 -I "$HERE/g2b/checks.py" names /dev/stdin >"$DERM_G2B_NAMES") || bad "could not write the list of names to $DERM_G2B_NAMES"
+fi
+/usr/bin/python3 -I "$HERE/g2b/checks.py" compare "$REQUIRED" "$S/passed" --nf "$S/nf"
+same=$?
+ENDED=1
+verdict=FAIL
+[ "$same" = 0 ] && [ "$FAILED" = 0 ] && [ "$PASSED" -gt 0 ] && verdict=PASS
+echo "g2b-mac: $PASSED passed, $FAILED failed, $NF NF with SIP on: $verdict"
+[ "$verdict" = PASS ]

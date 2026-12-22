@@ -29,6 +29,10 @@ from pathlib import Path
 
 # G2b stage 1, B1: root-macos-chat.sh's checks, run by the same CI steps.
 from test_lf_seam import Effects, Judge, LfModel, PolicyTurn, Script, Tail, ToolsTurn  # noqa: F401
+# G2b stage 1, B2: g2b-mac.sh, its way out and its list of checks, likewise.
+# Its Wiring has another name here, as this file has one of its own.
+from test_g2b_mac import Compare, Cut, Guard, Lists, Names, Run  # noqa: F401
+from test_g2b_mac import Wiring as G2bWiring  # noqa: F401
 
 HERE = Path(__file__).resolve().parent
 SCRIPT = HERE / "bridge-mac.sh"
