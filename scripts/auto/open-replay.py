@@ -44,17 +44,22 @@ How the disk's changes since the recording bias the counts:
 - An ask is counted as many times as the model tried the call.
 
 Row 2 (a new host after a secret read) goes on what the person answered. Each
-chat with an ask is replayed three times: every ask refused; every ask approved;
-and every ask approved but row 2's, since a host that is approved does not ask
-again. PASS or OVER goes by the highest of the three. It is not a proven upper
-bound: another mix of answers could give more.
+chat with an ask is replayed four times: every ask refused; every ask approved;
+every ask approved but row 2's, since a host that is approved does not ask again;
+and as that, with every ask whose command runs a network program refused too.
+PASS or OVER goes by the highest of the four. It is not a proven maximum: another
+mix of answers could give more.
 
 PASS is not printed when a part of the input could not be read or replayed.
 
 Each call has the folder of its part of the chat: the session header's, then the
 one in each later system message, which Pi writes when the prompt changes (a chat
-resumed or imported in another folder). A prompt that an extension replaces may
-hold no folder; then the last one known counts.
+resumed or imported in another folder). Where that message has a folder that
+cannot be used, the calls after it count as lost. A prompt that an extension
+replaces whole names none; then the last one known counts.
+
+A forked chat's file starts with copies of its parent's calls. A copy is left out
+when the call is in another file that was read; else it is counted here.
 
 Read from: Pi 1.4.0's docs/session-format.md and docs/message-types.md, its
 agent-loop.js (which calls reach the gate), system-prompt.js (the folder) and
@@ -161,7 +166,7 @@ TEXT = {
     "main": "== open mode ==",
     "found": "calls found: {0} (reference: {1}); chats: {2}",
     "list-row": "asks by row of the list",
-    "total": "TOTAL: {0} to {1} asks of {2} calls, {3:.2f}% to {4:.2f}% (under 1% is at most {5}): {6}",
+    "total": "TOTAL: {0} to {1} asks of {2} calls, {3:.2f}% to {4:.2f}% (under 1% is at most {5}): {6} (not a proven maximum)",
     "total-one": "TOTAL: {0} asks of {1} calls, {2:.2f}% (under 1% is at most {3}): {4}",
     "pass": "PASS",
     "over": "OVER",
@@ -191,25 +196,26 @@ TEXT = {
     "lost-nested": "codemode calls without their input",
     "lost-blind": "calls in a gone folder whose neighbours are not shown",
     "lost-one": "  {0:<54}{1:>8}",
-    "ends": "{0:<42}{1:>13}{2:>13}{3:>13}",
+    "ends": "{0:<42}{1:>9}{2:>9}{3:>9}{4:>9}",
     "one": "{0:<42}{1:>13}",
     "chats-ask": "chats with an ask",
     "denies": "denies",
     "errors": "errors (Pi would refuse the call)",
-    "head-ends": "{0:<42}{1:>13}{2:>13}{3:>13}",
-    "refused": "all refused",
-    "approved": "all approved",
-    "mixed": "only hosts",
-    "mixed-2": "refused",
+    "head-ends": "{0:<42}{1:>9}{2:>9}{3:>9}{4:>9}",
+    "refuse": "refused:",
+    "nothing": "none",
+    "everything": "all",
+    "mixed": "row 2",
+    "network": "network",
     "by-row": "asks by what was found",
     "by-program": "asks by what was found and program",
     "by-tool": "asks by tool",
     "deny-row": "denies by row",
     "calls-tool": "calls by tool",
     "by-error": "errors by kind",
-    "ends-in": "  {0:<40}{1:>13}{2:>13}{3:>13}",
+    "ends-in": "  {0:<40}{1:>9}{2:>9}{3:>9}{4:>9}",
     "one-in": "  {0:<40}{1:>13}",
-    "ends-program": "  {0:<40}{1:<14}{2:>8}{3:>8}{4:>8}",
+    "ends-program": "  {0:<40}{1:<14}{2:>7}{3:>7}{4:>7}{5:>7}",
     "one-program": "  {0:<40}{1:<14}{2:>8}",
     "time": "time per call: median {0:.1f} ms, max {1:.1f} ms; over 5 s (Pi would refuse): {2}",
     "took": "the replay took {0} s",
@@ -490,12 +496,15 @@ def read_chat(path, start, end, counts):
         counts["files-bad"] += 1
         return None
     began = when(header) if isinstance(header.get("parentSession"), str) else None
-    calls, cwd = [], folder_of(header.get("cwd"))
+    calls, now = [], folder_of(header.get("cwd"))
+    before = now  # the folder in a fork's copied part
     for e in entries:
         m, at = e["message"], when(e)
         if m["role"] == "system":
-            if began is None or at is None or at >= began:  # a fork's copies name the old folder
-                cwd = prompts_folder(m["sections"]["cwd"]) or cwd
+            if began is not None and at is not None and at < began:
+                before = prompts_folder(m["sections"]["cwd"])
+            else:
+                now = prompts_folder(m["sections"]["cwd"])
             continue
         for i, c in enumerate(m["content"]):
             if not isinstance(c, dict) or c.get("type") != "toolCall":
@@ -506,9 +515,10 @@ def read_chat(path, start, end, counts):
                 continue
             if at >= end:
                 continue
-            if began is not None and at < began:
-                counts["copied"] += inside
-                continue
+            copy = began is not None and at < began
+            if copy and not inside:
+                continue  # neither counted nor in this chat's own state
+            cwd = before if copy else now
             cid = c.get("id") if isinstance(c.get("id"), str) else ""
             result = results.get(cid) or {}
             said = text_of(result.get("content")) if result.get("isError") is True else ""
@@ -519,7 +529,7 @@ def read_chat(path, start, end, counts):
                 continue
             key = (e["id"], i) if isinstance(e.get("id"), str) and e["id"] else None
             calls.append({"tool": c["name"], "input": c.get("arguments", {}), "id": cid, "in": inside,
-                          "cwd": cwd, "at": at, "key": key and (*key, cid),
+                          "cwd": cwd, "at": at, "copy": copy, "key": key and (*key, cid),
                           "refused": said.startswith("Blocked by derm"), "ran": result.get("isError") is False})
             nested = result.get("nestedCalls")
             nested = nested.get("calls") if isinstance(nested, dict) else None
@@ -528,7 +538,7 @@ def read_chat(path, start, end, counts):
                     counts["nested"] += inside
                     continue
                 calls.append({"tool": n["name"], "input": n["arguments"], "in": inside,
-                              "cwd": cwd, "at": at, "key": key and (*key, cid, j),
+                              "cwd": cwd, "at": at, "copy": copy, "key": key and (*key, cid, j),
                               "id": n["id"] if isinstance(n.get("id"), str) else "",
                               "refused": str(n.get("error", "")).startswith("Blocked by derm"),
                               "ran": n.get("status") == "ok"})
@@ -538,8 +548,13 @@ def read_chat(path, start, end, counts):
 
 def read_sessions(folder, start, end, counts):
     chats, by_id = [], {}
-    for top, dirs, names in os.walk(folder):
+
+    def unreadable(_error):
+        counts["files-bad"] += 1
+
+    for top, dirs, names in os.walk(folder, onerror=unreadable):
         dirs.sort()
+        counts["files-bad"] += sum(os.path.islink(os.path.join(top, d)) for d in dirs)  # not followed
         for name in sorted(names):
             path = os.path.join(top, name)
             if not name.endswith(".jsonl"):
@@ -567,7 +582,17 @@ def read_sessions(folder, start, end, counts):
                 else:
                     known["calls"].append(c)
             known["calls"].sort(key=lambda c: c["at"])
+    read = {c["key"] for chat in chats for c in chat["calls"] if not c["copy"]} - {None}
     for chat in chats:
+        kept = []
+        for c in chat["calls"]:
+            if c["copy"] and c["key"] in read:
+                counts["copied"] += c["in"]
+                continue
+            if c["copy"] and c["key"]:
+                read.add(c["key"])  # two forks of a parent that is gone: once
+            kept.append(c)
+        chat["calls"] = kept
         counts["folder"] += sum(c["in"] for c in chat["calls"] if c["cwd"] is None)
         chat["calls"] = [c for c in chat["calls"] if c["cwd"] is not None]
         chat["chat"] = chat["chat"] or "replay"
@@ -820,8 +845,30 @@ class Serve:
             self.p = None
 
 
-# What the person answered, by the ask's row: the three ends.
-ENDS = (lambda row: False, lambda row: True, lambda row: not row.startswith("2 "))
+# derm's own list (NET, crates/derm-cli/src/gate/taint/open.rs).
+NETWORK = frozenset("""
+curl wget wget2 aria2c http https httpie xh lynx w3m links elinks nc ncat netcat socat telnet ftp lftp tftp ssh autossh
+scp sftp rsync dig nslookup host
+""".split())
+
+
+def runs_network(call):
+    """Whether a network program is started, or named anywhere in the command
+    (the four that are also plain words only where they are started)."""
+    command = call["input"].get("command") if isinstance(call["input"], dict) else None
+    if call["tool"] not in SHELL_TOOLS or not isinstance(command, str):
+        return False
+    words = set(re.split(r"[^A-Za-z0-9_.-]+", command)) - {"http", "https", "links", "host"}
+    return bool(NETWORK & (words | set(programs_of(command))))
+
+
+# Whether the person says yes, by the ask's row and its call: the four ends.
+ENDS = (
+    lambda row, call: False,
+    lambda row, call: True,
+    lambda row, call: not row.startswith("2 "),
+    lambda row, call: not row.startswith("2 ") and not runs_network(call),
+)
 
 
 def replay(machine, setup, chat, approve):
@@ -857,7 +904,7 @@ def replay(machine, setup, chat, approve):
                         raise Fail("derm refused the request")
                     if told:
                         s.request({"op": "record", "call": call, "answer": d, "record": False,
-                                   "decision": "allow" if approve(row) else "deny"})
+                                   "decision": "allow" if approve(row, c) else "deny"})
                 out.append({"action": action, "row": row, "ms": took * 1000.0, "reason": reason, "blind": not s.shown,
                             "program": program_of(c, row, reason) if row else None})
             except Fail as e:
@@ -869,7 +916,7 @@ def replay(machine, setup, chat, approve):
 
 
 def run_all(machine, setup, chats, jobs, both):
-    """Each chat's answers, every ask refused and, with `both`, the two other
+    """Each chat's answers, every ask refused and, with `both`, the other
     ends. Without an ask they are the same run."""
     def one(chat):
         first = replay(machine, setup, chat, ENDS[0])
@@ -992,8 +1039,7 @@ def report(chats, answers, both, counts):
     line = "ends" if both else "one"
     say("list-row")
     if both:
-        say("head-ends", TEXT["blank"], TEXT["refused"], TEXT["approved"], TEXT["mixed"])
-        say("head-ends", TEXT["blank"], TEXT["blank"], TEXT["blank"], TEXT["mixed-2"])
+        say("head-ends", TEXT["refuse"], *(TEXT[k] for k in ("everything", "nothing", "mixed", "network")))
     for key, label in LIST.items():
         say(line, label, *(sum(n for row, n in e["row"].items() if (row[0] if row[0] in LIST else "other") == key)
                            for e in ends))
