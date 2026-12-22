@@ -3066,8 +3066,8 @@ fn run_io(argv: &[String], env: &RunEnv, filter: Option<StdioFilter>) -> Result<
         cfg!(target_os = "linux"),
         std::env::consts::ARCH,
     );
-    if io_uring == Some("not-audited") {
-        say(holding, "derm run: io_uring operations in this chat are not audited (the audit feed reads syscalls only, case 128)");
+    if let Some(line) = io_uring.and_then(boundary::io_uring_start_line) {
+        say(holding, line);
     }
     let io_uring = io_uring.map(|m| json!(m));
     // Lane T's P4-R3: whether derm's kit went on the sbx create, and why

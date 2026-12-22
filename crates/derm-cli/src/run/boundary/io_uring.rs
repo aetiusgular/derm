@@ -47,9 +47,37 @@ pub(crate) fn mark(
     }
 }
 
+/// `derm run`'s start line for a mark, when it needs one.
+pub(crate) fn start_line(mark: &str) -> Option<&'static str> {
+    (mark == "not-audited").then_some("derm run: io_uring operations in this chat are not audited (the audit feed reads syscalls only, case 128)")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// derm's rules file has `always,io_uring` rules since telemetry T6, and
+    /// `derm run` does not know whether auditd loaded them (`auditctl -l` is
+    /// root's), so the line says neither that io_uring is audited nor that
+    /// it is not, and what holds in both cases.
+    #[test]
+    fn the_start_line_holds_with_the_io_uring_rules_loaded_and_without() {
+        let line = start_line("not-audited").expect("a line");
+        assert!(line.contains("may not be audited"), "{line}");
+        assert!(
+            line.contains("only where derm's io_uring audit rules are loaded"),
+            "{line}"
+        );
+        assert!(
+            line.contains("its reads and writes themselves never are"),
+            "{line}"
+        );
+        assert!(!line.contains("are not audited"), "{line}");
+        assert!(!line.contains("syscalls only"), "{line}");
+        for quiet in ["blocked", "own-kernel"] {
+            assert_eq!(start_line(quiet), None);
+        }
+    }
 
     #[test]
     fn each_boundary_gets_its_mark() {

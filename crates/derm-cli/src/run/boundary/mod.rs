@@ -44,7 +44,7 @@ mod settings;
 pub(crate) mod windows_srt;
 
 #[allow(unused_imports)]
-pub(crate) use io_uring::mark as io_uring_mark;
+pub(crate) use io_uring::{mark as io_uring_mark, start_line as io_uring_start_line};
 
 use serde_json::{json, Value};
 
