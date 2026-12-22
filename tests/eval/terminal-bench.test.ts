@@ -293,7 +293,9 @@ describe("the Pi Harbor agent's rewrite of Harbor's pi line", () => {
     mkdirSync(path.join(bundle, "derm-pi"), { recursive: true });
     mkdirSync(stubs);
     mkdirSync(path.join(home, ".nvm"), { recursive: true });
-    writeFileSync(path.join(home, ".nvm", "nvm.sh"), "");
+    // The script puts /usr/local/bin first on PATH, then sources nvm, which
+    // puts its own folder before that: here the stand-ins' folder.
+    writeFileSync(path.join(home, ".nvm", "nvm.sh"), `export PATH="${stubs}:$PATH"\n`);
     writeFileSync(path.join(bundle, "derm-pi", "package.json"), JSON.stringify({ name: "derm-pi", version: "0.2.1" }));
     const stub = (name: string, body: string) => writeFileSync(path.join(stubs, name), `#!/bin/sh\n${body}\n`, { mode: 0o755 });
     // pi list prints the package's resolved path under its source (Pi 1.4.0
