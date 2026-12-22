@@ -15,7 +15,7 @@ needs root is CI's, where there is no sign-in.
 
 The commands are ci.yml's: RUST and NODE, AUTO below. `drift` reads the
 commit's own ci.yml and fails the step for a command there that is neither
-run here nor named in NOT_HERE. Each command's whole output stays in the VM;
+run here nor named in SEEN or NOT_HERE. Each command's whole output stays in the VM;
 the log gets one line with its counts, and the first failures.
 """
 
@@ -45,6 +45,7 @@ NODE = [("plain", "npm ci --ignore-scripts"), ("plain", "npx tsc --noEmit"), ("p
         ("plain", "node --no-warnings crates/derm-core/gen/gen-fold-tables.mjs --check"),
         ("plain", "node packages/derm-claude-plugin/scripts/sync-core.mjs --check"),
         ("unittest", "python3 -m unittest discover -s packages/derm-hermes-plugin/tests"),
+        ("unittest", "python3 scripts/auto/ci/test_bridge_mac.py"),
         ("plain", "node tests/cli-contract/lib/procs.selftest.mjs"), ("plain", "node tests/cli-contract/lib/ran.selftest.mjs"),
         ("plain", "node tests/cli-contract/lib/standardHost.selftest.mjs"),
         ("plain", "node tests/cli-contract/lib/rmTree.selftest.mjs")]
@@ -53,6 +54,17 @@ AUTO = [("plain", "ruff check --select E,F,W,B --line-length 130 scripts/auto te
                   "tests/vm/*.sh"),
         ("plain", "shellcheck -S warning -x -s bash tests/vm/steps/*.sh"),
         ("unittest", "GIT_ALLOW_PROTOCOL=file DERM_AUTO_TEST=1 python -m unittest discover -s tests/auto -t tests/auto")]
+# Of those, what only a later ci.yml names: a commit whose own does not name it
+# has no such file, and is not asked for it. The log says so.
+LATER = {"python3 scripts/auto/ci/test_bridge_mac.py"}
+# ci.yml's steps that only read a command's output: the job each is in, the
+# command here, and the test that must have run and passed in it. Held by its
+# text as NOT_HERE's blocks are, so the test's name is that text's.
+SEEN = {
+    "model seam (its unit test ran) [3df1e30ef055]": (
+        "rust", "cargo test --workspace --no-fail-fast",
+        "run::user::macos::model_seam_core::tests::only_a_loopback_url_is_taken_and_it_replaces_the_tap"),
+}
 # ci.yml's steps these do not run as written: the job each is in, and why. A
 # block is held by its text too: [the start of its sha256, comments left out]
 # (C19R-6). In another of the jobs read here it is drift (C36R-2).
@@ -61,7 +73,7 @@ NOT_HERE = {
     "macOS workspaces [f31b054aec5c]": ("rust", "run above, one command a line"),
     "cli contract [141a66eb29b5]": ("node", "needs the real CLIs; CI has none and skips it"),
     "root tests (R-3) [fa7d50db09ed]": ("rust", "needs sudo; the gate's user has none. CI runs it"),
-    "trusted home (root) [85c3b6380e96]": ("rust", "needs sudo; the gate's user has none. CI runs it"),
+    "trusted home (root) [2033364d8742]": ("rust", "needs sudo; the gate's user has none. CI runs it"),
     "pip install ruff==0.16.9": ("auto", "the VM has no pip: the same release's wheel, by its hash"),
 }
 USES = {"actions/checkout@v4", "actions/setup-node@v4", "actions/setup-python@v5"}
@@ -110,7 +122,9 @@ def drift(text, jobs, plan):
     """ci.yml's steps in `jobs` that the plan does not cover."""
     out = []
     for job in jobs:
-        have = {c for _, c in plan} | {s for s, (own, _) in NOT_HERE.items() if own == job}
+        runs = {c for _, c in plan}
+        have = runs | {s for s, (own, _) in NOT_HERE.items() if own == job}
+        have |= {s for s, (own, cmd, _) in SEEN.items() if own == job and cmd in runs}
         steps = ci_steps(text, job)
         out += [f"{job}: {s}" for s in steps if s not in have] if steps else [f"{job}: no steps read from ci.yml"]
     return out
@@ -168,13 +182,17 @@ def failures(text):
     return [lines[j][:300] for j in keep] or [x[:300] for x in lines[-FIRST:]]
 
 
-def run_all(plan, run):
-    """Runs each command, the later ones too when one failed; the failed ones."""
+def run_all(plan, run, seen=()):
+    """Runs each command, the later ones too when one failed; the failed ones.
+    `seen`: (command, a test that must have run and passed in its output)."""
     bad = []
     for kind, cmd in plan:
         t = time.monotonic()
         rc, text = run(cmd)
         ok, counts = judge(kind, rc, text)
+        for test in (t for c, t in seen if c == cmd):
+            if f"test {test} ... ok" not in text.split("\n"):  # the whole line, as ci.yml's grep -Fx
+                ok, counts = False, f"{counts}; {test} did not run and pass"
         log(f"{'ok  ' if ok else 'FAIL'} {cmd}: {counts} ({time.monotonic() - t:.0f} s)")
         if not ok:
             bad.append(cmd)
@@ -267,6 +285,7 @@ def main(step, src):
     plan, jobs = (AUTO, ["auto"]) if suite else (RUST + NODE, ["rust", "node"])
     with open(src + "/.github/workflows/ci.yml", encoding="utf-8") as f:
         ci = f.read()
+    named = {(job, s) for job in jobs for s in ci_steps(ci, job)}
     missing = drift(ci, jobs, plan) + [x for x in [None if suite else node_drift(ci)] if x]
     try:
         why = prepare(src, suite)
@@ -275,7 +294,10 @@ def main(step, src):
     if why:
         log(f"FAIL: not settled: {why}")
         return 1
-    bad = run_all(plan, as_gate)
+    for cmd in [c for _, c in plan if c in LATER - {s for _, s in named}]:
+        log(f"not in this commit's ci.yml, so not run: {cmd}")
+        plan = [x for x in plan if x[1] != cmd]
+    bad = run_all(plan, as_gate, [(cmd, test) for s, (job, cmd, test) in SEEN.items() if (job, s) in named])
     for x in missing:
         log(f"FAIL: ci.yml runs what this step does not: {x}")
     if bad or missing:
