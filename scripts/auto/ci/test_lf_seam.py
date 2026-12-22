@@ -15,9 +15,11 @@ these classes.
 
 import json
 import re
+import socket
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import unittest
 import urllib.request
@@ -233,6 +235,44 @@ class Judge(Turn):
 
     def test_a_judge_that_crashes_fails(self):
         self.fails(self.sh("b1_judge T only-one-word"), "not judged")
+
+
+class Tail(Turn):
+    def test_tail_reads_on_after_a_quiet_spell(self):
+        # Before the fix the first 0.5 s of quiet ended it: the next readline
+        # raised OSError ("cannot read from timed out object"), hidden by the
+        # callers' 2>/dev/null, and a later record was lost.
+        path = str(self.d / "s")
+        (self.d / "token").write_text("t")
+        srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        self.addCleanup(srv.close)
+        srv.bind(path)
+        srv.listen(1)
+        late = json.dumps(record("late", "bash", "deny", DENY)).encode()
+
+        def daemon():
+            c, _ = srv.accept()
+            with c, c.makefile("rb") as f:
+                f.readline()
+                c.sendall(b'{"ok":true}\n')
+                f.readline()
+                c.sendall(b'{"ok":true}\n{"event":{"id":"first"}}\n')
+                time.sleep(1.2)
+                # One record in two parts, quiet between them.
+                c.sendall(late[:40])
+                time.sleep(0.7)
+                c.sendall(late[40:] + b"\n")
+                f.readline()  # until the client goes
+
+        t = threading.Thread(target=daemon, daemon=True)
+        t.start()
+        start = time.monotonic()
+        p = subprocess.run([sys.executable, str(HERE / "daemon_client.py"), "tail", path, str(self.d / "token"), CHAT, "0", "3"],
+                           capture_output=True, text=True, timeout=30)
+        self.assertEqual((p.returncode, p.stderr), (0, ""))
+        self.assertEqual(p.stdout.splitlines(), ['{"ok":true}', '{"event":{"id":"first"}}', late.decode()])
+        self.assertGreaterEqual(time.monotonic() - start, 2.9)
+        t.join(10)
 
 
 class Script(unittest.TestCase):

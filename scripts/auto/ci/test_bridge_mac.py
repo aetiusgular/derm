@@ -28,7 +28,7 @@ import unittest
 from pathlib import Path
 
 # G2b stage 1, B1: root-macos-chat.sh's checks, run by the same CI steps.
-from test_lf_seam import Effects, Judge, LfModel, PolicyTurn, Script, ToolsTurn  # noqa: F401
+from test_lf_seam import Effects, Judge, LfModel, PolicyTurn, Script, Tail, ToolsTurn  # noqa: F401
 
 HERE = Path(__file__).resolve().parent
 SCRIPT = HERE / "bridge-mac.sh"
