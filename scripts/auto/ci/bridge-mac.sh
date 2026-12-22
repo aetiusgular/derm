@@ -220,7 +220,9 @@ chmod 0755 "$S" || exit 1
 install -d -m 0755 "$S/built"
 install -m 0755 "$DERM_CI_DERM" "$S/built/derm" && install -m 0755 "$DERM_CI_DAEMON" "$S/built/derm-daemon" || { echo "could not copy the builds" >&2; exit 1; }
 DERM_CI_DERM="$S/built/derm" DERM_CI_DAEMON="$S/built/derm-daemon"
-install -d -o "$P" -m 0755 "$S/web" "$S/log"
+# The log folder is root's: root opens every file in it (g2b_b2_review.md, R2-3).
+install -d -o "$P" -m 0755 "$S/web"
+install -d -m 0755 "$S/log"
 
 # G2a line 6: a real install comes through sudo from a person who is not
 # root (step 4b makes the person's bridges folder); with no SUDO_USER,
@@ -239,7 +241,7 @@ before_install
 echo "== one real account chat (M1-4)"
 TRIED_A=1
 sh "$PKG/install.sh" --account "$SLUG" --subscription CI --derm "$DERM_CI_DERM" ${HCARGS[@]+"${HCARGS[@]}"} --yes >"$S/install.out" 2>&1 || { bad "install.sh"; notes_of "install" "$S/install.out"; exit 1; }
-as "$P" /bin/bash -c 'exec nohup "$1" --foreground >"$2" 2>&1 </dev/null' _ "$DERM_CI_DAEMON" "$S/log/daemon" &
+as "$P" /usr/bin/nohup "$DERM_CI_DAEMON" --foreground >"$S/log/daemon" 2>&1 </dev/null &
 DAEMON=1
 for _ in $(seq 1 50); do [ -S "$RUN/daemon.sock" ] && [ -f "$RUN/tap.endpoint" ] && break; sleep 0.2; done
 [ -S "$RUN/daemon.sock" ] && ok "derm-daemon runs as $P" || { bad "no daemon: $(tail -5 "$S/log/daemon")"; exit 1; }
@@ -380,16 +382,17 @@ case "$(sline a-base hook-n)" in *'"permissionDecision":"deny"'*) ok "with no ap
 note "the approver: $(tr '\n' ' ' <"$S/log/approver-base" | cut -c1-400)"
 # The gate's record is an `approval` with the call's toolUseId
 # (gate/serve/mod.rs:640-646); the harness's own `tool.call` comes after a
-# call runs, and the stand-in runs none.
+# call runs, and the stand-in runs none. Its source is "adapter": a harness's
+# own log record and an ask card are approvals too (contracts/events.md).
 for id in toolu_ci_a toolu_ci_d toolu_ci_n; do
-	n="$(printf '%s\n' "$TAIL" | python3 -c 'import json,sys
-n=0
+	src="$(printf '%s\n' "$TAIL" | python3 -c 'import json,sys
+src=[]
 for l in sys.stdin:
     try: e=json.loads(l).get("event") or {}
     except ValueError: continue
-    if e.get("kind")=="approval" and (e.get("detail") or {}).get("toolUseId")==sys.argv[1]: n+=1
-print(n)' "$id")"
-	[ "$n" = 1 ] && ok "one gate record for $id (test 6)" || bad "$n gate records for $id: $(printf '%s\n' "$TAIL" | grep -o '"kind":"[^"]*"' | sort | uniq -c | tr '\n' ' ')"
+    if e.get("kind")=="approval" and (e.get("detail") or {}).get("toolUseId")==sys.argv[1]: src.append(str(e.get("source")))
+print(" ".join(src))' "$id")"
+	[ "$src" = adapter ] && ok "one gate record for $id (test 6)" || bad "$id: not one gate record (source adapter) but: ${src:-none}; $(printf '%s\n' "$TAIL" | grep -o '"kind":"[^"]*"' | sort | uniq -c | tr '\n' ' ')"
 done
 [ "$(cnt unplaced)" = 0 ] && [ "$(cnt refused)" = 0 ] && [ "${COUNTS:+x}" = x ] && [ "$(cnt ours)" -ge 3 ] 2>/dev/null && ok "every connection of the chat's own was placed as ours: $COUNTS (test 6, M-3)" || bad "placement: $COUNTS"
 got_reply "$R7O" && bad "another account's process reached the daemon: $R7O" || ok "another account's process outside any sandbox gets nothing (test 7)"

@@ -30,6 +30,7 @@ prefix (toolu_lf when none is given) and the step's number.
 """
 
 import json
+import socketserver
 import sys
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -151,7 +152,15 @@ class Handler(BaseHTTPRequestHandler):
         self.wfile.flush()
 
 
-server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+class Server(ThreadingHTTPServer):
+    def server_bind(self):
+        # As http.server's, less its socket.getfqdn(host): a reverse lookup of
+        # 127.0.0.1, which nothing here reads and which may take long.
+        socketserver.TCPServer.server_bind(self)
+        self.server_name, self.server_port = self.server_address[:2]
+
+
+server = Server(("127.0.0.1", 0), Handler)
 with open(PORT_FILE, "w", encoding="utf-8") as f:
     f.write(str(server.server_address[1]))
 server.serve_forever()

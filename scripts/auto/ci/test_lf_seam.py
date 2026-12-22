@@ -3,9 +3,9 @@
 block "G2b stage 1, B1", standin/lf_model.py, standin/lf_judge.py): each
 check passes on a right turn and FAILS on each wrong one, missing data
 included. The turn here is a made-up client in Claude Code's place, talking
-to the real stand-in model; the daemon's records have the shape `derm hook
+to the real stand-in model; the gate's records have the shape `derm hook
 claude-code pre` wrote for the same policy and calls (derm b1e5b8c, 22 Dec
-2026). It shows the checks can fail, and nothing about Claude Code or macOS.
+2026), the others the one otel() and card() name. It shows the checks can fail, and nothing about Claude Code or macOS.
 
 test_bridge_mac.py, which CI runs on Linux and on macOS (bash 3.2), loads
 these classes.
@@ -40,7 +40,49 @@ def record(cid, tool, decision, reason, policy=None, chat=CHAT):
                                  "redacted": 0, "tool": tool, "toolUseId": cid, "trust": "client"}}}
 
 
+def otel(cid, decision="accept", tool="Bash", chat=CHAT):
+    """Claude Code's own log record of the same call, as the daemon tails it:
+    recorded on 22 Dec 2026 from the real derm-daemon (e5458361, Linux), which
+    was sent the tool_decision of Claude Code 2.1.302 in
+    crates/derm-daemon/src/otel_receiver/fixtures/claude-2.1.302-logs.json.
+    Its call id is in detail.attributes only."""
+    return {"event": {"id": "otel-f7026f27fb76448582b6cf096cf2a9c5", "at": 1797979637376, "chatId": chat, "harness": "claude-code",
+                      "source": "otel", "kind": "approval", "summary": "%s: %s (config)" % (tool, decision),
+                      "detail": {"attributes": {"decision": decision, "event.name": "tool_decision", "event.sequence": 2,
+                                                "event.timestamp": "2026-10-17T02:43:05.732Z", "permission_mode": "default",
+                                                "prompt.id": "18d05e03-26b2-4385-889c-4fb9be1cd80b",
+                                                "session.id": "00000000-0000-4000-8000-000000000000", "source": "config",
+                                                "terminal.type": "non-interactive", "tool_name": tool, "tool_source": "builtin",
+                                                "tool_use_id": cid},
+                                 "event": "tool_decision", "harnessAt": 1792204985732, "service": "claude-code", "trust": "harness"},
+                      "project": "ffffffffffffffff"}}
+
+
+def card(cid, tool="bash", chat=CHAT):
+    """An ask card's outcome, recorded in the same run (nobody answered)."""
+    return {"event": {"id": "approval-fde6dfeb52a148348575cfa30ae70832", "at": 1797979637361, "chatId": chat, "harness": "claude-code",
+                      "source": "approval", "kind": "approval", "summary": "%s: no (timeout)" % tool,
+                      "detail": {"answer": "no", "by": "timeout", "request": "%s: x" % tool, "requestId": "ap-claude-code-" + cid,
+                                 "timeoutSeconds": 5, "tool": tool},
+                      "approvalId": "ap-claude-code-" + cid, "project": "ffffffffffffffff"}}
+
+
+# lf_model.py as its own program, in a child that a test can look into: its
+# stack goes to stderr after argv[1] seconds, and with "stall" the reverse
+# lookup of a loopback address does not come back, as it may not on a Mac.
+LAUNCH = """import faulthandler, runpy, socket, sys, time
+faulthandler.dump_traceback_later(float(sys.argv[1]))
+if sys.argv[2] == "stall":
+    socket.getfqdn = socket.gethostbyaddr = socket.getnameinfo = lambda *a: time.sleep(120)
+sys.argv = sys.argv[3:]
+runpy.run_path(sys.argv[0], run_name="__main__")
+"""
+
+
 class Turn(unittest.TestCase):
+    PORT_WAIT, STACK_AFTER, LOOKUP = 20, 15, "as it is"
+    SERVER = STANDIN / "lf_model.py"
+
     def setUp(self):
         t = tempfile.TemporaryDirectory()
         self.addCleanup(t.cleanup)
@@ -63,12 +105,19 @@ class Turn(unittest.TestCase):
         (self.d / "steps").write_text("".join(s + "\n" for s in steps), encoding="utf-8")
         port = self.d / "port"
         port.unlink(missing_ok=True)
-        args = [sys.executable, "-I", str(STANDIN / "lf_model.py"), str(port), str(self.d / "steps"), str(self.log)]
-        p = subprocess.Popen(args + ([prefix] if prefix else []))
+        args = [sys.executable, "-I", "-c", LAUNCH, str(self.STACK_AFTER), self.LOOKUP,
+                str(self.SERVER), str(port), str(self.d / "steps"), str(self.log)]
+        said = self.d / "model.err"
+        with open(said, "wb") as err:
+            p = subprocess.Popen(args + ([prefix] if prefix else []), stderr=err)
         try:
-            end = time.time() + 20
-            while not (port.exists() and port.read_text()) and time.time() < end:
+            end = time.time() + self.PORT_WAIT
+            while not (port.exists() and port.read_text()) and time.time() < end and p.poll() is None:
                 time.sleep(0.02)
+            if not (port.exists() and port.read_text()):
+                self.fail("the stand-in model wrote no port in %s s; it %s; its stderr, with its stack after %s s:\n%s" % (
+                    self.PORT_WAIT, "is alive" if p.poll() is None else "ended with %s" % p.returncode, self.STACK_AFTER,
+                    said.read_text(errors="replace")))
             url = "http://127.0.0.1:%s/v1/messages" % port.read_text()
             opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
             messages, sent = [{"role": "user", "content": "go"}], []
@@ -118,6 +167,23 @@ class LfModel(Turn):
                          {"request": 1, "offered": ["Bash", "Read"], "sent": None, "missing": "Grep"})
 
 
+    def test_the_port_needs_no_reverse_lookup(self):
+        # macOS CI of e5458361: 11 of 12 starts had no port after 20 s.
+        # http.server's server_bind asks socket.getfqdn("127.0.0.1").
+        self.LOOKUP = "stall"
+        self.assertEqual(len(self.model(["echo a"], ["Bash"], [("a", False)])), 1)
+
+    def test_a_model_with_no_port_says_why(self):
+        self.PORT_WAIT, self.STACK_AFTER = 3, 1
+        self.SERVER = self.d / "hangs.py"
+        self.SERVER.write_text("import time\ndef stuck_here():\n    time.sleep(60)\nstuck_here()\n")
+        with self.assertRaisesRegex(AssertionError, r"(?s)no port in 3 s; it is alive; .*in stuck_here"):
+            self.model([], [], [])
+        self.SERVER.write_text("raise SystemExit('no such thing')\n")
+        with self.assertRaisesRegex(AssertionError, r"(?s)it ended with 1; .*no such thing"):
+            self.model([], [], [])
+
+
 class ToolsTurn(Turn):
     STEPS = ['{"tool":"Grep","input":{"pattern":"p"}}', '{"tool":"Glob","input":{"pattern":"g"}}']
     CALLS = ["toolu_b1t0|grep|allow|rule grep allow|answer-1-2", "toolu_b1t1|glob|allow|rule glob allow|hit-3.lfneedle"]
@@ -156,6 +222,41 @@ class ToolsTurn(Turn):
         out = self.run_it(records=[self.G, self.F, record("toolu_other", "bash", "allow", "rule bash allow")])
         self.fails(out, "3 gate records for 2 calls")
         self.assertEqual(out.count("FAIL"), 1)
+
+    def test_claude_codes_own_records_are_notes(self):
+        # Its OpenTelemetry log of each call is an approval too (macOS CI of
+        # e5458361: 4 records for 2 calls).
+        out = self.run_it(records=[otel("toolu_b1t0", tool="Grep"), self.G, self.F, otel("toolu_b1t1", tool="Glob")])
+        self.passes(out)
+        self.assertIn("pass: T: the chat has 2 gate records, one per call", out)
+        self.assertIn("note: T: toolu_b1t0: Claude Code's own record of it (otel): accept", out)
+        self.assertIn("note: T: toolu_b1t1: Claude Code's own record of it (otel): accept", out)
+
+    def test_claude_codes_own_record_is_no_gate_record(self):
+        out = self.run_it(records=[self.G, otel("toolu_b1t1", tool="Glob")])
+        self.fails(out, "toolu_b1t1: 0 gate records")
+        self.fails(out, "1 gate records for 2 calls.*: adapter toolu_b1t0, otel toolu_b1t1")
+
+    def test_any_other_approval_record_fails_and_is_named(self):
+        self.run_it()
+        no_id = record("x", "bash", "allow", "rule bash allow")
+        del no_id["event"]["detail"]["toolUseId"]
+        forged = otel("toolu_b1t0")
+        forged["event"]["detail"]["toolUseId"] = "toolu_b1t0"
+        odd = record("toolu_b1t0", "grep", "allow", "rule grep allow")
+        odd["event"]["source"] = "run"
+        bare = otel("toolu_b1t0")
+        del bare["event"]["detail"]["attributes"]
+        nothing = record("x", "bash", "allow", "x")
+        nothing["event"].pop("source")
+        nothing["event"]["detail"] = None
+        for more, named in (([card("toolu_b1t0")], "approval ap-claude-code-toolu_b1t0"), ([otel("toolu_other")], "otel toolu_other"),
+                            ([otel("toolu_b1t0"), otel("toolu_b1t0")], "otel toolu_b1t0, otel toolu_b1t0"), ([no_id], "adapter None"),
+                            ([odd], "run toolu_b1t0"), ([forged], "otel toolu_b1t0"), ([bare], "otel None"), ([nothing], "None None")):
+            with self.subTest(named):
+                self.put(self.G, self.F, *more)
+                out = self.judged("need=Grep,Glob", self.CALLS)
+                self.fails(out, "gate records for 2 calls.*: adapter toolu_b1t0, adapter toolu_b1t1, " + named)
 
     def test_a_result_without_the_planted_answer_or_with_an_error(self):
         self.fails(self.run_it(results=[("No matches found", False), self.GOOD[1]]), "toolu_b1t0: not one good result")

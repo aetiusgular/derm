@@ -682,7 +682,7 @@ class Parts(Folder):
         ci = (ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")
         run = ci[ci.index("- name: g2b-mac.sh from the bundle"):]
         run = run[:run.index("\n      # ")]
-        at = [run.index(x) for x in ('g2b-mac.sh"\n', "rc=$?", 'g2b/turns.sh" rehearse || {', 'g2b-exit.sh" ||', "exit $rc")]
+        at = [run.index(x) for x in ('g2b-mac.sh" || rc=$?\n', 'g2b/turns.sh" rehearse || {', 'g2b-exit.sh" ||', "exit $rc")]
         self.assertEqual(at, sorted(at))
         self.assertRegex(run, r'turns\.sh" rehearse \|\| \{[^}]*rc=1; \}\n')
         self.assertNotIn('turns.sh" real', ci)
