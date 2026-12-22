@@ -44,24 +44,11 @@ def header(path, key):
 class StepFiles(unittest.TestCase):
     def test_each_step_says_whether_it_needs_the_sign_in(self):
         for f in sorted(STEPS.glob("*.sh")):
-            # r05q's Pi chat is on Qwen and opens no sign-in. si1probe starts
-            # derm's sign-in verbs where no sign-in is stored (its own test).
-            want = header(f, "harness") != "none" and f.stem not in ("r05q", "si1probe")
+            # r05q's Pi chat is on Qwen and opens no sign-in.
+            want = header(f, "harness") != "none" and f.stem != "r05q"
             self.assertEqual(header(f, "signin"), "yes" if want else "no", f.stem)
-            if not want and f.stem != "si1probe":
+            if not want:
                 self.assertNotRegex(code(f), r"\bturn (claude-code|codex|pi) |scripted |agents log(in|out)", f.stem)
-
-    def test_si1probe_runs_derms_sign_in_verbs_only_where_no_sign_in_is_stored(self):
-        """Its logout and login would end or replace the stored sign-ins, so it
-        refuses a VM with the volume, a bound store and a stored sign-in, all
-        before the first verb."""
-        text = code(STEPS / "si1probe.sh")
-        first = text.index("agents status")
-        for line in (r"^\[ -e /srv/signin \] && needs ", r'^mountpoint -q "\$STORE/claude-code" && needs ',
-                     r'^as_account test -e "\$STORE/claude-code/\.credentials\.json" && fail '):
-            m = re.search(line, text, re.M)
-            self.assertTrue(m and m.start() < first, line)
-        self.assertNotRegex(text, r"\bturn (claude-code|codex|pi) |scripted ")
 
     def test_the_worker_reads_it_within_the_headers_first_lines(self):
         for f in STEPS.glob("*.sh"):

@@ -142,11 +142,6 @@ All by name only, 0 live turns:
   it judges each way to turn the gate off inside the chat, and every driven
   start renews the stored Codex sign-in, so there it is queued alone. It
   chooses by derm's own text in the binary.
-- `si1probe`: where derm's sign-in verbs start each harness, and that no
-  project `apiKeyHelper` planted in `/tmp` runs in them (SI-1; `si1probe.py`).
-  It runs `logout` and `login`, so it is **queued alone**: only a request whose
-  every step says `signin: no` gets a VM without the sign-in volume, and the
-  step exits 78 where the volume is there.
 
 ## The Linux gate
 
