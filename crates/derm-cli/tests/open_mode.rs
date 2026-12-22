@@ -149,6 +149,19 @@ fn a_mode_file_that_is_not_the_persons_alone_is_no_mode_file() {
     }
 }
 
+/// The policy is held to the mode file's rule: a link may lead to another
+/// preset's, or to one an agent writes.
+#[test]
+fn a_linked_policy_is_never_open() {
+    must_work();
+    let p = Person::open();
+    let elsewhere = p.derm_file("elsewhere.json", &open::policy().to_string());
+    let policy = p.home.join(".derm/policy.json");
+    std::fs::remove_file(&policy).unwrap();
+    std::os::unix::fs::symlink(&elsewhere, &policy).unwrap();
+    is_todays(&p, "a linked policy");
+}
+
 /// `gate.json` names the policy, even the default's own name.
 #[test]
 fn a_policy_gate_json_names_is_never_open() {

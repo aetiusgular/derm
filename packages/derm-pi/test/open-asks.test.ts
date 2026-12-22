@@ -5,8 +5,8 @@
 // terminal UI and RPC, false in JSON and print) are Pi's own: 1.4.0
 // dist/core/extensions/types.d.ts (../src/pi-api.ts) and docs/extensions.md
 // "Mode Behavior", read again at 1.6.0 and 1.11.0. `confirm` is fake-pi.ts's,
-// after Pi 1.4.0's dist/modes/rpc/rpc-mode.js. RPC's cases rest on a decision
-// still open: contracts/fixtures/policy/open-pending.json.
+// after Pi 1.4.0's dist/modes/rpc/rpc-mode.js. RPC's cases are
+// contracts/fixtures/policy/open.json's `promptCases`.
 import { readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -16,9 +16,8 @@ import { FakeRpcClient, fakePi } from "./fake-pi.ts";
 import { DERM, real, type Real } from "./serve/real.ts";
 
 const fixture = (name: string): unknown => JSON.parse(readFileSync(new URL(`../../../contracts/fixtures/policy/${name}`, import.meta.url), "utf8"));
-const { policy } = fixture("open.json") as { policy: object };
 type PromptCase = { id: string; mode: PiContext["mode"]; hasUI: boolean; call: { tool: string; input: Record<string, unknown> }; expect: string };
-const { promptCases } = fixture("open-pending.json") as { promptCases: PromptCase[] };
+const { policy, promptCases } = fixture("open.json") as { policy: object; promptCases: PromptCase[] };
 
 /** Asked by every older preset and by an allow-all policy; run and recorded in the open mode. */
 const PROBE = 'echo "$(date)"';
@@ -108,7 +107,7 @@ describe.runIf(DERM !== undefined)("open mode asks in Pi", () => {
     await refused(s, KEPT);
   });
 
-  it.each(promptCases)("pending, item 7: $id, $mode is $expect with no card", async (c) => {
+  it.each(promptCases)("$id, $mode is $expect with no card", async (c) => {
     const s = session(c.mode, c.hasUI);
     await isOpen(s);
     expect(c.expect).toBe("deny");

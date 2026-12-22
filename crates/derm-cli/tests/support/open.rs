@@ -15,7 +15,6 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use serde_json::{json, Value};
 
 pub const OPEN: &str = include_str!("../../../../contracts/fixtures/policy/open.json");
-pub const PENDING: &str = include_str!("../../../../contracts/fixtures/policy/open-pending.json");
 pub const MODE: &str = r#"{"version":1,"mode":"open"}"#;
 /// A call every older preset and an allow-all policy ask about (`$(`), and
 /// the open mode runs and records: whether the mode is in force.
