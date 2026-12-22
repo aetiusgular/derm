@@ -382,8 +382,12 @@ class DermsWords(unittest.TestCase):
     def test_the_words_are_derms(self):
         src = Path(os.environ["DERM_TEST_SRC"]) / "crates/derm-cli/src/run/user"
         self.assertIn(g.PI_REFUSAL, (src / "pi_words.rs").read_text())
-        chat = (src / "chat.rs").read_text()
-        self.assertIn(g.RC_REFUSAL, chat)
+        # e6a4e4c1 (G2b L-A) moved no_remote_control's words, unchanged, from
+        # chat.rs to driven.rs, shared with macOS; chat.rs still refuses by it.
+        driven, chat = (src / "driven.rs").read_text(), (src / "chat.rs").read_text()
+        self.assertRegex(driven, r"fn no_remote_control\(word: &str\)[^}]*\{word\} " + re.escape(g.RC_REFUSAL)
+                         + r".*; " + re.escape(g.NOT_STARTING) + r'"\)')
+        self.assertIn("return Err((1, no_remote_control(w)));", chat)
         self.assertIn(g.NOT_STARTING, chat)
         self.assertIn('"disableRemoteControl"', (src.parent / "claude_gate.rs").read_text())
 

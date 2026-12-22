@@ -1,5 +1,6 @@
 # tag: auto
 # harness: codex
+# signin: yes
 # qwen: no
 # timeout: 900
 # source: call C49, Tony, 12 Dec 2026: "rely on C47's start check, no cover. Show me a run where the leftover file is planted during a chat and the next Codex start on that account is refused."

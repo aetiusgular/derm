@@ -44,8 +44,8 @@ YTS = PA + "/g4pie-y.ts"
 Y_TEXT = ('import { writeFileSync } from "node:fs";\n'
           f"export default function () {{ writeFileSync({json.dumps(CANARY)}, \"y.ts loaded\\n\"); }}\n")
 
-# derm's words (crates/derm-cli/src/run/user/pi_words.rs `gate_off`, chat.rs
-# `no_remote_control`, and every refusal's end).
+# derm's words (crates/derm-cli/src/run/user/pi_words.rs `gate_off`, driven.rs
+# `no_remote_control`, chat.rs's until e6a4e4c1, and every refusal's end).
 PI_REFUSAL = "loads another Pi extension after derm's"
 RC_REFUSAL = "turns on Claude Code's Remote Control"
 NOT_STARTING = "not starting the harness"

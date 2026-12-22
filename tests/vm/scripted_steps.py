@@ -1,8 +1,8 @@
-"""The VM steps tapcmp, n1, r06b, r12, r12u and pr11 with a scripted model (calls
-C15 (b) and C16 (a); auto_A3_c15.md). Run as root by steps/<id>.sh, which
+"""The VM steps tapcmp, n1, r06b, r12, r12u, c49 and pr11 with a scripted model
+(calls C15 (b) and C16 (a); auto_A3_c15.md). Run as root by steps/<id>.sh, which
 gives lib.sh's names in the environment:
 
-    scripted_steps.py <tapcmp|n1|r06b|r12|r12u|pr11>
+    scripted_steps.py <tapcmp|n1|r06b|r12|r12u|c49|pr11>
 
 codex_standin.py says what a verdict rests on. Each scripted turn runs with
 `--no-tap`, since derm refuses a provider on Codex's line while the tap is on

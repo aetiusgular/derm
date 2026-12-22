@@ -1,5 +1,6 @@
 # tag: auto
 # harness: claude-code
+# signin: yes
 # qwen: no
 # timeout: 360
 # source: goal G4, the lane 4 review's finding B (Claude Code's Remote Control; derm 89af9093): on an account `--rc` is refused at start, and `/remote-control` typed in an account chat says Remote Control is off

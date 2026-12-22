@@ -1,5 +1,6 @@
 # tag: auto
 # harness: pi
+# signin: yes
 # qwen: no
 # timeout: 300
 # source: goal G4, the lane 4 review's high finding (a caller's Pi extension; derm b8c9b82b, e897c33b, read past a `--` since 7f59005b): a Pi account chat whose own words load another extension is refused at start, and starts with --ungated, recorded

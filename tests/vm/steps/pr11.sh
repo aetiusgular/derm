@@ -1,5 +1,6 @@
 # tag: auto
 # harness: codex
+# signin: yes
 # qwen: no
 # timeout: 600
 # after: tapcmp
