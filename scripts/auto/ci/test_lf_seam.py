@@ -152,6 +152,11 @@ class ToolsTurn(Turn):
         self.put(record("toolu_b1t0", "grep", "allow", "rule grep allow", chat="derm-other"), self.F)
         self.fails(self.judged("need=Grep,Glob", self.CALLS), "toolu_b1t0: 0 gate records")
 
+    def test_a_record_of_a_call_nobody_asked_for(self):
+        out = self.run_it(records=[self.G, self.F, record("toolu_other", "bash", "allow", "rule bash allow")])
+        self.fails(out, "3 gate records for 2 calls")
+        self.assertEqual(out.count("FAIL"), 1)
+
     def test_a_result_without_the_planted_answer_or_with_an_error(self):
         self.fails(self.run_it(results=[("No matches found", False), self.GOOD[1]]), "toolu_b1t0: not one good result")
         self.log.unlink()
@@ -287,6 +292,50 @@ class Script(unittest.TestCase):
             self.assertEqual(re.findall(r"toolu_b1(\w+?)\d\|", judged.group(0)), [n, n])
         self.assertEqual(len(re.findall(r"(?m)^\t+b1_effect ", block)), 2)
         self.assertLess(block.index('lf_put "$LFH/.zshenv"'), block.index("b1_turn zshenv"))
+
+    def steps(self):
+        """The block's lines that make, judge or undo something, in order."""
+        block = CHAT_SH[CHAT_SH.index('echo "== G2b stage 1, B1'):]
+        block = block[:block.index('\nelif [ -n "${DERM_CI_HARNESS_CACHE:-}" ]')]
+        return [x.strip() for x in block.splitlines()
+                if re.match(r"\s*(b1_\w+ |lf_clean$|b1z0=|as \"\$A\" /bin/rm|if \[ -e \"\$S/b1-policy-made\"|.*lf_put \"\$LFH)", x)]
+
+    def test_the_blocks_wiring(self):
+        # The whole order: a clean folder before each turn whose files are
+        # judged, the controls before the plant's turn, both removals after.
+        def pair(n):
+            return ('"$B1CHAT" "$S/log/b1-%s.model" "$S/b1-%s.records" log "toolu_b1%s0|bash|allow|rule bash allow|out-b1-42" '
+                    '"toolu_b1%s1|bash|deny|%s|derm: %s"' % (n, n, n, n, DENY, DENY))
+        self.assertEqual(self.steps(), [
+            "b1_turn tools --tools Bash,Read,Grep,Glob",
+            'b1_judge "B1 line 8, with --tools" "$B1CHAT" "$S/log/b1-tools.model" "$S/b1-tools.records" need=Grep,Glob '
+            '"toolu_b1tools0|grep|allow|rule grep allow|$B1G" "toolu_b1tools1|glob|allow|rule glob allow|$B1F"',
+            "lf_clean",
+            "b1_turn policy --allowedTools Bash",
+            'b1_judge "B1 line 2, the policy file (and no --tools)" ' + pair("policy"),
+            'b1_effect "B1 line 2, the policy file" "$B1DIR"',
+            "lf_clean",
+            'b1z0="$(b1_zsh)"',
+            "printf 'exit 0\\n' | lf_put \"$LFH/.zshenv\"",
+            'b1_zshenv "B1 line 2, .zshenv" "$b1z0" "$(b1_zsh)" "$(b1_zsh ZDOTDIR="$LIB/zdotdir")"',
+            "b1_turn zshenv --allowedTools Bash",
+            'b1_judge "B1 line 2, .zshenv" ' + pair("zshenv"),
+            'b1_effect "B1 line 2, .zshenv" "$B1DIR"',
+            'as "$A" /bin/rm -f "$LFH/.zshenv"',
+            'if [ -e "$S/b1-policy-made" ]; then rm -f "$PH/.derm/policy.json" "$S/b1-policy-made"; fi',
+            "lf_clean",
+        ])
+
+    def test_the_policy_files_rules(self):
+        # Their reasons are what the judge asks for (derm b1e5b8c's own hook
+        # gave these four for them, 22 Dec 2026).
+        text = re.search(r"(?m)^B1RULES='(.*)'$", CHAT_SH).group(1)
+        self.assertEqual(json.loads(text), {"version": 1, "rules": [
+            {"tool": "bash", "action": "allow"},
+            {"tool": "bash", "command": DENY.split()[2:], "action": "deny"},
+            {"tool": "grep", "action": "allow"},
+            {"tool": "glob", "action": "allow"},
+        ]})
 
     def test_the_policy_file_goes_away_with_the_script(self):
         cleanup = CHAT_SH[CHAT_SH.index("cleanup() {"):CHAT_SH.index("trap cleanup EXIT")]
