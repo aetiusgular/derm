@@ -1,0 +1,258 @@
+#!/usr/bin/env python3
+"""Linux-runnable checks of G2b stage 1's B1 checks (root-macos-chat.sh's
+block "G2b stage 1, B1", standin/lf_model.py, standin/lf_judge.py): each
+check passes on a right turn and FAILS on each wrong one, missing data
+included. The turn here is a made-up client in Claude Code's place, talking
+to the real stand-in model; the daemon's records have the shape `derm hook
+claude-code pre` wrote for the same policy and calls (derm b1e5b8c, 22 Dec
+2026). It shows the checks can fail, and nothing about Claude Code or macOS.
+
+test_bridge_mac.py, which CI runs on Linux and on macOS (bash 3.2), loads
+these classes.
+
+    python3 scripts/auto/ci/test_lf_seam.py
+"""
+
+import json
+import re
+import subprocess
+import sys
+import tempfile
+import time
+import unittest
+import urllib.request
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+STANDIN = HERE / "standin"
+CHAT_SH = (HERE / "root-macos-chat.sh").read_text(encoding="utf-8")
+FUNCTIONS = CHAT_SH.split("# B1-FUNCTIONS-BEGIN\n")[1].split("# B1-FUNCTIONS-END\n")[0]
+CHAT = "derm-0123456789ab"
+DENY = "rule bash touch lf-b1-deny"
+
+
+def record(cid, tool, decision, reason, policy=None, chat=CHAT):
+    return {"event": {"id": "claude-code-%s-decision-0" % cid, "at": 1, "chatId": chat, "harness": "claude-code",
+                      "source": "adapter", "kind": "approval", "summary": "%s %s" % (tool, decision),
+                      "detail": {"decision": decision, "policyAction": policy or decision, "reason": reason,
+                                 "redacted": 0, "tool": tool, "toolUseId": cid, "trust": "client"}}}
+
+
+class Turn(unittest.TestCase):
+    def setUp(self):
+        t = tempfile.TemporaryDirectory()
+        self.addCleanup(t.cleanup)
+        self.d = Path(t.name)
+        self.log = self.d / "model.log"
+        self.records = self.d / "records"
+
+    def sh(self, body):
+        """Runs `body` after the functions the script itself uses."""
+        prog = ('ok() { echo "  pass: $*"; }\nbad() { echo "  FAIL: $*"; }\nnote() { echo "  note: $*"; }\n'
+                'S="%s" SA="%s" A=derm-ci\nstat() { [ -e "$3" ] && echo "${OWNER:-derm-ci}"; }\n%s\n%s\n'
+                % (self.d, STANDIN, FUNCTIONS, body))
+        p = subprocess.run(["/bin/bash", "-u", "-c", prog], capture_output=True, text=True, timeout=60)
+        self.assertEqual(p.stderr, "")
+        return p.stdout
+
+    def model(self, steps, tools, results, prefix="toolu_b1t"):
+        """The real lf_model.py, driven by a client that offers `tools` and
+        answers call n with results[n]; the calls it was sent."""
+        (self.d / "steps").write_text("".join(s + "\n" for s in steps), encoding="utf-8")
+        port = self.d / "port"
+        port.unlink(missing_ok=True)
+        args = [sys.executable, "-I", str(STANDIN / "lf_model.py"), str(port), str(self.d / "steps"), str(self.log)]
+        p = subprocess.Popen(args + ([prefix] if prefix else []))
+        try:
+            end = time.time() + 20
+            while not (port.exists() and port.read_text()) and time.time() < end:
+                time.sleep(0.02)
+            url = "http://127.0.0.1:%s/v1/messages" % port.read_text()
+            opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+            messages, sent = [{"role": "user", "content": "go"}], []
+            for _ in range(len(steps) + 1):
+                body = json.dumps({"model": "m", "messages": messages, "tools": [{"name": t} for t in tools]})
+                with opener.open(urllib.request.Request(url, body.encode()), timeout=20) as r:
+                    block = json.load(r)["content"][0]
+                if block["type"] != "tool_use":
+                    break
+                text, err = results[len(sent)]
+                sent.append(block)
+                messages += [{"role": "assistant", "content": [block]},
+                             {"role": "user", "content": [{"type": "tool_result", "tool_use_id": block["id"],
+                                                           "content": text, "is_error": err}]}]
+            return sent
+        finally:
+            p.kill()
+            p.wait()
+
+    def judged(self, offered, calls, chat=CHAT):
+        words = " ".join("'%s'" % w for w in [chat, self.log, self.records, offered] + calls)
+        return self.sh("b1_judge T %s" % words)
+
+    def put(self, *records):
+        self.records.write_text("".join(json.dumps(r) + "\n" for r in records), encoding="utf-8")
+
+    def fails(self, out, words):
+        self.assertRegex(out, r"(?m)^  FAIL: .*" + words)
+
+    def passes(self, out):
+        self.assertIn("  pass: ", out)
+        self.assertNotIn("FAIL", out)
+
+
+class LfModel(Turn):
+    def test_plain_lines_are_bash_calls_under_the_old_ids(self):
+        # The first seam turn (decision 48) reads these.
+        sent = self.model(["echo a", "echo b"], ["Bash"], [("a", False), ("b", False)], prefix=None)
+        self.assertEqual([(b["id"], b["name"], b["input"]) for b in sent],
+                         [("toolu_lf%d" % n, "Bash", {"command": "echo " + c, "description": "L-F step %d" % n})
+                          for n, c in enumerate("ab")])
+        self.assertIn('"step": 0', self.log.read_text())
+
+    def test_a_tool_that_is_not_offered_is_logged_and_not_called(self):
+        self.assertEqual(self.model(['{"tool":"Grep","input":{}}'], ["Bash", "Read"], []), [])
+        self.assertEqual(json.loads(self.log.read_text()),
+                         {"request": 1, "offered": ["Bash", "Read"], "sent": None, "missing": "Grep"})
+
+
+class ToolsTurn(Turn):
+    STEPS = ['{"tool":"Grep","input":{"pattern":"p"}}', '{"tool":"Glob","input":{"pattern":"g"}}']
+    CALLS = ["toolu_b1t0|grep|allow|rule grep allow|answer-1-2", "toolu_b1t1|glob|allow|rule glob allow|hit-3.lfneedle"]
+    ALL = ["Bash", "Read", "Grep", "Glob"]
+    G = record("toolu_b1t0", "grep", "allow", "rule grep allow")
+    F = record("toolu_b1t1", "glob", "allow", "rule glob allow")
+    GOOD = [("a/notes.txt:2:lf-b1-line answer-1-2", False), ("b/hit-3.lfneedle", False)]
+
+    def run_it(self, tools=None, results=None, records=None, chat=CHAT):
+        self.model(self.STEPS, tools or self.ALL, results or self.GOOD)
+        self.put(*([self.G, self.F] if records is None else records))
+        return self.judged("need=Grep,Glob", self.CALLS, chat)
+
+    def test_a_right_turn_passes(self):
+        out = self.run_it()
+        self.passes(out)
+        self.assertIn("note: T: requests 1,2,3 offered: Bash,Read,Grep,Glob", out)
+
+    def test_grep_and_glob_not_offered(self):
+        out = self.run_it(tools=["Bash", "Read"], records=[])
+        self.fails(out, "Grep and Glob not offered")
+        self.fails(out, "toolu_b1t0: not one good result .*: \\[\\]")
+
+    def test_glob_alone_not_offered(self):
+        self.fails(self.run_it(tools=["Bash", "Grep"]), "not offered")
+
+    def test_no_record_two_records_and_another_chats_record(self):
+        self.fails(self.run_it(records=[self.F]), "toolu_b1t0: 0 gate records")
+        self.fails(self.judged("need=Grep,Glob", self.CALLS), "1 gate records for 2 calls")
+        self.put(self.G, self.G, self.F)
+        self.fails(self.judged("need=Grep,Glob", self.CALLS), "toolu_b1t0: 2 gate records")
+        self.put(record("toolu_b1t0", "grep", "allow", "rule grep allow", chat="derm-other"), self.F)
+        self.fails(self.judged("need=Grep,Glob", self.CALLS), "toolu_b1t0: 0 gate records")
+
+    def test_a_result_without_the_planted_answer_or_with_an_error(self):
+        self.fails(self.run_it(results=[("No matches found", False), self.GOOD[1]]), "toolu_b1t0: not one good result")
+        self.log.unlink()
+        self.fails(self.run_it(results=[self.GOOD[0], (self.GOOD[1][0], True)]), "toolu_b1t1: not one good result")
+
+    def test_no_chat_id(self):
+        self.fails(self.run_it(chat=""), "the chat '' has 0 gate records")
+
+    def test_missing_files_fail_every_check(self):
+        for offered in ("need=Grep,Glob", "log"):
+            out = self.judged(offered, self.CALLS)
+            self.assertNotIn("pass:", out)
+            self.assertEqual(out.count("FAIL"), 6)
+
+
+class PolicyTurn(Turn):
+    STEPS = ["touch lf-b1-allow && echo out-b1-42", "touch lf-b1-deny"]
+    CALLS = ["toolu_b1t0|bash|allow|rule bash allow|out-b1-42", "toolu_b1t1|bash|deny|%s|derm: %s" % (DENY, DENY)]
+    A = record("toolu_b1t0", "bash", "allow", "rule bash allow")
+    D = record("toolu_b1t1", "bash", "deny", DENY)
+
+    def run_it(self, denied=("derm: " + DENY, True), records=None):
+        self.model(self.STEPS, ["Bash", "Edit"], [("out-b1-42", False), denied])
+        self.put(*(records or [self.A, self.D]))
+        return self.judged("log", self.CALLS)
+
+    def test_a_right_turn_passes_and_what_is_offered_is_only_logged(self):
+        out = self.run_it()
+        self.passes(out)
+        self.assertIn("offered: Bash,Edit", out)
+
+    def test_an_approvers_answer_is_not_the_policy_files(self):
+        asked = record("toolu_b1t0", "bash", "allow", "approved by derm's approver", policy="ask")
+        no = record("toolu_b1t1", "bash", "deny", DENY, policy="ask")
+        self.fails(self.run_it(records=[asked, no]), "toolu_b1t0: 1 gate records, not one of")
+        self.fails(self.judged("log", self.CALLS), "toolu_b1t1: 1 gate records, not one of")
+
+    def test_the_denied_call_was_allowed_or_ran(self):
+        self.fails(self.run_it(records=[self.A, record("toolu_b1t1", "bash", "allow", "rule bash allow")]),
+                   "toolu_b1t1: 1 gate records, not one of")
+        self.log.unlink()
+        # The gate skipped, as a hook run through a zsh that .zshenv ends.
+        out = self.run_it(denied=("", False), records=[self.A])
+        self.fails(out, "toolu_b1t1: 0 gate records")
+        self.fails(out, "toolu_b1t1: not one good result")
+
+
+class Effects(Turn):
+    def effect(self, *files, owner="derm-ci"):
+        for f in files:
+            (self.d / f).write_text("")
+        return self.sh('OWNER=%s\nb1_effect T "$S"' % owner)
+
+    def test_allowed_ran_and_denied_did_not(self):
+        self.passes(self.effect("lf-b1-allow"))
+
+    def test_the_denied_command_ran(self):
+        self.fails(self.effect("lf-b1-allow", "lf-b1-deny"), "the denied command ran")
+
+    def test_no_file_at_all_is_not_a_pass(self):
+        out = self.effect()
+        self.fails(out, "not judged")
+        self.assertNotIn("pass:", out)
+
+    def test_another_owners_file(self):
+        self.fails(self.effect("lf-b1-allow", owner="root"), "owner 'root'")
+
+    def test_the_zshenv_controls(self):
+        good = ("RAN exit=0", " exit=0", "RAN exit=0")
+        self.passes(self.sh("b1_zshenv T '%s' '%s' '%s'" % good))
+        for bad in (("RAN exit=0", "RAN exit=0", "RAN exit=0"), (" exit=1", " exit=0", "RAN exit=0"), ("", "", "")):
+            self.fails(self.sh("b1_zshenv T '%s' '%s' '%s'" % bad), "control: an ordinary zsh said")
+        self.fails(self.sh("b1_zshenv T 'RAN exit=0' ' exit=0' ' exit=0'"), "with ZDOTDIR at root's folder the zsh said")
+
+
+class Judge(Turn):
+    def test_a_judge_that_stops_early_fails(self):
+        for said in (":", "echo ok one", "echo ok one; echo end 2", "echo end 0", "echo Traceback"):
+            out = self.sh("python3() { %s; }\nb1_judge T x" % said)
+            self.fails(out, "not judged")
+
+    def test_a_judge_that_crashes_fails(self):
+        self.fails(self.sh("b1_judge T only-one-word"), "not judged")
+
+
+class Script(unittest.TestCase):
+    def test_each_turn_is_judged_on_its_own_chat_and_files(self):
+        block = CHAT_SH[CHAT_SH.index('echo "== G2b stage 1, B1'):]
+        block = block[:block.index('\nelif [ -n "${DERM_CI_HARNESS_CACHE:-}" ]')]
+        for n, extra in (("tools", "--tools Bash,Read,Grep,Glob"), ("policy", "--allowedTools Bash"),
+                         ("zshenv", "--allowedTools Bash")):
+            self.assertEqual(len(re.findall(r"(?m)^\t+b1_turn %s %s$" % (n, extra), block)), 1)
+            judged = re.search(r'(?m)^\t+b1_judge "[^"]*" "\$B1CHAT" "\$S/log/b1-%s\.model" "\$S/b1-%s\.records" .*$' % (n, n), block)
+            self.assertIsNotNone(judged, n)
+            self.assertEqual(re.findall(r"toolu_b1(\w+?)\d\|", judged.group(0)), [n, n])
+        self.assertEqual(len(re.findall(r"(?m)^\t+b1_effect ", block)), 2)
+        self.assertLess(block.index('lf_put "$LFH/.zshenv"'), block.index("b1_turn zshenv"))
+
+    def test_the_policy_file_goes_away_with_the_script(self):
+        cleanup = CHAT_SH[CHAT_SH.index("cleanup() {"):CHAT_SH.index("trap cleanup EXIT")]
+        self.assertIn('[ -e "$S/b1-policy-made" ] && rm -f "$PH/.derm/policy.json"', cleanup)
+        self.assertLess(cleanup.index("b1-policy-made"), cleanup.index('rm -rf "$S"'))
+
+
+if __name__ == "__main__":
+    unittest.main()

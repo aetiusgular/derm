@@ -9,7 +9,7 @@ from the service. It decides nothing about a model; it only gives Claude
 Code's own Bash tool the commands a check names, and writes down what each
 command returned.
 
-  lf_model.py <port file> <commands file> <log file>
+  lf_model.py <port file> <commands file> <log file> [<call id prefix>]
 
 Listens on 127.0.0.1, on a port the system picks, written to <port file>.
 A request that offers a tool named Bash gets the next command of
@@ -18,6 +18,14 @@ tool_result blocks the request already holds; every other request, and
 every request after the last command, gets the text "done". Each
 tool_result it is sent is appended to <log file> as one JSON line. The key
 a chat sends is a dummy and is never written down.
+
+G2b stage 1, B1: a line of <commands file> that is a JSON object with
+"tool" and "input" is a call of that tool with that input, made only when
+the request offers the tool. Each request is appended to <log file> too, as
+{"request", "offered", "sent", "missing"}: the tool names it offered, the id
+of the call it was answered with, and the step's tool when it was not
+offered (the turn then ends, so that call has no result). Call ids are the
+prefix (toolu_lf when none is given) and the step's number.
 """
 
 import json
@@ -26,9 +34,24 @@ import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 PORT_FILE, COMMANDS_FILE, LOG_FILE = sys.argv[1:4]
+ID_PREFIX = sys.argv[4] if len(sys.argv) > 4 else "toolu_lf"
+
+
+def step_of(n, line):
+    """(tool, input) of the commands file's line n."""
+    try:
+        v = json.loads(line)
+    except ValueError:
+        v = None
+    if isinstance(v, dict) and isinstance(v.get("tool"), str) and isinstance(v.get("input"), dict):
+        return v["tool"], v["input"]
+    return "Bash", {"command": line, "description": "L-F step %d" % n}
+
+
 with open(COMMANDS_FILE, encoding="utf-8") as f:
-    COMMANDS = [line.rstrip("\n") for line in f if line.strip()]
+    STEPS = [step_of(n, line) for n, line in enumerate(x.rstrip("\n") for x in f if x.strip())]
 LOCK = threading.Lock()
+REQUESTS = 0
 
 
 def results_of(messages):
@@ -80,15 +103,22 @@ class Handler(BaseHTTPRequestHandler):
             return
         model = req.get("model", "stand-in")
         results = results_of(req.get("messages"))
+        tools = [t.get("name") for t in req.get("tools") or [] if isinstance(t, dict)]
+        step = len(results)
+        tool, tool_input = STEPS[step] if step < len(STEPS) else (None, None)
+        call = tool is not None and tool in tools
+        call_id = "%s%d" % (ID_PREFIX, step)
+        global REQUESTS
         with LOCK:
+            REQUESTS += 1
             with open(LOG_FILE, "a", encoding="utf-8") as log:
                 for i, r in enumerate(results):
                     log.write(json.dumps({"step": i, **r}) + "\n")
-        tools = [t.get("name") for t in req.get("tools") or [] if isinstance(t, dict)]
-        step = len(results)
-        if "Bash" in tools and step < len(COMMANDS):
-            block = {"type": "tool_use", "id": "toolu_lf%d" % step, "name": "Bash", "input": {}}
-            delta = {"type": "input_json_delta", "partial_json": json.dumps({"command": COMMANDS[step], "description": "L-F step %d" % step})}
+                log.write(json.dumps({"request": REQUESTS, "offered": tools, "sent": call_id if call else None,
+                                      "missing": tool if tools and tool and not call else None}) + "\n")
+        if call:
+            block = {"type": "tool_use", "id": call_id, "name": tool, "input": {}}
+            delta = {"type": "input_json_delta", "partial_json": json.dumps(tool_input)}
             stop = "tool_use"
         else:
             block = {"type": "text", "text": ""}

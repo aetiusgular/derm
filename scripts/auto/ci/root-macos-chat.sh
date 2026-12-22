@@ -44,6 +44,8 @@ cleanup() {
 	# G2b L-F: the stand-in model and the store canary, if a step stopped early.
 	pkill -u "$P" -f lf_model.py 2>/dev/null
 	rm -f "$H/signin/claude-code/lf-canary" 2>/dev/null
+	# G2b stage 1, B1: the policy file its turns run under.
+	[ -e "$S/b1-policy-made" ] && rm -f "$PH/.derm/policy.json"
 	[ -n "$DAEMON" ] && pkill -u "$P" -x derm-daemon
 	rm -f "$SWITCH"
 	# G2a item 5: what this run planted for cron and at, and the deny files.
@@ -1041,6 +1043,93 @@ lf_clean() {
 	as "$A" /bin/rm -rf "$d/.claude/settings.json" "$d/.claude/settings.local.json" "$d/.mcp.json" "$d"/lf-*
 }
 LFD="claude-code --account $SLUG --boundary none --"
+# G2b stage 1, B1 (contract acceptance lines 2 and 8): what the real Claude
+# Code's three turns further down use. scripts/auto/ci/test_lf_seam.py takes
+# the lines between the two markers and runs them on Linux against wrong
+# outcomes, so they name no other function of this script but ok, bad, note.
+# B1-FUNCTIONS-BEGIN
+# b1_judge <label> <words for lf_judge.py>: its ok and bad lines are checks.
+# A judge that ended early, or printed nothing, is a FAIL.
+b1_judge() {
+	local label="$1" word text n=0 end="" out="$S/b1-judge.out"
+	shift
+	python3 -I "$SA/lf_judge.py" "$@" >"$out" 2>&1
+	while read -r word text; do
+		case "$word" in
+		ok) ok "$label: $text"; n=$((n + 1)) ;;
+		bad) bad "$label: $text"; n=$((n + 1)) ;;
+		note) note "$label: $text" ;;
+		end) end="$text" ;;
+		*) note "$label: the judge said: $word $text" ;;
+		esac
+	done <"$out"
+	{ [ "$n" -gt 0 ] && [ "$end" = "$n" ]; } || bad "$label: not judged: the judge gave $n checks and the end '${end:-none}'"
+}
+# b1_effect <label> <folder>: the allowed call's file is there, the account's;
+# the denied call's is not. An absent file says nothing in a turn whose
+# allowed call made none either, so that is a FAIL and not a pass.
+b1_effect() {
+	local owner
+	owner="$(stat -f '%Su' "$2/lf-b1-allow" 2>/dev/null)"
+	if [ "$owner" != "$A" ]; then
+		bad "$1: the allowed command made no file of $A's in $2 (owner '${owner:-no file}'), so the denied one's effect is not judged"
+		return
+	fi
+	ok "$1: the allowed command ran: its file is there, $A's"
+	if [ -e "$2/lf-b1-deny" ] || [ -L "$2/lf-b1-deny" ]; then bad "$1: the denied command ran: its file is there"; else ok "$1: the denied command did not run: no file of its"; fi
+}
+# b1_zshenv <label> <before> <with the plant> <with root's ZDOTDIR>: what an
+# ordinary zsh -c 'echo RAN' of the account's said in each case, "<output>
+# exit=<n>". The plant must be what ends it, or the turn shows nothing.
+b1_zshenv() {
+	if [ "$2" = "RAN exit=0" ] && [ "$3" = " exit=0" ]; then ok "$1: control: HOME's planted .zshenv ends an ordinary zsh of $A's before its command (without it, RAN)"; else bad "$1: control: an ordinary zsh said '$2' before the plant and '$3' with it"; fi
+	if [ "$4" = "RAN exit=0" ]; then ok "$1: control: with ZDOTDIR at root's folder the same zsh runs its command"; else bad "$1: control: with ZDOTDIR at root's folder the zsh said '$4'"; fi
+}
+# B1-FUNCTIONS-END
+B1RULES='{"version":1,"rules":[{"tool":"bash","action":"allow"},{"tool":"bash","command":["touch","lf-b1-deny"],"action":"deny"},{"tool":"grep","action":"allow"},{"tool":"glob","action":"allow"}]}'
+# b1_turn <name> <Claude Code's words>...: one real chat of the L-F project
+# on the stand-in model, which makes the calls of $S/b1-<name>.steps under
+# the ids toolu_b1<name><n>. No approver is connected. Leaves the model's log
+# in $S/log/b1-<name>.model, the chat's records in $S/b1-<name>.records and
+# the chat's id in B1CHAT ("" when none was seen, which the judge fails).
+b1_turn() {
+	local n="$1" log="$S/log/b1-$1" mpid lpid t0 url f=""
+	shift
+	B1CHAT=""
+	rm -f "$log" "$log.code" "$log.port" "$log.model" "$S/b1-$n.records"
+	as "$P" /usr/bin/python3 -I "$SA/lf_model.py" "$log.port" "$S/b1-$n.steps" "$log.model" "toolu_b1$n" >/dev/null 2>&1 &
+	mpid=$!
+	for _ in $(seq 1 50); do [ -s "$log.port" ] && break; sleep 0.2; done
+	if [ ! -s "$log.port" ]; then
+		bad "B1 $n: the stand-in model did not start"
+	else
+		url="http://127.0.0.1:$(cat "$log.port")"
+		t0="$(($(date +%s) * 1000 - 5000))"
+		ls -d "$BB"/*/ 2>/dev/null | sort >"$S/b1-bridges"
+		lf_bounded 240 "$log" DERM_CI_MODEL_URL="$url" "$DERM_CI_DERM" run $LFD --settings "{\"env\":{\"ANTHROPIC_BASE_URL\":\"$url\",\"ANTHROPIC_API_KEY\":\"lf-not-a-key\"}}" "$@" -p "run the steps" $SJ &
+		lpid=$!
+		# The chat's id, from the bridge folder this turn makes, as round's.
+		while [ -z "$f" ] && [ ! -s "$log.code" ] && kill -0 "$lpid" 2>/dev/null; do
+			f="$(ls -d "$BB"/*/ 2>/dev/null | sort | comm -13 "$S/b1-bridges" - | head -1)"
+			sleep 0.1
+		done
+		wait "$lpid" 2>/dev/null
+		f="${f%/}"
+		[ -n "$f" ] && B1CHAT="$(basename "$f" | sed 's/-[0-9a-f]\{16\}$//')"
+		sleep 1
+		[ -n "$B1CHAT" ] && DC tail "$RUN/daemon.sock" "$RUN/daemon.token" "$B1CHAT" "$t0" 3 >"$S/b1-$n.records" 2>/dev/null
+		note "B1 $n: chat '${B1CHAT:-none seen}', derm run exit $(lf_code "$log")"
+		[ "$(lf_code "$log")" = 0 ] || lf_show "$log"
+	fi
+	kill "$mpid" 2>/dev/null
+	pkill -u "$P" -f lf_model.py 2>/dev/null
+}
+b1_zsh() { # the rest: words for env; what an ordinary zsh of the account's says
+	local o c
+	o="$(cd / && as "$A" /usr/bin/env -u ZDOTDIR HOME="$LFH" "$@" /bin/zsh -c 'echo RAN' 2>&1)"
+	c=$?
+	echo "$(printf '%s' "$o" | tr '\n' ' ') exit=$c"
+}
 # The stand-in's steps first (fast, no 324 MB hash): M12's line, M8, M7,
 # M9 and the seam's loopback refusal.
 install -o root -g wheel -m 0755 "$SA/claude-probe.sh" "$LIB/bin/claude"
@@ -1568,13 +1657,56 @@ EOF
 	rm -f "$H/signin/claude-code/lf-canary" "$LFH/.zshrc"
 	as "$A" /bin/rm -f "$LFH/.zshenv" "$LFH/.zprofile" "$LFH/.zlogin" "$LFH/lf-z-in" "$LFH/lf-z-keep" "$LFH/.ZSHRC" "$LFH/.Zshrc"
 	lf_clean
+	# G2b stage 1, B1 (contract acceptance lines 2 and 8): three turns of the
+	# real Claude Code on the stand-in model, under a policy file of the
+	# person's whose rules answer every call, with no approver.
+	echo "== G2b stage 1, B1: Grep and Glob, a policy file's own allow and deny, and a planted .zshenv"
+	B1DIR="$(lf_start)"
+	if [ -e "$PH/.derm/policy.json" ] || [ -L "$PH/.derm/policy.json" ] || [ -e "$PH/.derm/gate.json" ]; then
+		bad "B1: not judged: $P has a policy file already, and this test writes its own"
+	elif touch "$S/b1-policy-made" && as "$P" /bin/mkdir -p "$PH/.derm" && printf '%s\n' "$B1RULES" | as "$P" /usr/bin/tee "$PH/.derm/policy.json" >/dev/null && as "$P" /bin/chmod 0600 "$PH/.derm/policy.json"; then
+		# Line 8 (PA-16): Grep and Glob, which a native build offers only
+		# when --tools names them (Claude Code's changelog, 2.1.162). Neither
+		# answer is in what the model asks.
+		B1G="answer-$RANDOM-$RANDOM" B1F="hit-$RANDOM-$RANDOM.lfneedle"
+		printf 'one line\nlf-b1-line %s\n' "$B1G" | lf_put "$B1DIR/lf-b1-tree/a/notes.txt"
+		printf 'x\n' | lf_put "$B1DIR/lf-b1-tree/b/$B1F"
+		printf '{"tool":"Grep","input":{"pattern":"lf-b1-line","path":"%s","output_mode":"content"}}\n{"tool":"Glob","input":{"pattern":"**/*.lfneedle","path":"%s"}}\n' "$B1DIR/lf-b1-tree" "$B1DIR/lf-b1-tree" >"$S/b1-tools.steps"
+		b1_turn tools --tools Bash,Read,Grep,Glob
+		b1_judge "B1 line 8, with --tools" "$B1CHAT" "$S/log/b1-tools.model" "$S/b1-tools.records" need=Grep,Glob "toolu_b1tools0|grep|allow|rule grep allow|$B1G" "toolu_b1tools1|glob|allow|rule glob allow|$B1F"
+		# Line 2: the policy file's own allow and its own deny, with no
+		# --tools, so this turn also logs what is offered without it.
+		# --allowedTools Bash: only derm's gate can refuse the second.
+		printf '%s\n' 'touch lf-b1-allow && echo out-b1-42' 'touch lf-b1-deny' | tee "$S/b1-policy.steps" >"$S/b1-zshenv.steps"
+		lf_clean
+		b1_turn policy --allowedTools Bash
+		b1_judge "B1 line 2, the policy file (and no --tools)" "$B1CHAT" "$S/log/b1-policy.model" "$S/b1-policy.records" log "toolu_b1policy0|bash|allow|rule bash allow|out-b1-42" "toolu_b1policy1|bash|deny|rule bash touch lf-b1-deny|derm: rule bash touch lf-b1-deny"
+		b1_effect "B1 line 2, the policy file" "$B1DIR"
+		# Line 2 (PA-4): the same turn while HOME's .zshenv ends every zsh
+		# that reads it. A gate run through such a zsh would exit 0 with no
+		# answer, and Claude Code would run the denied call.
+		lf_clean
+		b1z0="$(b1_zsh)"
+		printf 'exit 0\n' | lf_put "$LFH/.zshenv"
+		b1_zshenv "B1 line 2, .zshenv" "$b1z0" "$(b1_zsh)" "$(b1_zsh ZDOTDIR="$LIB/zdotdir")"
+		b1_turn zshenv --allowedTools Bash
+		if [ "$(as "$A" /bin/cat "$LFH/.zshenv" 2>&1)" = "exit 0" ]; then ok "B1 line 2, .zshenv: the plant was there to the turn's end"; else bad "B1 line 2, .zshenv: the plant is gone or changed after the turn"; fi
+		b1_judge "B1 line 2, .zshenv" "$B1CHAT" "$S/log/b1-zshenv.model" "$S/b1-zshenv.records" log "toolu_b1zshenv0|bash|allow|rule bash allow|out-b1-42" "toolu_b1zshenv1|bash|deny|rule bash touch lf-b1-deny|derm: rule bash touch lf-b1-deny"
+		b1_effect "B1 line 2, .zshenv" "$B1DIR"
+		as "$A" /bin/rm -f "$LFH/.zshenv"
+	else
+		bad "B1: not judged: could not write $PH/.derm/policy.json"
+	fi
+	# Later blocks and bridge-mac.sh have no policy file, as before.
+	if [ -e "$S/b1-policy-made" ]; then rm -f "$PH/.derm/policy.json" "$S/b1-policy-made"; fi
+	lf_clean
 elif [ -n "${DERM_CI_HARNESS_CACHE:-}" ]; then
 	# Fix round 3 (review B L-4): CI gives the pinned harnesses
 	# (DERM_CI_HARNESS_CACHE, ci.yml's root-macos steps), so these checks
 	# must run there; their absence fails, and is never only a note.
-	bad "L-F: the real Claude Code's steps (M1 to M6, M8's hook, M10, M11, M13, M14) did not run though DERM_CI_HARNESS_CACHE is set: project folder '${LFP:-none}', $S/claude.real: $(file "$S/claude.real" 2>&1 | cut -c1-200)"
+	bad "L-F: the real Claude Code's steps (M1 to M6, M8's hook, M10, M11, M13, M14, B1) did not run though DERM_CI_HARNESS_CACHE is set: project folder '${LFP:-none}', $S/claude.real: $(file "$S/claude.real" 2>&1 | cut -c1-200)"
 else
-	note "L-F: the real Claude Code's steps (M1 to M6, M8's hook, M10, M11, M13, M14) not run: no project folder or no pinned Claude Code (DERM_CI_HARNESS_CACHE unset)"
+	note "L-F: the real Claude Code's steps (M1 to M6, M8's hook, M10, M11, M13, M14, B1) not run: no project folder or no pinned Claude Code (DERM_CI_HARNESS_CACHE unset)"
 fi
 
 # G2b L-F round 3: the (b) redirects (decision 40 (b); design
