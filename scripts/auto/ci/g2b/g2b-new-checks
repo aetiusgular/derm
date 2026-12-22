@@ -54,14 +54,22 @@ unrelated port: control: outside the profile derm-cim15 connects to it by ::ffff
 # M1 step 8: leftovers, beside root-macos.sh's --sweep-only checks. (Step 9 is
 # the old g2b_c_the_start_lines_say_the_route_and_the_wall.)
 M1 step 8: launchctl submit is refused in a chat
+M1 step 8: launchctl bootstrap of a job is refused in a chat
+M1 step 8: launchctl load of a job is refused in a chat
 M1 step 8: a chat writes nothing in the account's Library
 M1 step 8: a chat writes no start-up file in the account's home
 M1 step 8: a job kept by nohup was running in the chat (what the sweep below must end)
+M1 step 8: derm status lists the running chat as the account's, with the start time ps gives its process
+M1 step 8: another project's chat is refused while this one runs, naming the chat that holds the account
+M1 step 8: after a daemon restart derm status has the same chat, process and start time
+M1 step 8: once it has ended, the other project's chat starts
+M1 step 8: set-up: a job loaded for derm-cim15 outside any chat runs
+M1 step 8: that job is gone before the next chat starts, or stops it by name
 M1 step 8: neither job the chat left behind (nohup, detached) runs after the sweep
 #
 # M1 step 11: derm secret remove in a chat.
 M1 step 11: derm secret remove is refused in a chat, by the chat's own variable
-M1 step 11: and with the chat's token names taken away it is still refused
+M1 step 11: with the chat's token names taken away, the refusal names the derm run
 #
 # M1 step 12: the root tests and the one that is not root's.
 M1 step 12: b1_the_root_helper_ends_every_process_the_account_left_running (root)

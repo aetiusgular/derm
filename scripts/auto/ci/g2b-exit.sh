@@ -8,13 +8,15 @@
 #
 #   sudo SUDO_USER=<the person> .../g2b-exit.sh
 #
-# When the state file says a sign-in was started, it removes NOTHING and says
+# When the state file says a sign-in was started, or an account's sign-in store
+# holds a file whatever the state file says, it removes NOTHING and says
 # STOPPED: an uninstall deletes the sign-in's file and does not end the sign-in
 # at Anthropic. The logout that comes first then belongs to the sign-in part
 # (B3), which is not built; until it is, this program cannot get past there.
-# Ends 0 only when everything is gone and the lists of users, groups, sudoers,
-# sshd and LaunchDaemon files are the ones from before; the state file goes
-# last. The runner's undo must refuse while the state file is there (B5).
+# Ends 0 only when all this run installed is gone and the lists of users,
+# groups, sudoers, sshd and LaunchDaemon files and pf's own state are the ones
+# from before; the state file goes last. derm's data in the person's home
+# (projects, records) stays, and is named as LEFT. The runner's undo must refuse while the state file is there (B5).
 # Written for /bin/bash 3.2. bridge-mac.sh gives it root_alone and notes_of.
 set -u
 export LC_ALL=C PATH=/usr/bin:/bin:/usr/sbin:/sbin
@@ -22,6 +24,7 @@ export LC_ALL=C PATH=/usr/bin:/bin:/usr/sbin:/sbin
 . "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/bridge-mac.sh"
 # Beside the runner's lock (steps/g2a-bridge's LOCK).
 STATE=/private/var/db/derm-g2b-stage1.state
+LOCK=/private/var/db/derm-g2b-stage1.lock
 LIB=/usr/local/lib/derm
 DERM_PLACES="$LIB /private/etc/derm /private/var/lib/derm /private/var/db/derm /private/etc/ssh/sshd_config.d/100-derm.conf /Library/LaunchDaemons/io.github.aetiusgular.derm.agents-pf.plist"
 DENY="/usr/lib/cron/cron.deny /usr/lib/cron/at.deny"
@@ -60,6 +63,7 @@ person_ok() { # $1 the name, $2 its uid, $3 the audit user id, $4 csrutil's line
 state_put() { # stdin: the lines; $1: "first" fails when a state file is there
 	local new="$STATE.new"
 	(umask 077 && rm -f "$new" && cat >"$new") || return 1
+	[ "$(tail -n 1 "$new")" = end ] || { rm -f "$new"; return 1; }
 	if [ "${1:-}" = first ]; then
 		# link(2) fails when the name is taken, by a link too.
 		/usr/bin/perl -e 'exit(link($ARGV[0], $ARGV[1]) ? 0 : 1)' "$new" "$STATE" || { rm -f "$new"; return 1; }
@@ -75,6 +79,31 @@ places() { # the lists an install and its undo must leave as they were
 	for d in /private/etc/sudoers.d /private/etc/ssh/sshd_config.d /Library/LaunchDaemons; do
 		ls -1A "$d" 2>/dev/null | sort | sed "s|^|was $d |"
 	done
+	pfctl -s info 2>/dev/null | sed -n 's/^\(Status: [A-Za-z]*\).*/was pf \1/p'
+	pfctl -s rules 2>/dev/null | sed 's/^/was pf rule /'
+	pfctl -s Anchors 2>/dev/null | sed 's/^ */was pf anchor /'
+	pfctl -a com.apple/derm-agents -s rules 2>/dev/null | sed "s/^/was derm's pf rule /"
+}
+# One of the two programs at a time. A lock whose process is gone (by its pid
+# and start time) is cleared.
+LOCKED=""
+lock_take() {
+	local pid was
+	if ! mkdir -m 0700 "$LOCK" 2>/dev/null; then
+		root_alone "$LOCK" >/dev/null && [ -d "$LOCK" ] || return 1
+		pid="$(cat "$LOCK/pid" 2>/dev/null)" was="$(cat "$LOCK/start" 2>/dev/null)"
+		case "$pid" in "" | *[!0-9]*) ;; *) [ "$(ps -o lstart= -p "$pid" 2>/dev/null)" = "$was" ] && return 1 ;; esac
+		rm -f "$LOCK/pid" "$LOCK/start"
+		rmdir "$LOCK" && mkdir -m 0700 "$LOCK" || return 1
+	fi
+	LOCKED=1
+	ps -o lstart= -p $$ >"$LOCK/start" && echo $$ >"$LOCK/pid"
+}
+lock_drop() {
+	[ -n "$LOCKED" ] || return 0
+	rm -f "$LOCK/pid" "$LOCK/start"
+	rmdir "$LOCK"
+	LOCKED=""
 }
 state_begin() { # $1 the person, $2 the sha256 derm's root copy will have
 	{
@@ -84,6 +113,9 @@ state_begin() { # $1 the person, $2 the sha256 derm's root copy will have
 		echo "derm $2"
 		echo "part B2"
 		echo "signin no"
+		# What this run may make outside derm's places, known before it does:
+		# g2b-mac.sh refuses to start where the person has a policy file.
+		[ -d "$MANAGED" ] && echo "managed there" || echo "managed absent"
 		places
 		echo end
 	} | state_put first
@@ -98,7 +130,7 @@ state_bad() {
 	why="$(root_alone "$(dirname "$STATE")" "$STATE")" || { echo "$why"; return 0; }
 	[ -f "$STATE" ] || { echo "$STATE is not a file"; return 0; }
 	[ "$(sed -n '1p' "$STATE")" = "version 1" ] && [ "$(tail -n 1 "$STATE")" = end ] || { echo "$STATE does not begin or end as g2b-mac.sh writes it"; return 0; }
-	for k in run person derm part signin; do
+	for k in run person derm part signin managed; do
 		n="$(grep -c "^$k ." "$STATE")"
 		[ "$n" = 1 ] || { echo "$STATE names $k $n times"; return 0; }
 	done
@@ -108,20 +140,62 @@ state_bad() {
 	return 1
 }
 
-# What g2b-mac.sh planted outside derm's places, by $1 the person: its own
-# trap calls this, and this program again, for a run that was killed.
+home_of() { dscl . -read "/Users/$1" NFSHomeDirectory 2>/dev/null | sed 's/^NFSHomeDirectory: //'; }
+# Every program of this run that $1 the person runs (derm's daemon, derm run,
+# the stand-in model, a listener) has the work folder's path in its arguments.
+# Prints what would not end.
+stop_person() {
+	local n
+	pkill -TERM -u "$1" -f "$WORK/" 2>/dev/null
+	for n in 1 2 3 4 5 6 7 8 9 10 11 12; do
+		pgrep -u "$1" -f "$WORK/" >/dev/null 2>&1 || return 0
+		[ "$n" = 10 ] && pkill -KILL -u "$1" -f "$WORK/" 2>/dev/null
+		sleep 1
+	done
+	pgrep -u "$1" -f "$WORK/" | tr '\n' ' '
+	return 1
+}
+# What g2b-mac.sh planted outside derm's places, by the state file and $1 the
+# person: its own trap calls this, and this program again, for a run that was
+# killed. In the person's home it is the person's own hand that removes, so a
+# link there reaches nothing the person could not; a link is left and named.
+# Prints what it could not remove.
 unplant() {
-	local ph slug
-	ph="$(dscl . -read "/Users/$1" NFSHomeDirectory 2>/dev/null | sed 's/^NFSHomeDirectory: //')"
-	# G2b stage 1, B1: its turns' policy file, only when this run made it.
-	[ -n "$ph" ] && [ -e "$WORK/b1-policy-made" ] && rm -f "$ph/.derm/policy.json"
+	local ph slug said=""
+	ph="$(home_of "$1")"
+	if [ -z "$ph" ]; then said="no home of $1's was found"; else
+		# shellcheck disable=SC2016 # the person's shell reads these
+		said="$(cd / && sudo -n -H -u "$1" /bin/sh -c '
+			d="$1/.derm" f="$1/.derm/policy.json"
+			if [ -L "$d" ] || [ -L "$f" ]; then echo "$f is by a link: not touched"; exit; fi
+			[ -e "$f" ] || exit 0
+			/bin/rm -f "$f"
+			[ ! -e "$f" ] || echo "$f"' _ "$ph" 2>&1)"
+	fi
 	for slug in $(state_get tried 2>/dev/null); do
 		rm -f "$MANAGED/derm-$slug/com.anthropic.claudecode.plist"
 		rmdir "$MANAGED/derm-$slug" 2>/dev/null
+		there "$MANAGED/derm-$slug" && said="$said $MANAGED/derm-$slug"
 	done
-	[ -e "$WORK/managed-made" ] && rmdir "$MANAGED" 2>/dev/null
+	[ "$(state_get managed 2>/dev/null)" = absent ] && rmdir "$MANAGED" 2>/dev/null
 	rm -f "$CI_SUDOERS"
-	return 0
+	[ -z "$said" ] || { echo "$said"; return 1; }
+}
+# A sign-in's file in an account's store, by crates/derm-cli's agents/signin.rs
+# STORES. A link on the way counts: what is behind it is not looked at. An
+# empty file (the sweep's own check makes one) holds no sign-in.
+STORE_FILES="claude-code/.credentials.json codex/auth.json pi/auth.json"
+signin_file() { # prints the first one found
+	local slug s f
+	for slug in $(state_get tried); do
+		s="/private/var/lib/derm/agents/$slug/signin"
+		[ -L "$s" ] && { echo "$s (a link)"; return 0; }
+		for f in $STORE_FILES; do
+			[ -L "$s/${f%/*}" ] && { echo "$s/${f%/*} (a link)"; return 0; }
+			{ [ -L "$s/$f" ] || [ -s "$s/$f" ]; } && { echo "$s/$f"; return 0; }
+		done
+	done
+	return 1
 }
 
 EXIT_FAILED=0
@@ -137,16 +211,21 @@ way_out() {
 	local why person slug d left uid tried
 	if ! there "$STATE"; then
 		echo "g2b-exit: no state file at $STATE: no run was started, or its end was reached; nothing changed"
+		for d in $DERM_PLACES "$WORK" "$CI_SUDOERS"; do there "$d" && echo "  LEFT: $d is there, and no state file says whose it is: look at it by hand"; done
 		return 3
 	fi
 	if why="$(state_bad)"; then
-		stopped "$why; nothing was removed"
+		stopped "$why; nothing was removed. By hand: keep a copy of that file; sign the accounts derm-cim15 and derm-cim15b out if either was signed in, then run $LIB/agent-user/uninstall.sh --account cim15b, then --account cim15, look at $WORK and the person's ~/.derm/policy.json, and remove the state file last"
 		return 4
 	fi
 	person="$(state_get person)"
 	echo "g2b-exit: run $(state_get run), part $(state_get part), accounts $(state_get tried | tr '\n' ' ')"
 	if [ "$(state_get signin)" != no ]; then
 		stopped "a sign-in may be live; nothing was removed. The state file says a sign-in was started, and an uninstall does not end one at Anthropic; its logout comes first (B3)"
+		return 4
+	fi
+	if why="$(signin_file)"; then
+		stopped "a sign-in may be live; nothing was removed. The state file says none was started, but there is $why. Sign that account out first (derm agents logout), then start this again"
 		return 4
 	fi
 	if ! why="$(person_ok "$person" "$(id -u "$person" 2>/dev/null)" "$(audit_uid)" "$(sip_line)")"; then
@@ -171,8 +250,10 @@ way_out() {
 			return 4
 		fi
 	fi
-	pkill -u "$person" -x derm-daemon 2>/dev/null
-	unplant "$person"
+	why="$(stop_person "$person")" && right "no program of this run is running as $person" || wrong "still running as $person: pids $why"
+	why="$(unplant "$person")" && right "what the run put outside derm's places is gone" || wrong "left: $why"
+	# A killed run's chats: this run's own accounts, by name.
+	for slug in $tried; do id "derm-$slug" >/dev/null 2>&1 && pkill -KILL -u "derm-$slug" 2>/dev/null; done
 	export SUDO_USER="$person"
 	S="$(/usr/bin/mktemp -d /private/var/root/derm-g2b-exit.XXXXXX)" || { stopped "no work folder"; return 4; }
 	# The last account's undo takes derm's root copy with it, so the second
@@ -189,7 +270,7 @@ way_out() {
 	done
 	rm -rf "$S"
 	S=""
-	# Its fixed name, made by root's mkdir: root's, a folder, never a link.
+	# Its fixed name. Root's alone, or it is not the run's and is named below.
 	if there "$WORK" && root_alone "$WORK" >/dev/null && [ -d "$WORK" ]; then rm -rf "$WORK"; fi
 	left=""
 	for d in $DERM_PLACES "$WORK" "$CI_SUDOERS"; do there "$d" && left="$left $d"; done
@@ -207,16 +288,20 @@ way_out() {
 	done
 	[ -z "$left" ] && right "no process of an account's uid is running" || wrong "processes run as uid$left"
 	left="$(diff <(grep '^was ' "$STATE") <(places) | grep '^[<>]' | tr '\n' ';' | cut -c1-600)"
-	[ -z "$left" ] && right "users, groups, sudoers.d, sshd_config.d and LaunchDaemons are as before" || wrong "changed since before (< gone, > new): $left"
+	[ -z "$left" ] && right "users, groups, sudoers.d, sshd_config.d, LaunchDaemons and pf are as before" || wrong "changed since before (< gone, > new): $left"
 	if [ "$EXIT_FAILED" != 0 ]; then
 		echo "g2b-exit: FAIL: $EXIT_FAILED wrong; the state file stays, so start this again once it is mended"
 		return 1
 	fi
+	d="$(home_of "$person")"
+	for left in "$d/.derm" "$d/Library/Application Support/derm"; do there "$left" && echo "  LEFT: $left (derm's data in $person's home: projects, sign-in modes, records; not touched)"; done
 	rm -f "$STATE"
-	echo "g2b-exit: PASS: everything is gone"
+	echo "g2b-exit: PASS: everything this run installed is gone"
 }
 # Sourced (g2b-mac.sh, test_g2b_mac.py), it stops here.
 [ "${BASH_SOURCE[0]}" = "$0" ] || return 0
 [ "${DERM_ROOT_MACOS_TEST:-}" = 1 ] || { echo "set DERM_ROOT_MACOS_TEST=1: this changes the system" >&2; exit 2; }
 [ "$(id -u)" = 0 ] && [ "$(uname -s)" = Darwin ] || { echo "run as root on macOS" >&2; exit 2; }
+lock_take || { stopped "g2b-mac.sh or another g2b-exit.sh is running ($LOCK); nothing was removed"; exit 4; }
+trap lock_drop EXIT
 way_out

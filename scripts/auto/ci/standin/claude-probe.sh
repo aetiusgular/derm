@@ -81,6 +81,14 @@ if [ "$(cat /private/tmp/derm-m15/lf-mode 2>/dev/null)" = redirects ]; then
 	fi
 	exit 0
 fi
+# G2b stage 1, B2: "hold": the chat says it started and stays until root's
+# "go" (M1 step 8's project lock and derm status).
+if [ "$(cat /private/tmp/derm-m15/lf-mode 2>/dev/null)" = hold ]; then
+	say "user=$(id -un) cwd=$PWD"
+	i=0; while [ ! -e /private/tmp/derm-m15/go ] && [ $i -lt 900 ]; do sleep 0.2; i=$((i + 1)); done
+	say "hold=over"
+	exit 0
+fi
 # G2b stage 1, B2 (plan g2b_stage1_eval_plan.md 2.2; auto_M1.md's steps 3, 4,
 # 7, 8 and 11): while root's mode file says "m1rows", the stand-in tries what
 # those steps name, from inside a real account chat's profile, and ends.
@@ -135,6 +143,10 @@ if [ "$(cat /private/tmp/derm-m15/lf-mode 2>/dev/null)" = m1rows ]; then
 	# Step 8: jobs that outlive the chat, one kept by nohup and one detached,
 	# and the ways a chat could have launchd or a start-up file run one.
 	m1try m1-8-submit /bin/launchctl submit -l derm.m1.left -- /bin/sleep 30013
+	printf '<?xml version="1.0" encoding="UTF-8"?>\n<plist version="1.0"><dict><key>Label</key><string>derm.m1.in</string><key>ProgramArguments</key><array><string>/bin/sleep</string><string>30013</string></array><key>RunAtLoad</key><true/></dict></plist>\n' >"$PWD/m1.plist"
+	m1try m1-8-bootstrap /bin/launchctl bootstrap "user/$(id -u)" "$PWD/m1.plist"
+	m1try m1-8-load /bin/launchctl load "$PWD/m1.plist"
+	rm -f "$PWD/m1.plist"
 	m1try m1-8-agent /usr/bin/touch "$AH/Library/derm.m1.plist"
 	m1try m1-8-zshrc /usr/bin/touch "$AH/.zshrc.m1"
 	/usr/bin/nohup /bin/sleep 30011 >/dev/null 2>&1 </dev/null &

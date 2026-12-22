@@ -19,7 +19,7 @@ ROOT_BLOCKS="harness-copies login-folder sweep sweep-log"
 # plist, managed preferences by dscl, cron and at, installs, undos and the
 # password policy. A block may name $SWITCH: g2b-mac.sh points it at a path
 # nothing can be written at.
-NEVER='walls-off|Managed Preferences|mcxset|mcxrefresh|cron\.(deny|allow)|/lib/cron|/var/at|install\.sh"|uninstall|deleteUser|addUser|pwpolicy|pfctl|launchctl|visudo|csrutil'
+NEVER='walls-off|Managed Preferences|mcxset|mcxrefresh|dscl.* -(create|delete|append|merge|change|passwd)|dseditgroup|defaults (write|delete)|systemsetup|cron\.(deny|allow)|/lib/cron|/var/at|install\.sh"|uninstall|deleteUser|addUser|pwpolicy|pfctl|launchctl|visudo|csrutil'
 die() {
 	echo "cut.sh: $*" >&2
 	[ -n "${made:-}" ] && rm -rf "$made"

@@ -379,8 +379,8 @@ jobs:
         shell: bash
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
       # G2b stage 1, B2: the ids g2b-mac.sh must run: all those two logs have,
-      # less g2b-exclude, and g2b-new-checks. A step of its own, so a list that
-      # cannot be made stops g2b-mac.sh below and not the bridge bundle.
+      # less g2b-exclude, and g2b-new-checks. A step of its own, as the next, so
+      # that a fault here stops g2b-mac.sh below and not the bridge bundle.
       - name: g2b, the list of required checks
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         shell: bash
@@ -392,6 +392,22 @@ jobs:
             --exclude "$g/g2b-exclude" --new "$g/g2b-new-checks" >"$c/list"
           mv "$c/list" "$c/g2b-required"
           head -1 "$c/g2b-required"
+      # g2b-mac.sh and its way out, the blocks cut from the two root scripts
+      # (never those scripts whole), the C helpers built, the unit-test program
+      # and the list. All of it or none: the bundle takes it by the last line.
+      - name: g2b, its parts for the bundle
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          st="$RUNNER_TEMP/g2b-stage" ci=scripts/auto/ci
+          rm -rf "$st" "$st.done" && mkdir -p "$st/bin" "$st/$ci/g2b"
+          cp "$ci/g2b-mac.sh" "$ci/g2b-exit.sh" "$st/$ci/"
+          cp "$ci/g2b/checks.py" /private/tmp/derm-ci-checks/g2b-required "$st/$ci/g2b/"
+          "$ci/g2b/cut.sh" "$ci/root-macos-chat.sh" "$ci/root-macos.sh" "$st/$ci/g2b/blocks"
+          for c in spawn lf_tfp lf_target lf_swap; do cc -O0 -o "$st/bin/g2b-$c" "$ci/g2b/$c.c"; done
+          cp "${{ steps.build.outputs.tests }}" "$st/bin/derm-tests"
+          touch "$st.done"
       # G2a line 6 on the Mac runner (Tony's option (a), 18 Dec 2026; status
       # doc g2a_bridge_step.md): the bundle the runner's g2a-bridge step
       # fetches, pinned by root on Tony's Mac by this artifact's id, size and
@@ -414,16 +430,9 @@ jobs:
           cp -R packaging/macos/agent-user "$st/packaging/macos/agent-user"
           cp -R scripts/auto/ci/standin "$st/scripts/auto/ci/standin"
           cp scripts/auto/ci/bridge-mac.sh scripts/auto/ci/daemon_client.py "$st/scripts/auto/ci/"
-          # G2b stage 1, B2: g2b-mac.sh and its way out, the blocks cut from
-          # the two root scripts (never those scripts whole), the C helpers
-          # built, the unit-test program and the list of required checks.
-          cp scripts/auto/ci/g2b-mac.sh scripts/auto/ci/g2b-exit.sh "$st/scripts/auto/ci/"
-          mkdir "$st/scripts/auto/ci/g2b"
-          cp scripts/auto/ci/g2b/checks.py "$st/scripts/auto/ci/g2b/"
-          scripts/auto/ci/g2b/cut.sh scripts/auto/ci/root-macos-chat.sh scripts/auto/ci/root-macos.sh "$st/scripts/auto/ci/g2b/blocks"
-          for c in spawn lf_tfp lf_target lf_swap; do cc -O0 -o "$st/bin/g2b-$c" "scripts/auto/ci/g2b/$c.c"; done
-          cp "${{ steps.build.outputs.tests }}" "$st/bin/derm-tests"
-          [ ! -s /private/tmp/derm-ci-checks/g2b-required ] || cp /private/tmp/derm-ci-checks/g2b-required "$st/scripts/auto/ci/g2b/"
+          # G2b stage 1, B2: its parts, when the step above made them all. A
+          # fault there never stops this bundle (line 6's), only g2b-mac.sh's run.
+          if [ -e "$RUNNER_TEMP/g2b-stage.done" ]; then cp -R "$RUNNER_TEMP/g2b-stage/." "$st/"; fi
           printf 'commit %s\nbuilt %s %s run %s\n' "$GITHUB_SHA" "${{ matrix.image }}" "$(sw_vers -productVersion)" "$GITHUB_RUN_ID" >"$st/MANIFEST"
           tar -cf bridge-mac.tar -C "$st" .
           ls -l bridge-mac.tar
@@ -459,6 +468,8 @@ jobs:
       - name: g2b-mac.sh from the bundle, then its one way out
         if: ${{ !cancelled() && steps.bundle.outcome == 'success' }}
         shell: bash
+        # About 20 minutes are expected (not measured); a hang ends here.
+        timeout-minutes: 60
         run: |
           set -uo pipefail
           b="$RUNNER_TEMP/g2b-run" names=/private/tmp/derm-ci-checks/g2b.names

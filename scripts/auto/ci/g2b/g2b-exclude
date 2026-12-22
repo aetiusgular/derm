@@ -96,7 +96,8 @@ the real Codex 0.167.2 starts in a macOS account chat under derm's profile
 the real Codex writes its own home (its tmp folder)
 #
 # root-macos-chat.sh: what the undo leaves. g2b-mac.sh never undoes;
-# g2b-exit.sh checks this and more, and bridge-mac.sh runs both.
+# bridge-mac.sh (part B1) checks both; g2b-exit.sh checks that the bridges'
+# folder is gone, and not the bound sockets.
 the undo removed the bridges' base (test 12)
 no bridge socket is bound after the undo (test 12)
 #
@@ -162,12 +163,6 @@ after the install: claude has no ACL
 after the install: codex is its pin
 after the install: codex is root:wheel 0755
 after the install: codex has no ACL
-the record is the one asked for
-the account is in com.apple.access_disabled
-an empty password does not sign in (<why>)
-derm's LaunchDaemon took its pf -E token
-the anchor holds its block rules (<n>)
-derm-cim does not reach the network, root does
 pf up: a login starts
 pf up: a chat starts
 a Codex chat of a project with no cache folder is refused (decision 40 (b))
@@ -271,3 +266,13 @@ pf's own counter: <n> TCP packets blocked, three a probe run
 # root-macos.sh, "sysadminctl -deleteUser (step 19)": throwaway accounts.
 derm-cia deleted
 its home removed
+#
+# root-macos.sh, the same section: plain reads of a normal install, which a Mac
+# could take. Left out because they are no part of G2b lines 1, 3 and 19, the M1
+# rows or G2a lines 3 to 5; the install itself reads most of them back.
+the record is the one asked for
+the account is in com.apple.access_disabled
+an empty password does not sign in (<why>)
+derm's LaunchDaemon took its pf -E token
+the anchor holds its block rules (<n>)
+derm-cim does not reach the network, root does

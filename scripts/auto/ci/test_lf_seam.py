@@ -322,7 +322,7 @@ class Script(unittest.TestCase):
             'b1_judge "B1 line 2, .zshenv" ' + pair("zshenv"),
             'b1_effect "B1 line 2, .zshenv" "$B1DIR"',
             'as "$A" /bin/rm -f "$LFH/.zshenv"',
-            'if [ -e "$S/b1-policy-made" ]; then rm -f "$PH/.derm/policy.json" "$S/b1-policy-made"; fi',
+            'if [ -e "$S/b1-policy-made" ]; then as "$P" /bin/rm -f "$PH/.derm/policy.json"; rm -f "$S/b1-policy-made"; fi',
             "lf_clean",
         ])
 
@@ -339,7 +339,7 @@ class Script(unittest.TestCase):
 
     def test_the_policy_file_goes_away_with_the_script(self):
         cleanup = CHAT_SH[CHAT_SH.index("cleanup() {"):CHAT_SH.index("trap cleanup EXIT")]
-        self.assertIn('[ -e "$S/b1-policy-made" ] && rm -f "$PH/.derm/policy.json"', cleanup)
+        self.assertIn('[ -e "$S/b1-policy-made" ] && as "$P" /bin/rm -f "$PH/.derm/policy.json"', cleanup)
         self.assertLess(cleanup.index("b1-policy-made"), cleanup.index('rm -rf "$S"'))
 
 

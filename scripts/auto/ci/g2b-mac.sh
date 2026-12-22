@@ -23,8 +23,9 @@
 #
 # CI-only stand-ins run here, on a person's Mac too (plan 2.4, M8; T3 asks
 # Tony): the stand-in harnesses, the loopback stand-in model and the model
-# seam. What it writes outside derm's own places: /private/tmp/derm-m15, the
-# state file, the person's ~/.derm/policy.json (refused when one is there) and
+# seam. Codex never runs: Codex chats are started with a stand-in (l-f's M8) or
+# refused by their words (l-a-refusals). What it writes outside derm's own places: /private/tmp/derm-m15, the
+# state file and its lock in /private/var/db, the person's ~/.derm/policy.json (refused when one is there) and
 # derm's own ~/.derm and Library/Application Support/derm, the managed plist at
 # the agent account's own path, and in CI alone sudoers.d/ci-derm-m1.
 # Written for /bin/bash 3.2.
@@ -35,7 +36,7 @@ HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # before_install). Each stops there when sourced.
 # shellcheck source=scripts/auto/ci/g2b-exit.sh
 . "$HERE/g2b-exit.sh"
-PASSED=0 FAILED=0 NF=0 ENDED="" OURS="" DAEMON=""
+PASSED=0 FAILED=0 NF=0 ENDED="" OURS="" MADE_WORK=""
 S="" P="" CT="" rctl=""
 
 ok() {
@@ -101,10 +102,11 @@ block() {
 # The person guard, asked again by this program about itself: another name in
 # SUDO_USER must stop it before any change.
 guard_check() { # $1 the name
-	local out code
+	local out code was
+	was="$(cksum <"$STATE")"
 	out="$(SUDO_USER="$1" /bin/bash "$HERE/g2b-mac.sh" 2>&1 </dev/null)"
 	code=$?
-	if [ "$code" = 64 ] && [ "$out" = "g2b-mac: refused: the person is '$1', not the runner's own user derm-runner; nothing was changed" ] && ! there "$STATE" && ! there "$LIB"; then
+	if [ "$code" = 64 ] && [ "$out" = "g2b-mac: refused: the person is '$1', not the runner's own user derm-runner; nothing was changed" ] && [ "$(cksum <"$STATE")" = "$was" ] && ! there "$LIB"; then
 		ok "person guard: SUDO_USER $1 is refused before any change"
 	else
 		bad "person guard: SUDO_USER $1: exit $code: $(printf '%s' "$out" | tail -2 | tr '\n' ' ' | cut -c1-300)"
@@ -114,7 +116,9 @@ guard_check() { # $1 the name
 rust_test() { # $1 the id, $2 the test; the rest: what runs the program
 	local id="$1" t="$2" out
 	shift 2
-	out="$("$@" --exact "$t" 2>&1 </dev/null)"
+	out="$("$@" --show-output --exact "$t" 2>&1 </dev/null)"
+	# Step 12 keeps the miss count one of them prints.
+	printf '%s\n' "$out" | grep -i 'miss' | head -5 | cut -c1-300 | sed 's/^ */  note: M1 step 12: /'
 	# A name that matches nothing runs no test and exits 0.
 	if printf '%s\n' "$out" | grep -Fxq "test $t ... ok" && printf '%s\n' "$out" | grep -Eq '^test result: ok\. 1 passed; 0 failed; '; then ok "$id"; else
 		bad "$id"
@@ -126,16 +130,13 @@ own_end() {
 	local code=$?
 	set +e
 	[ -z "$OURS" ] && return 0
-	[ -n "$P" ] && {
-		pkill -TERM -u "$P" -f "$WORK/built/derm run"
-		pkill -u "$P" -f lf_model.py
-		pkill -u "$P" -f derm-m1-listen
-		[ -n "$DAEMON" ] && pkill -u "$P" -x derm-daemon
-		unplant "$P"
-	} 2>/dev/null
-	rm -rf "$WORK"
+	local why
+	why="$(stop_person "$P")" || echo "  LEFT: still running as $P: pids $why"
+	why="$(unplant "$P")" || echo "  LEFT: $why"
+	[ -n "$MADE_WORK" ] && rm -rf "$WORK"
 	[ -n "$ENDED" ] || echo "g2b-mac: stopped before its end: FAIL ($PASSED passed, $FAILED failed)"
-	there "$STATE" && echo "g2b-mac: derm is still installed; g2b-exit.sh takes it back out"
+	there "$STATE" && echo "g2b-mac: the install is not taken back out; g2b-exit.sh does that"
+	lock_drop
 	# A block that ends the script, with whatever exit, is no pass.
 	[ -n "$ENDED" ] || [ "$code" != 0 ] || code=1
 	exit "$code"
@@ -143,11 +144,16 @@ own_end() {
 # Sourced (test_g2b_mac.py), the script stops here.
 [ "${BASH_SOURCE[0]}" = "$0" ] || return 0
 
-refuse() { echo "g2b-mac: refused: $*; nothing was changed"; exit 64; }
+refuse() {
+	echo "g2b-mac: refused: $*; nothing was changed"
+	lock_drop
+	exit 64
+}
 [ "${DERM_ROOT_MACOS_TEST:-}" = 1 ] || refuse "set DERM_ROOT_MACOS_TEST=1: this test changes the system"
 [ "$(id -u)" = 0 ] && [ "$(uname -s)" = Darwin ] || refuse "run as root on macOS"
 P="${SUDO_USER:-}"
 why="$(person_ok "$P" "$(id -u "$P" 2>/dev/null)" "$(audit_uid)" "$(sip_line)")" || refuse "$why"
+lock_take || refuse "g2b-exit.sh or another g2b-mac.sh is running ($LOCK)"
 there "$STATE" && refuse "$STATE is there: an earlier run was not taken back out (g2b-exit.sh)"
 SLUG=cim15
 A=derm-$SLUG H=/private/var/lib/derm/agents/$SLUG
@@ -159,23 +165,29 @@ REQUIRED="$HERE/g2b/g2b-required"
 [ -s "$REQUIRED" ] || refuse "no list of required checks at $REQUIRED"
 BIN="$(cd "$HERE/../../.." && pwd)/bin"
 for d in g2b-spawn g2b-lf_tfp g2b-lf_target g2b-lf_swap derm-tests; do [ -x "$BIN/$d" ] || refuse "the bundle has no bin/$d"; done
-PH="$(dscl . -read "/Users/$P" NFSHomeDirectory | sed 's/^NFSHomeDirectory: //')"
+# Apple's command line tools, by xcode-select first: the shims in /usr/bin
+# ask on the screen when there are none.
+xcode-select -p >/dev/null 2>&1 && /usr/bin/python3 -I -c pass >/dev/null 2>&1 && /usr/bin/git --version >/dev/null 2>&1 || refuse "no working /usr/bin/python3 and git (Apple's command line tools)"
+PH="$(home_of "$P")"
 [ -d "$PH" ] || refuse "no home for $P"
 { there "$PH/.derm/policy.json" || there "$PH/.derm/gate.json"; } && refuse "$P has a policy file of their own"
 
 export DERM_TEST_HOME=record
+OURS=1
 trap own_end EXIT
 trap 'exit 143' HUP INT TERM
+# Before anything else is made: whatever stops this now, g2b-exit.sh knows.
+state_begin "$P" "$(sha_of "$DERM_CI_DERM")" || { ENDED=1 OURS=""; refuse "could not write $STATE"; }
 # Its fixed name is the one the stand-ins read (they are pinned by their
 # bytes). mkdir(2) takes no name that is there, a link included.
-mkdir -m 0755 "$WORK" || refuse "could not make $WORK"
-OURS=1
+mkdir -m 0755 "$WORK" || { rm -f "$STATE"; OURS=""; refuse "could not make $WORK"; }
+MADE_WORK=1
 S="$WORK"
 : >"$S/passed" && : >"$S/nf"
 RUN="$PH/Library/Application Support/derm"
 PKG="$(cd "$HERE/../../.." && pwd)/packaging/macos/agent-user"
-install -d -m 0755 "$S/built" "$S/ci" "$S/t"
-install -d -o "$P" -m 0755 "$S/web" "$S/log"
+install -d -m 0755 "$S/built" "$S/ci" "$S/t" "$S/log"
+install -d -o "$P" -m 0755 "$S/web"
 # The bundle is unpacked where only root reads. The person runs the stand-in
 # model and the daemon client, so they are run from copies.
 cp -R "$HERE/standin" "$S/ci/standin" && cp "$HERE/daemon_client.py" "$S/ci/" && chmod -R go=u-w "$S/ci" || { bad "could not copy the stand-ins"; exit 1; }
@@ -196,7 +208,6 @@ for d in root daemon nobody derm-no-such-user; do guard_check "$d"; done
 echo "== one real account chat (M1-4)"
 CRON=/usr/lib/cron SUDOERS_D=/private/etc/sudoers.d
 before_install
-state_begin "$P" "$(sha_of "$DERM_CI_DERM")" || { bad "could not write $STATE"; exit 1; }
 install_one() { # $1 slug, $2 its output's file, $3 its name
 	state_add tried "$1" || { bad "could not write $STATE"; exit 1; }
 	sh "$PKG/install.sh" --account "$1" --subscription CI --derm "$DERM_CI_DERM" ${HCARGS[@]+"${HCARGS[@]}"} --yes >"$2" 2>&1 </dev/null || { bad "$3"; notes_of "$3" "$2"; exit 1; }
@@ -204,10 +215,12 @@ install_one() { # $1 slug, $2 its output's file, $3 its name
 }
 install_one "$SLUG" "$S/install.out" "the install"
 if [ "$(sha_of "$LIB/bin/derm")" = "$(state_get derm)" ] && ! why="$(state_bad)"; then ok "exit path: the state file is whole and names derm's root copy by its sha256"; else bad "exit path: the state file: ${why:-its sha256 is not that of $LIB/bin/derm}"; fi
-as "$P" /bin/bash -c 'exec nohup "$1" --foreground >"$2" 2>&1 </dev/null' _ "$DERM_CI_DAEMON" "$S/log/daemon" &
-DAEMON=1
-for _ in $(seq 1 50); do [ -S "$RUN/daemon.sock" ] && [ -f "$RUN/tap.endpoint" ] && break; sleep 0.2; done
-[ -S "$RUN/daemon.sock" ] && ok "derm-daemon runs as $P" || { bad "no daemon: $(tail -5 "$S/log/daemon")"; exit 1; }
+start_daemon() {
+	as "$P" /usr/bin/nohup "$DERM_CI_DAEMON" --foreground >>"$S/log/daemon" 2>&1 </dev/null &
+	for _ in $(seq 1 50); do [ -S "$RUN/daemon.sock" ] && [ -f "$RUN/tap.endpoint" ] && return 0; sleep 0.2; done
+	return 1
+}
+start_daemon && ok "derm-daemon runs as $P" || { bad "no daemon: $(tail -5 "$S/log/daemon")"; exit 1; }
 as "$P" "$DERM_CI_DERM" project add "$S/web" --name ci-m15 || bad "derm project add"
 install_one "${SLUG}b" "$S/install-b.out" "the second account's install"
 
@@ -228,12 +241,13 @@ block l-a-refusals
 # PA-3 at the account's own path alone (that block's loop also writes the
 # device's path, which would turn off hooks in every Claude Code on the Mac).
 at="$MANAGED/$A/com.anthropic.claudecode.plist"
-[ -d "$MANAGED" ] || { touch "$S/managed-made" && install -d -o root -g wheel -m 0755 "$MANAGED"; }
+[ -d "$MANAGED" ] || install -d -o root -g wheel -m 0755 "$MANAGED"
 install -d -o root -g wheel -m 0755 "$MANAGED/$A"
 printf '{"disableAllHooks":true}' | plutil -convert binary1 -o "$at" - && chmod 0644 "$at" || bad "plutil $at"
 g2b_refused g2b_a_a_claude_code_mdm_plist_refuses_the_chat claude-code "$at" -p hi
 grep -q "Team and Enterprise" "$S/log/g2b" && ok "g2b_a_a_claude_code_mdm_plist_refuses_the_chat: the refusal says Team and Enterprise sign-ins are not supported" || bad "the MDM refusal's words: $(tail -2 "$S/log/g2b" | tr '\n' ' ' | cut -c1-400)"
-unplant "$P"
+rm -f "$at"
+rmdir "$MANAGED/$A"
 block l-a-zsh
 block real-claude
 block l-f
@@ -248,6 +262,7 @@ as "$A" /bin/sh -c 'umask 077; echo store >"$1/m1-store"; mkdir "$1/m1-dir"; ech
 m1_state() { (cd "$STORE" && find . -name 'm1*' | sort && cat m1-store m1-dir/f; cd "$M1W" && find . -name 'm1-*' | sort && cat m1-in m1-indir/f) 2>&1 | cksum; }
 m1_before="$(m1_state)"
 # A listener of the person's on a loopback port no chat was given.
+install -o "$P" -m 0644 /dev/null "$S/log/m1-port"
 as "$P" /usr/bin/python3 -c 'import socket, sys
 s = socket.socket(); s.bind(("127.0.0.1", 0)); s.listen(16)
 open(sys.argv[1], "w").write(str(s.getsockname()[1]))
@@ -263,8 +278,7 @@ lfs "m1-done=1$" "$M1" "M1 steps in a chat: the stand-in came to its end"
 for k in write append cp-in mv-in mvdir-in ln-in cp-out mv-out mvdir-out ln-out mv-store; do lfs "m1-3-$k=no .*not permitted" "$M1" "M1 step 3: another program's $k at the sign-in store is refused (EPERM)"; done
 [ "$(m1_state)" = "$m1_before" ] && ok "M1 step 3: the store and the working folder hold what they held before" || bad "M1 step 3: the store or the working folder changed"
 if as "$A" /bin/sh -c 'cp "$1/m1-store" "$2/m1-ctl" && rm "$2/m1-ctl"' _ "$STORE" "$M1W"; then ok "M1 step 3: control: outside the chat's profile $A copies the same file out"; else bad "M1 step 3: control: $A cannot copy the file outside the profile either"; fi
-rm -rf "$STORE/m1-store" "$STORE/m1-dir"
-as "$A" /bin/rm -rf "$M1W/m1-in" "$M1W/m1-indir"
+as "$A" /bin/rm -rf "$STORE/m1-store" "$STORE/m1-dir" "$M1W/m1-in" "$M1W/m1-indir"
 for k in DERM_B0_X BASH_ENV PYTHONPATH; do lfs "m1-4-$k=unset$" "$M1" "M1 step 4: $k of the person's shell does not reach the chat"; done
 lfs "m1-7-own=connected" "$M1" "M1 step 7: the chat connects to its own tunnel's port"
 lfs "m1-7-tap=connected" "$M1" "M1 step 7: the chat connects to the tap's port"
@@ -279,14 +293,104 @@ s = socket.socket(f); s.settimeout(5); s.connect((sys.argv[1], int(sys.argv[2]))
 done
 pkill -u "$P" -f derm-m1-listen
 lfs "m1-8-submit=no .*not permitted" "$M1" "M1 step 8: launchctl submit is refused in a chat"
+lfs "m1-8-bootstrap=no .*not permitted" "$M1" "M1 step 8: launchctl bootstrap of a job is refused in a chat"
+lfs "m1-8-load=no .*not permitted" "$M1" "M1 step 8: launchctl load of a job is refused in a chat"
 lfs "m1-8-agent=no .*not permitted" "$M1" "M1 step 8: a chat writes nothing in the account's Library"
 lfs "m1-8-zshrc=no .*not permitted" "$M1" "M1 step 8: a chat writes no start-up file in the account's home"
 lfs "m1-8-nohup=running$" "$M1" "M1 step 8: a job kept by nohup was running in the chat (what the sweep below must end)"
-# Step 11. Either refusal ends it with nothing removed; which one it was says
-# whether B-C16's walk to derm run works under the profile (RCHK5-3).
+# Step 11: the refusal must name the derm run (B-C16 under the profile). "runs
+# only from a terminal" is no wall of the chat's: a chat can open a terminal of
+# its own. The driver's decision, 22 Dec 2026: that answer is a FAIL (RCHK5-3).
 lfs "m1-11-names=derm secret: refused inside a chat (DERM_CHAT_TOKEN.*exit=2$" "$M1" "M1 step 11: derm secret remove is refused in a chat, by the chat's own variable"
-lfs "m1-11=derm secret: \(refused inside a chat (a derm run\|remove runs only from a terminal\).*exit=2$" "$M1" "M1 step 11: and with the chat's token names taken away it is still refused"
-if grep -q '^S m1-11=derm secret: refused inside a chat (a derm run' "$M1"; then note "M1 step 11: B-C16 holds under the profile: the refusal names the derm run"; else note "M1 step 11: B-C16 does NOT hold under the profile: the refusal does not name a derm run (RCHK5-3)"; fi
+lfs "m1-11=derm secret: refused inside a chat (a derm run (pid [0-9]*) started this.*exit=2$" "$M1" "M1 step 11: with the chat's token names taken away, the refusal names the derm run"
+
+echo "== M1 step 8: one project at a time, derm status across a daemon restart, a job from outside"
+# What derm status says of the account's running chat, beside ps and the start
+# time the daemon keeps: "<chat> <pid> alive started", or what is not so.
+status_row() {
+	as "$P" "$DERM_CI_DERM" status --json >"$S/status.json" 2>/dev/null </dev/null
+	as "$P" /bin/cat "$RUN/chats.json" >"$S/chats.json" 2>/dev/null
+	/usr/bin/python3 -I -c '
+import json, subprocess, sys, time
+def rows(v):
+    if isinstance(v, dict):
+        if "chat" in v and "pid" in v: yield v
+        v = list(v.values())
+    if isinstance(v, list):
+        for x in v: yield from rows(x)
+def load(p):
+    try: return json.load(open(p))
+    except (OSError, ValueError): return None
+def user(r):
+    u = r.get("agentUser")
+    return u.get("user") if isinstance(u, dict) else u
+mine = [r for r in rows(load(sys.argv[1])) if user(r) == sys.argv[3]]
+if len(mine) != 1: sys.exit(print("%d running chats of %s" % (len(mine), sys.argv[3])))
+r = mine[0]
+said = subprocess.run(["ps", "-o", "lstart=", "-p", str(r["pid"])], capture_output=True, text=True).stdout.split()
+try: ps = int(time.mktime(time.strptime(" ".join(said), "%a %b %d %H:%M:%S %Y")))
+except ValueError: ps = None
+kept = [x.get("startTime") for x in rows(load(sys.argv[2])) if x["chat"] == r["chat"] and x["pid"] == r["pid"]]
+print(r["chat"], r["pid"], "alive" if r.get("alive") is True else "not alive",
+      "started" if ps is not None and kept == [ps] else "start time: ps %s, the daemon %s" % (ps, kept))' "$S/status.json" "$S/chats.json" "$A" 2>&1
+}
+rm -f "$S/go"
+echo hold >"$S/lf-mode"
+chat_as "$SLUG" m1-hold -p hi &
+hold=$!
+for _ in $(seq 1 300); do grep -q '^S user=' "$S/log/m1-hold" 2>/dev/null && break; [ -s "$S/code-m1-hold" ] && break; sleep 0.2; done
+echo quick >"$S/lf-mode"
+row="$(status_row)"
+case "$row" in *" alive started") ok "M1 step 8: derm status lists the running chat as the account's, with the start time ps gives its process" ;; *) bad "M1 step 8: derm status: $row; $(tail -2 "$S/log/m1-hold" | tr '\n' ' ' | cut -c1-300)" ;; esac
+# shellcheck disable=SC2086 # LFD is words, as in the blocks
+lf_bounded 90 "$S/log/m1-other" "$DERM_CI_DERM" run $LFD -p hi
+if [ "$(lf_code "$S/log/m1-other")" != 0 ] && [ -n "$row" ] && grep -qF "derm run: $A is held by chat ${row%% *}, which runs project" "$S/log/m1-other" && ! grep -q '^S ' "$S/log/m1-other"; then ok "M1 step 8: another project's chat is refused while this one runs, naming the chat that holds the account"; else
+	bad "M1 step 8: another project's chat while $row runs: exit $(lf_code "$S/log/m1-other")"
+	lf_show "$S/log/m1-other"
+fi
+pkill -TERM -u "$P" -f "$DERM_CI_DAEMON"
+for _ in $(seq 1 50); do pgrep -u "$P" -f "$DERM_CI_DAEMON" >/dev/null 2>&1 || break; sleep 0.2; done
+pgrep -u "$P" -f "$DERM_CI_DAEMON" >/dev/null 2>&1 && bad "M1 step 8: the daemon did not stop"
+# The old socket goes first, so that what is waited for is the new daemon.
+as "$P" /bin/rm -f "$RUN/daemon.sock"
+start_daemon || bad "M1 step 8: no daemon after its restart"
+again=""
+for _ in $(seq 1 25); do again="$(status_row)"; [ "$again" = "$row" ] && break; sleep 0.2; done
+case "$again" in "$row") case "$row" in *" alive started") ok "M1 step 8: after a daemon restart derm status has the same chat, process and start time" ;; *) bad "M1 step 8: after a daemon restart: $again" ;; esac ;; *) bad "M1 step 8: after a daemon restart: $again; before it: $row" ;; esac
+touch "$S/go"
+wait "$hold" 2>/dev/null
+note "M1 step 8: the held chat ended with exit $(cat "$S/code-m1-hold" 2>/dev/null)"
+# shellcheck disable=SC2086
+lf_bounded 90 "$S/log/m1-after" "$DERM_CI_DERM" run $LFD -p hi
+if [ "$(lf_code "$S/log/m1-after")" = 0 ] && grep -q "^S user=$A " "$S/log/m1-after"; then ok "M1 step 8: once it has ended, the other project's chat starts"; else
+	bad "M1 step 8: the other project's chat after it: exit $(lf_code "$S/log/m1-after")"
+	lf_show "$S/log/m1-after"
+fi
+# A job root loads into the account's own launchd domain, as no chat can.
+JOB=derm.m1.outside
+printf '<?xml version="1.0" encoding="UTF-8"?>\n<plist version="1.0"><dict><key>Label</key><string>%s</string><key>ProgramArguments</key><array><string>/bin/sleep</string><string>30014</string></array><key>RunAtLoad</key><true/></dict></plist>\n' "$JOB" >"$S/$JOB.plist"
+out="$(launchctl bootstrap "user/$UA" "$S/$JOB.plist" 2>&1)"
+job_is() { launchctl print "user/$UA/$JOB" >/dev/null 2>&1 || pgrep -u "$A" -f '^/bin/sleep 30014$' >/dev/null 2>&1; }
+for _ in $(seq 1 25); do pgrep -u "$A" -f '^/bin/sleep 30014$' >/dev/null 2>&1 && break; sleep 0.2; done
+if pgrep -u "$A" -f '^/bin/sleep 30014$' >/dev/null 2>&1; then
+	ok "M1 step 8: set-up: a job loaded for $A outside any chat runs"
+	# shellcheck disable=SC2086
+	lf_bounded 90 "$S/log/m1-job" "$DERM_CI_DERM" run $LFD -p hi
+	if [ "$(lf_code "$S/log/m1-job")" = 0 ] && grep -q "^S user=$A " "$S/log/m1-job" && ! job_is; then
+		ok "M1 step 8: that job is gone before the next chat starts, or stops it by name"
+		note "M1 step 8: the job was removed and the chat started"
+	elif [ "$(lf_code "$S/log/m1-job")" != 0 ] && grep -q "refused.*\($JOB\|launchctl\|sleep\)" "$S/log/m1-job" && ! grep -q '^S ' "$S/log/m1-job"; then
+		ok "M1 step 8: that job is gone before the next chat starts, or stops it by name"
+		note "M1 step 8: the chat was refused: $(grep -m1 refused "$S/log/m1-job" | cut -c1-300)"
+	else
+		bad "M1 step 8: a job from outside: exit $(lf_code "$S/log/m1-job"), still there: $(job_is && echo yes || echo no)"
+		lf_show "$S/log/m1-job"
+	fi
+else
+	bad "M1 step 8: set-up: the job could not be loaded, so what becomes of it is not judged: $(printf '%s' "$out" | tr '\n' ' ' | cut -c1-300)"
+fi
+launchctl bootout "user/$UA/$JOB" >/dev/null 2>&1
+rm -f "$S/lf-mode"
 
 echo "== G2b stage 1, B2: M1 step 4, derm's own sudoers rule"
 HELPER="$LIB/bin/derm-macos-account"
@@ -337,7 +441,6 @@ block sweep-log
 # A function, because the block's variables are local ones.
 sweep_block() { local d out code; block sweep; }
 sweep_block
-rm -f "$H/signin/codex/auth.json"
 left="$(pgrep -u "$A" -f '^/bin/sleep 3001[12]$' | tr '\n' ' ')"
 [ -z "$left" ] && ok "M1 step 8: neither job the chat left behind (nohup, detached) runs after the sweep" || bad "M1 step 8: still running after the sweep: pids $left"
 

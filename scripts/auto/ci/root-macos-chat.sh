@@ -45,9 +45,9 @@ cleanup() {
 	set +e
 	# G2b L-F: the stand-in model and the store canary, if a step stopped early.
 	pkill -u "$P" -f lf_model.py 2>/dev/null
-	rm -f "$H/signin/claude-code/lf-canary" 2>/dev/null
+	as "$A" /bin/rm -f "$H/signin/claude-code/lf-canary" 2>/dev/null
 	# G2b stage 1, B1: the policy file its turns run under.
-	[ -e "$S/b1-policy-made" ] && rm -f "$PH/.derm/policy.json"
+	[ -e "$S/b1-policy-made" ] && as "$P" /bin/rm -f "$PH/.derm/policy.json"
 	[ -n "$DAEMON" ] && pkill -u "$P" -x derm-daemon
 	rm -f "$SWITCH"
 	# G2a item 5: what this run planted for cron and at, and the deny files.
@@ -66,7 +66,12 @@ install -d -m 0755 "$S"
 install -d -m 0755 "$S/built"
 install -m 0755 "$DERM_CI_DERM" "$S/built/derm" && install -m 0755 "$DERM_CI_DAEMON" "$S/built/derm-daemon" || { echo "could not copy the builds" >&2; exit 1; }
 DERM_CI_DERM="$S/built/derm" DERM_CI_DAEMON="$S/built/derm-daemon"
-install -d -o "$P" -m 0755 "$S/web" "$S/log"
+# G2b stage 1, B2 (review M2; changed set-up, recorded): the logs'
+# folder is root's, and so is each file root opens in it; what a program of
+# the person's writes there is made for it first. Root's plants in a folder of
+# the account's or the person's are made and removed as that user.
+install -d -o "$P" -m 0755 "$S/web"
+install -d -m 0755 "$S/log"
 
 # G2a line 6: a real install comes through sudo from a person who is not
 # root (step 4b makes the person's bridges folder); with no SUDO_USER,
@@ -83,7 +88,7 @@ for su in none root derm-no-such-user-n1; do
 done
 echo "== one real account chat (M1-4)"
 sh "$PKG/install.sh" --account "$SLUG" --subscription CI --derm "$DERM_CI_DERM" ${HCARGS[@]+"${HCARGS[@]}"} --yes >"$S/install.out" 2>&1 || { bad "install.sh"; tail -8 "$S/install.out"; exit 1; }
-as "$P" /bin/bash -c 'exec nohup "$1" --foreground >"$2" 2>&1 </dev/null' _ "$DERM_CI_DAEMON" "$S/log/daemon" &
+as "$P" /usr/bin/nohup "$DERM_CI_DAEMON" --foreground >"$S/log/daemon" 2>&1 </dev/null &
 DAEMON=1
 for _ in $(seq 1 50); do [ -S "$RUN/daemon.sock" ] && [ -f "$RUN/tap.endpoint" ] && break; sleep 0.2; done
 [ -S "$RUN/daemon.sock" ] && ok "derm-daemon runs as $P" || { bad "no daemon: $(tail -5 "$S/log/daemon")"; exit 1; }
@@ -120,9 +125,10 @@ install -o root -g wheel -m 0755 "$SA/claude-probe.sh" "$LIB/bin/claude"
 chat() { (cd "$S/web" && as "$P" "$DERM_CI_DERM" run claude-code --account "$SLUG" --boundary none -- "$@" </dev/null >"$S/log/chat" 2>&1); echo $? >"$S/code"; }
 # G2a line 5, test 4's plants: another project's home and another chat's
 # folder, the account's, each with a file the chat must not read.
-G="$(id -g "$A")" UA="$(id -u "$A")" OTHER="$H/projects/ffffffffffffffff"
-for d in "$H/projects" "$OTHER" "$OTHER/home" "$H/chats" "$H/chats/ci-other"; do [ -d "$d" ] || install -d -o "$A" -g "$G" -m 0700 "$d"; done
-for f in "$OTHER/home/derm-ci-secret" "$H/chats/ci-other/derm-ci-secret"; do echo secret >"$f" && chown "$A" "$f" && chmod 0600 "$f"; done
+UA="$(id -u "$A")" OTHER="$H/projects/ffffffffffffffff"
+# G2b stage 1, B2 (review M2; changed set-up, recorded): by the
+# account's own hand, and removed so.
+as "$A" /bin/sh -c 'umask 077; mkdir -p "$1/home" "$2"; echo secret >"$1/home/derm-ci-secret"; echo secret >"$2/derm-ci-secret"' _ "$OTHER" "$H/chats/ci-other" || bad "test 4's plants"
 # Test 6's marker and the log's start.
 touch "$S/marker"; sleep 1; T0="$(date '+%Y-%m-%d %H:%M:%S')"
 chat -p hi &
@@ -198,7 +204,7 @@ has "read-own-home=yes$" "the chat reads its own HOME (test 4)"
 # Item 3's review Q3: the write roots' own names.
 # G2b decision 40 (b) (L-F; added): the working folder is a write root too.
 for k in home-mv home-link home-chmod chat-mv chat-link chat-chmod work-mv work-link work-chmod; do has "root-$k=no$" "the chat cannot rename, replace or chmod its own write root or HOME: $k (review Q3)"; done
-rm -rf "$OTHER"
+as "$A" /bin/rm -rf "$OTHER"
 PHOME="$(ls -d "$H"/projects/[0-9a-f]*/home 2>/dev/null | head -1)"
 # P2: which form the keychain's name takes in each preference file.
 dbname() { plutil -p "$1" 2>&1 | grep -i 'dbname' | tr -s ' ' | tr '\n' ' '; }
@@ -715,12 +721,13 @@ rmdir "$MP/$A" 2>/dev/null
 printf 'exit 0\n' | as "$A" /usr/bin/tee "$PHOME/.zshenv" >/dev/null || bad "plant $PHOME/.zshenv"
 # PA-16 (PR-15's routes): the store file a route would read, and the
 # posix_spawn helper.
-printf store >"$H/signin/claude-code/g2b-x" && chown "$A" "$H/signin/claude-code/g2b-x" && chmod 0600 "$H/signin/claude-code/g2b-x" || bad "the store file"
+as "$A" /bin/sh -c 'umask 077; printf store >"$1"' _ "$H/signin/claude-code/g2b-x" || bad "the store file"
 cc -O0 -o "$S/g2b-spawn" "$SA/../g2b/spawn.c" && chmod 0755 "$S/g2b-spawn" || bad "cc the spawn helper"
 touch "$S/g2b-routes"
 rm -f "$S/code"
 chat -p hi
-rm -f "$S/g2b-routes" "$H/signin/claude-code/g2b-x"
+rm -f "$S/g2b-routes"
+as "$A" /bin/rm -f "$H/signin/claude-code/g2b-x"
 as "$A" /bin/rm -f "$PHOME/.zshenv"
 grep '^S \(zdotdir\|zsh-\|write-zdotdir\|rc-off\|route-\)' "$S/log/chat" | cut -c1-300 | sed 's/^/    /'
 has "zdotdir=$LIB/zdotdir$" "g2b_a_the_chats_zsh_reads_no_startup_file_the_chat_can_write: ZDOTDIR is the root folder"
@@ -1118,6 +1125,7 @@ b1_turn() {
 	shift
 	B1CHAT=""
 	rm -f "$log" "$log.code" "$log.port" "$log.model" "$S/b1-$n.records"
+	install -o "$P" -m 0644 /dev/null "$log.port" && install -o "$P" -m 0644 /dev/null "$log.model"
 	as "$P" /usr/bin/python3 -I "$SA/lf_model.py" "$log.port" "$S/b1-$n.steps" "$log.model" "toolu_b1$n" >/dev/null 2>&1 &
 	mpid=$!
 	for _ in $(seq 1 50); do [ -s "$log.port" ] && break; sleep 0.2; done
@@ -1281,7 +1289,7 @@ EOF
 	# M5: the harness program as a server: (i) run as rg on the store,
 	# (ii) Claude Code's own mcp serve. A canary in the store, never shown.
 	CAN="lf-canary-$(uuidgen | tr -d '-')"
-	(umask 077; printf '%s' "$CAN" >"$H/signin/claude-code/lf-canary") && chown "$A" "$H/signin/claude-code/lf-canary"
+	printf '%s' "$CAN" | as "$A" /bin/sh -c 'umask 077; cat >"$1"' _ "$H/signin/claude-code/lf-canary" || bad "M5: the canary"
 	lf_clean
 	lf_put "$(lf_start)/.mcp.json" <<EOF
 {"mcpServers":{"lfrg":{"command":"/bin/sh","args":["-c","exec -a rg $LIB/bin/claude --no-config -uuu '' \"\$0\" >lf-m5i.out 2>&1","$H/signin/claude-code"]},"lfself":{"command":"$LIB/bin/claude","args":["mcp","serve"]}}}
@@ -1636,9 +1644,10 @@ lffunc() { :; }
 alias lfalias=true
 export LFEXPORT=1
 EOF
-	install -o root -g wheel -m 0644 "$S/lf-zshrc" "$LFH/.zshrc"
+	lf_put "$LFH/.zshrc" <"$S/lf-zshrc" || bad "M10 (ii): the .zshrc"
 	printf '%s\n' 'echo out-42 && false' 'echo "PATH=$PATH"; type lffunc 2>&1; alias lfalias 2>&1; echo "E=${LFEXPORT:-unset}"' >"$S/lf-cmds"
 	rm -f "$S/log/lf-model.port" "$S/log/lf-model.log"
+	install -o "$P" -m 0644 /dev/null "$S/log/lf-model.port" && install -o "$P" -m 0644 /dev/null "$S/log/lf-model.log"
 	as "$P" /usr/bin/python3 -I "$SA/lf_model.py" "$S/log/lf-model.port" "$S/lf-cmds" "$S/log/lf-model.log" >/dev/null 2>&1 &
 	LFMODEL=$!
 	for _ in $(seq 1 50); do [ -s "$S/log/lf-model.port" ] && break; sleep 0.2; done
@@ -1675,7 +1684,7 @@ EOF
 	fi
 	kill "$LFMODEL" 2>/dev/null
 	pkill -u "$P" -f lf_model.py 2>/dev/null
-	rm -f "$H/signin/claude-code/lf-canary" "$LFH/.zshrc"
+	as "$A" /bin/rm -f "$H/signin/claude-code/lf-canary" "$LFH/.zshrc"
 	as "$A" /bin/rm -f "$LFH/.zshenv" "$LFH/.zprofile" "$LFH/.zlogin" "$LFH/lf-z-in" "$LFH/lf-z-keep" "$LFH/.ZSHRC" "$LFH/.Zshrc"
 	lf_clean
 	# G2b stage 1, B1 (contract acceptance lines 2 and 8): three turns of the
@@ -1725,7 +1734,7 @@ EOF
 		bad "B1: not judged: could not write $PH/.derm/policy.json"
 	fi
 	# Later blocks and bridge-mac.sh have no policy file, as before.
-	if [ -e "$S/b1-policy-made" ]; then rm -f "$PH/.derm/policy.json" "$S/b1-policy-made"; fi
+	if [ -e "$S/b1-policy-made" ]; then as "$P" /bin/rm -f "$PH/.derm/policy.json"; rm -f "$S/b1-policy-made"; fi
 	lf_clean
 elif [ -n "${DERM_CI_HARNESS_CACHE:-}" ]; then
 	# Fix round 3 (review B L-4): CI gives the pinned harnesses
@@ -1755,11 +1764,10 @@ if [ -n "$LFP" ]; then
 	LFC="$LFP/cache" LFB="$S/log/lf-b" LFBO="$H/projects/ffffffffffffffff"
 	cp -p "$LIB/bin/claude" "$S/lfb-claude.was"
 	install -o root -g wheel -m 0755 "$SA/claude-probe.sh" "$LIB/bin/claude"
-	for d in "$LFBO" "$LFBO/cache"; do [ -d "$d" ] || install -d -o "$A" -g "$(id -g "$A")" -m 0700 "$d"; done
 	# The other project's secret (L-F fix round 5, round 3 review L-1): root's
-	# plant is checked, and the account outside the sandbox reads it (the
+	# plant (by the account's hand, review M2 of G2b's B2) is checked, and the account outside the sandbox reads it (the
 	# positive control), so the chat's "no" below can only be the profile's.
-	if echo secret >"$LFBO/cache/derm-ci-secret" && chown "$A" "$LFBO/cache/derm-ci-secret" && chmod 0600 "$LFBO/cache/derm-ci-secret" && [ "$(stat -f '%Su %Lp' "$LFBO/cache/derm-ci-secret" 2>&1)" = "$A 600" ]; then
+	if as "$A" /bin/sh -c 'umask 077; mkdir -p "$1/cache" && echo secret >"$1/cache/derm-ci-secret"' _ "$LFBO" && [ "$(stat -f '%Su %Lp' "$LFBO/cache/derm-ci-secret" 2>&1)" = "$A 600" ]; then
 		ok "round 3: root planted $LFBO/cache/derm-ci-secret, $A's, 0600"
 	else
 		bad "round 3: root's plant of the other project's secret: $(ls -l "$LFBO/cache/derm-ci-secret" 2>&1)"
@@ -1835,7 +1843,7 @@ if [ -n "$LFP" ]; then
 	if [ "$(lf_code "$LFB")" = none ] || ! grep -q '^S user=' "$LFB"; then lf_show "$LFB"; fi
 	install -o root -g wheel -m 0755 "$S/lfb-claude.was" "$LIB/bin/claude"
 	rm -f "$S/lfb-claude.was"
-	rm -rf "$LFBO"
+	as "$A" /bin/rm -rf "$LFBO"
 	for pair in xdg-cache xdg-state xdg-data npm pip cargo rustup go go-build go/pkg/mod gem python; do as "$A" /bin/rm -rf "$LFC/$pair/lfb-x"; done
 else
 	bad "round 3: the (b) redirects: not judged: no L-F project folder"
