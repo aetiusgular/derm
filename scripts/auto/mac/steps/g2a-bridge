@@ -33,6 +33,19 @@
 #      touched: cleaning it up is Tony's, by hand.
 # Nothing secret leaves: pass, FAIL and note lines, names, sums and exit
 # codes only.
+#
+# Two ways to start it, told apart by the kernel's audit user alone (id -A):
+#   - by mac-run over SSH: sshd made the session, its audit user is
+#     derm-runner's (OpenSSH audit-bsm.c, bsm_audit_session_setup), and the
+#     step runs as it always has;
+#   - by hand, with sudo, from a Terminal at the Mac (Tony's option D, 22 Dec
+#     2026: macOS lets root make and delete accounts there, and not over SSH,
+#     g2a_m0700_research.md). The audit user is then the person at the Mac,
+#     and derm's root copy refuses derm-runner's name (root_cmd.rs person()).
+#     So the work gets a new audit session of derm-runner's, by the call sshd
+#     makes, and before anything starts the step checks what mac-run would
+#     (the free-space floor) and that Full Disk Access is there in the new
+#     session. derm's own check is not changed.
 
 # Constants. scripts/auto/mac/test_mac_runner.py rewrites these lines, and
 # only these, in a copy of its own.
@@ -48,6 +61,9 @@ AT=/private/var/at
 DERM_SSHD=/private/etc/ssh/sshd_config.d/100-derm.conf
 DERM_DIRS="/usr/local/lib/derm /private/etc/derm /private/var/lib/derm"
 PERSON=derm-runner
+AUDIT_PERL=/usr/bin/perl
+TCC_DB="/Library/Application Support/com.apple.TCC/TCC.db"
+SPACE=/Users
 API=https://api.github.com
 ROOT_UID=0
 WAIT=780
@@ -103,6 +119,62 @@ read_token() {
 # lane_2_e5b_research.md:103; anything but enabled refuses).
 sip_on() {
 	csrutil status 2>/dev/null | sed -n 1p | grep -qxE 'System Integrity Protection status: enabled\.?'
+}
+
+# The audit user of this process, or nothing: Apple's id -A prints it as a
+# signed number, and -1 (nobody's sign-in) is not taken.
+audit_user() { id -A 2>/dev/null | sed -n 's/^auid=\([0-9][0-9]*\)$/\1/p' | sed -n 1p; }
+
+# Whether this process has Full Disk Access: root alone cannot read a byte of
+# the system's privacy database without it.
+full_disk() { if head -c 1 "$TCC_DB" >/dev/null 2>&1; then echo yes; else echo no; fi; }
+
+# open_session <command> [args]: runs the command in a new audit session, and
+# a process session, of its own. The audit user is derm-runner's and can be
+# nobody else's: the name is in the program, not an argument. setaudit_addr
+# (358; xnu bsd/kern/syscalls.master) takes root and nothing less. A session's
+# audit user cannot be changed once set, so this asks for a new session
+# (AU_ASSIGN_ASID, -1), which ends with its last process; this shell's own
+# stays as it is. The struct is xnu's auditinfo_addr (bsd/bsm/audit.h): auid,
+# the two masks (this process's own, read by getaudit_addr, 357), a terminal
+# id with no address (AU_IPv4, 4), the session, and no session flag, so it
+# claims no sign-in, screen or console. When the kernel refuses, the command
+# still runs and finds the old audit user: each caller here checks it.
+open_session() {
+	exec "$AUDIT_PERL" -e '
+		use POSIX ();
+		my $uid = getpwnam("derm-runner");
+		my $now = "\0" x 48;
+		if (!$uid) { print STDERR "no user derm-runner\n" }
+		elsif (syscall(357, $now, 48) != 0) { print STDERR "getaudit_addr: $!\n" }
+		else {
+			my @mask = unpack("x4 L2", $now);
+			my $new = pack("L L2 l L L4 l Q", $uid, @mask, 0, 4, 0, 0, 0, 0, -1, 0);
+			syscall(358, $new, 48) == 0 or print STDERR "setaudit_addr: $!\n";
+		}
+		POSIX::setsid(); $SIG{HUP} = "IGNORE"; exec @ARGV or exit 127' "$@"
+}
+
+# By hand only: mac-run's floor (its own words and file), then a look from
+# inside a new session, before a lock, a fetch or an install.
+by_hand() {
+	bad=$(root_only "$LIB/floor-gb") || refuse "$bad is not root's alone"
+	floor=$(sed -n '1{/^[0-9][0-9]*$/p;}' "$LIB/floor-gb" 2>/dev/null)
+	[ -n "$floor" ] || refuse "$LIB/floor-gb holds no whole number of GB"
+	free_kb=$(df -Pk "$SPACE" 2>/dev/null | awk 'NR == 2 {print $4}')
+	case $free_kb in '' | *[!0-9]*) refuse "the free space on $SPACE could not be read" ;; esac
+	free_gb=$((free_kb / 1048576))
+	[ "$free_kb" -ge $((floor * 1048576)) ] || refuse "$free_gb GB free on $SPACE, below the floor of $floor GB"
+	say "started by hand (audit user $au), $free_gb GB free (floor $floor); the work runs in an audit session of $PERSON's"
+	seen=$(open_session /bin/sh -c 'id -A | grep "^auid="; head -c 1 "$1" >/dev/null 2>&1 && echo fda=yes || echo fda=no' sh "$TCC_DB" 2>&1)
+	printf '%s\n' "$seen" | grep -qx "auid=$pu" || refuse "no audit session of $PERSON's: $(printf '%s' "$seen" | tr '\n' ' ')"
+	case $seen in
+	*fda=yes) say "Full Disk Access in the new session: yes" ;;
+	*)
+		say "Full Disk Access in the new session: no"
+		refuse "no Full Disk Access, so macOS would not let derm make or delete its accounts (System Settings, Privacy & Security, Full Disk Access: Terminal on, then open Terminal again)"
+		;;
+	esac
 }
 
 # Like lib/inventory.sh's lim, for the tests alone (review L1): at the
@@ -164,7 +236,14 @@ if [ "$#" = 0 ]; then
 	for d in $DERM_DIRS; do
 		{ [ -e "$d" ] || [ -L "$d" ]; } && refuse "$d is there: derm is installed on this Mac, and this step starts from none"
 	done
-	id -u "$PERSON" >/dev/null 2>&1 || refuse "no user $PERSON"
+	pu=$(id -u "$PERSON" 2>/dev/null) || refuse "no user $PERSON"
+	# Who started it: the kernel's word, no variable a caller could set.
+	au=$(audit_user)
+	case $au in
+	"$pu") hand=no ;;
+	'' | 0 | 4294967295) refuse "the audit user (${au:-unread}) is nobody's sign-in: start it with sudo from your own Terminal at the Mac, or through mac-run" ;;
+	*) hand=yes && by_hand ;;
+	esac
 	if ! mkdir "$LOCK" 2>/dev/null; then
 		p=$(cat "$LOCK/pid" 2>/dev/null)
 		case $p in '' | *[!0-9]*) p="" ;; esac
@@ -178,11 +257,16 @@ if [ "$#" = 0 ]; then
 	t=$(mktemp "$TMPTOP/derm-g2a-bridge.XXXXXX") || { rmdir "$LOCK"; refuse "mktemp"; }
 	cat "$0" >"$t" && chmod 0700 "$t"
 	rm -f "$RESULT" "$RESULT.part"
-	/usr/bin/perl -e 'use POSIX (); POSIX::setsid(); $SIG{HUP} = "IGNORE"; exec @ARGV or exit 127' \
-		/bin/sh "$t" --finish </dev/null >/dev/null 2>&1 &
+	if [ "$hand" = yes ]; then
+		open_session /bin/sh "$t" --finish </dev/null >/dev/null 2>&1 &
+	else
+		/usr/bin/perl -e 'use POSIX (); POSIX::setsid(); $SIG{HUP} = "IGNORE"; exec @ARGV or exit 127' \
+			/bin/sh "$t" --finish </dev/null >/dev/null 2>&1 &
+	fi
 	printf '%s\n' "$!" >"$LOCK/pid"
 	say "started (process $!): pin commit $pin_commit, artifact $pin_artifact"
 	say "its result goes to $RESULT; this step waits up to $WAIT s for it, and g2a-bridge-result reads it later"
+	[ "$hand" = no ] || say "leave this Terminal open until the end; Ctrl-C stops the waiting, not the work"
 	n=0
 	while [ "$n" -lt "$WAIT" ]; do
 		[ -f "$RESULT" ] && break
@@ -223,6 +307,11 @@ trap finish EXIT
 trap 'why="stopped by a signal"; exit 1' HUP INT TERM
 
 log "derm g2a-bridge, $(date -u '+%Y-%m-%dT%H:%M:%SZ'), $(sw_vers -productVersion 2>/dev/null) $(sw_vers -buildVersion 2>/dev/null) $(uname -m)"
+# derm's root copy asks the same (root_cmd.rs person()); here, before a fetch.
+au=$(audit_user) pu=$(id -u "$PERSON" 2>/dev/null)
+log "audit user: ${au:-unread} ($PERSON is ${pu:-unread})"
+log "Full Disk Access: $(full_disk)"
+[ -n "$pu" ] && [ "$au" = "$pu" ] || { why="the audit user is ${au:-unread}, not $PERSON's ${pu:-unread}"; exit 1; }
 read_pin
 read_token
 log "pin: repo $pin_repo, commit $pin_commit, artifact $pin_artifact, $pin_bytes bytes, sha256 $pin_sha"

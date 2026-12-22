@@ -59,6 +59,7 @@ cleanup() {
 	rm -f /private/etc/sudoers.d/mac-runner /private/etc/sudoers.d/derm-runner /private/etc/ssh/sshd_config.d/200-derm-runner.conf
 	rm -f /private/etc/sudoers.d/derm-runner.ci
 	rm -rf /usr/local/lib/derm-auto /usr/local/etc/derm-auto /private/tmp/derm-runner-ci
+	[ "${DERM_COPY:-0}" = 1 ] && rm -f /usr/local/lib/derm/bin/derm && rmdir /usr/local/lib/derm/bin /usr/local/lib/derm
 	rm -f "$RESULT"
 	[ "${STANDIN_ADDED:-0}" = 1 ] && limit 60 dseditgroup -o edit -d "$STANDIN" -t user com.apple.access_ssh >/dev/null 2>&1 </dev/null
 	[ "${GROUP_BEFORE:-}" = absent ] && limit 60 dseditgroup -o delete com.apple.access_ssh >/dev/null 2>&1 </dev/null
@@ -365,6 +366,84 @@ done
 ls /private/var/root/derm-g2a-bridge.* >/dev/null 2>&1 && bad "g2a-bridge's refusal left a work folder" || ok "g2a-bridge's refusal left no work folder"
 out=$(key derm-runner@127.0.0.1 g2a-bridge-result 2>&1)
 case $out in *"g2a-bridge-result: no result yet"*"mac-run: step g2a-bridge-result exit 3"*) ok "g2a-bridge-result: no result yet" ;; *) bad "g2a-bridge-result: $out" ;; esac
+# Option D (Tony, 22 Dec 2026): the step started by hand, from a Terminal.
+# This script's own audit user is the runner's person, as Tony's is his; the
+# step's open_session, taken from the installed step as it stands, must give
+# its command an audit session of derm-runner's with the real calls, and
+# derm's own check (root_cmd.rs person(), through `macos-uninstall`, which
+# asks it before anything else and removes nothing with no registry) must
+# refuse derm-runner's name here and take it there.
+log "option D: the step's own audit session"
+echo "== option D: the step's own audit session"
+{
+	echo 'AUDIT_PERL=/usr/bin/perl'
+	sed -n '/^open_session() {$/,/^}$/p' "$LIB/steps/g2a-bridge"
+	echo 'open_session "$@"'
+} >"$S/session.sh"
+ids() { sed -n "s/^$1=//p"; }
+want=$(id -u derm-runner)
+mine=$(id -A | ids auid) my_asid=$(id -A | ids asid)
+echo "    this script: auid=$mine asid=$my_asid; derm-runner is $want"
+[ -n "$mine" ] && [ "$mine" != "$want" ] && [ "$mine" -gt 0 ] && ok "this script's audit user is a person who is not derm-runner" || bad "this script's audit user is '$mine'"
+out=$(limit 20 /bin/sh "$S/session.sh" /usr/bin/id -A </dev/null 2>&1)
+printf '%s\n' "$out" | sed 's/^/    /'
+if [ "$(printf '%s\n' "$out" | ids auid)" = "$want" ]; then ok "the step's own session: the audit user is derm-runner's"; else bad "the step's own session: $out"; fi
+got=$(printf '%s\n' "$out" | ids asid)
+[ -n "$got" ] && [ "$got" != "$my_asid" ] && ok "it is a new session ($got)" || bad "the session is '$got', this script's is $my_asid"
+[ "$(printf '%s\n' "$out" | ids flags)" = 0x0 ] && ok "it claims no flag (no sign-in, screen or console)" || bad "the session's flags: $(printf '%s\n' "$out" | ids flags)"
+[ "$(id -A | ids auid) $(id -A | ids asid)" = "$mine $my_asid" ] && ok "this script's own session is as it was" || bad "this script's session changed: $(id -A | tr '\n' ' ')"
+# bridge-mac.sh starts derm as the person with sudo -u, and derm goes back to
+# root through its sudo rule: the audit user must last through both.
+out=$(limit 20 /bin/sh "$S/session.sh" /usr/bin/sudo -n -u derm-runner /usr/bin/id -A </dev/null 2>&1)
+[ "$(printf '%s\n' "$out" | ids auid)" = "$want" ] && ok "sudo -u keeps the session's audit user" || bad "after sudo -u: $out"
+# The same program as derm-runner, not root: the kernel gives it nothing.
+out=$(as_runner /bin/sh -c "$(cat "$S/session.sh")" sh /usr/bin/id -A 2>&1)
+case $out in
+*"audit_addr: "*) [ "$(printf '%s\n' "$out" | ids auid)" = "$mine" ] && ok "a user who is not root opens no session" || bad "a user who is not root: $out" ;;
+*) bad "a user who is not root: $out" ;;
+esac
+# derm's person(), by a root copy of the accounts-test build made and removed
+# here.
+REPO_TOP=$(cd "$HERE/../../.." && pwd)
+DERM=${DERM_CI_DERM:-$REPO_TOP/target/accounts-test/debug/derm}
+if [ -x "$DERM" ] && [ ! -e /usr/local/lib/derm ] && [ ! -e /private/etc/derm ]; then
+	DERM_COPY=1
+	mkdir -m 0755 /usr/local/lib/derm /usr/local/lib/derm/bin && install -o root -g wheel -m 0755 "$DERM" /usr/local/lib/derm/bin/derm || bad "derm's root copy"
+	asks="/usr/bin/env -i PATH=$PATH SUDO_USER=derm-runner /usr/local/lib/derm/bin/derm agents macos-uninstall --account cim15"
+	# shellcheck disable=SC2086 # the command's words, on purpose
+	out=$(limit 20 $asks </dev/null 2>&1)
+	case $out in
+	*"is not the audit session's user (uid $mine)"*) ok "derm's person() refuses derm-runner's name in this script's session" ;;
+	*) bad "derm in this script's session: $out" ;;
+	esac
+	# shellcheck disable=SC2086
+	out=$(limit 20 /bin/sh "$S/session.sh" $asks </dev/null 2>&1)
+	# Past person(), the next thing it asks is its lock's folder, not there.
+	case $out in
+	*"audit session"* | *SUDO_USER*) bad "derm in the step's session: $out" ;;
+	*"/private/etc/derm is not there; nothing removed"*) ok "derm's person() takes derm-runner in the step's session" ;;
+	*) bad "derm in the step's session: $out" ;;
+	esac
+	rm -f /usr/local/lib/derm/bin/derm
+	rmdir /usr/local/lib/derm/bin /usr/local/lib/derm && DERM_COPY=0 || bad "derm's root copy could not be removed"
+else
+	bad "no accounts-test build at $DERM, or derm's folders are there: derm's person() was not asked"
+fi
+# The whole step, started by hand as Tony would: a copy that takes SIP as on
+# (these images have it off), keeps its lock and result here, and reads no
+# token, so GitHub answers its fetch 401 and nothing is installed.
+sed -e 's|^sip_on() {$|sip_on() { return 0|' -e "s|^RESULT=.*|RESULT=$S/bridge.txt|" -e "s|^LOCK=.*|LOCK=$S/bridge.lock|" \
+	-e "s|^TOKEN=.*|TOKEN=$S/no-token|" -e 's|^WAIT=.*|WAIT=120|' "$LIB/steps/g2a-bridge" >"$S/by-hand"
+out=$(limit 180 /bin/sh "$S/by-hand" </dev/null 2>&1)
+printf '%s\n' "$out" | cut -c1-300 | sed 's/^/    /'
+case $out in
+*"started by hand (audit user $mine)"*"Full Disk Access in the new session: yes"*"audit user: $want (derm-runner is $want)"*"Full Disk Access: yes"*"end: FAIL (the artifact could not be fetched)"*)
+	ok "the step by hand, up to its fetch: derm-runner's session, Full Disk Access there, nothing installed" ;;
+*) bad "the step by hand, up to its fetch" ;;
+esac
+for d in /usr/local/lib/derm /private/etc/derm /private/var/lib/derm "$S/bridge.lock"; do
+	[ -e "$d" ] && bad "option D's checks left $d" || ok "option D's checks left no $d"
+done
 command -v unzip >/dev/null && ok "unzip: $(command -v unzip)" || bad "no unzip"
 d=$(mktemp -d) && (cd "$d" && echo x >f && tar -cf t.tar f && mkdir o && tar -xf t.tar -C o --no-same-owner) && ok "tar takes --no-same-owner" || bad "tar --no-same-owner"
 rm -rf "$d"
