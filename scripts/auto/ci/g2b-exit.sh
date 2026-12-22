@@ -85,14 +85,18 @@ places() { # the lists an install and its undo must leave as they were
 	pfctl -a com.apple/derm-agents -s rules 2>/dev/null | sed "s/^/was derm's pf rule /"
 }
 # One of the two programs at a time. A lock whose process is gone (by its pid
-# and start time) is cleared.
+# and start time) is cleared. One with no pid yet may be a program between its
+# mkdir and its pid line, so it is cleared only once it is over a minute old.
 LOCKED=""
 lock_take() {
 	local pid was
 	if ! mkdir -m 0700 "$LOCK" 2>/dev/null; then
 		root_alone "$LOCK" >/dev/null && [ -d "$LOCK" ] || return 1
 		pid="$(cat "$LOCK/pid" 2>/dev/null)" was="$(cat "$LOCK/start" 2>/dev/null)"
-		case "$pid" in "" | *[!0-9]*) ;; *) [ "$(ps -o lstart= -p "$pid" 2>/dev/null)" = "$was" ] && return 1 ;; esac
+		case "$pid" in
+		"" | *[!0-9]*) /usr/bin/perl -e 'my @s = lstat $ARGV[0]; exit(@s && time - $s[9] > 60 ? 0 : 1)' "$LOCK" || return 1 ;;
+		*) [ "$(ps -o lstart= -p "$pid" 2>/dev/null)" = "$was" ] && return 1 ;;
+		esac
 		rm -f "$LOCK/pid" "$LOCK/start"
 		rmdir "$LOCK" && mkdir -m 0700 "$LOCK" || return 1
 	fi
@@ -302,6 +306,6 @@ way_out() {
 [ "${BASH_SOURCE[0]}" = "$0" ] || return 0
 [ "${DERM_ROOT_MACOS_TEST:-}" = 1 ] || { echo "set DERM_ROOT_MACOS_TEST=1: this changes the system" >&2; exit 2; }
 [ "$(id -u)" = 0 ] && [ "$(uname -s)" = Darwin ] || { echo "run as root on macOS" >&2; exit 2; }
-lock_take || { stopped "g2b-mac.sh or another g2b-exit.sh is running ($LOCK); nothing was removed"; exit 4; }
+lock_take || { stopped "g2b-mac.sh or another g2b-exit.sh is running, or was stopped as it began, less than a minute ago ($LOCK); nothing was removed"; exit 4; }
 trap lock_drop EXIT
 way_out

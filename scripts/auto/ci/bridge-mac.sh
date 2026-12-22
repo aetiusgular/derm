@@ -220,7 +220,9 @@ chmod 0755 "$S" || exit 1
 install -d -m 0755 "$S/built"
 install -m 0755 "$DERM_CI_DERM" "$S/built/derm" && install -m 0755 "$DERM_CI_DAEMON" "$S/built/derm-daemon" || { echo "could not copy the builds" >&2; exit 1; }
 DERM_CI_DERM="$S/built/derm" DERM_CI_DAEMON="$S/built/derm-daemon"
-install -d -o "$P" -m 0755 "$S/web" "$S/log"
+# The log folder is root's: root opens every file in it (g2b_b2_review.md, R2-3).
+install -d -o "$P" -m 0755 "$S/web"
+install -d -m 0755 "$S/log"
 
 # G2a line 6: a real install comes through sudo from a person who is not
 # root (step 4b makes the person's bridges folder); with no SUDO_USER,
@@ -239,7 +241,7 @@ before_install
 echo "== one real account chat (M1-4)"
 TRIED_A=1
 sh "$PKG/install.sh" --account "$SLUG" --subscription CI --derm "$DERM_CI_DERM" ${HCARGS[@]+"${HCARGS[@]}"} --yes >"$S/install.out" 2>&1 || { bad "install.sh"; notes_of "install" "$S/install.out"; exit 1; }
-as "$P" /bin/bash -c 'exec nohup "$1" --foreground >"$2" 2>&1 </dev/null' _ "$DERM_CI_DAEMON" "$S/log/daemon" &
+as "$P" /usr/bin/nohup "$DERM_CI_DAEMON" --foreground >"$S/log/daemon" 2>&1 </dev/null &
 DAEMON=1
 for _ in $(seq 1 50); do [ -S "$RUN/daemon.sock" ] && [ -f "$RUN/tap.endpoint" ] && break; sleep 0.2; done
 [ -S "$RUN/daemon.sock" ] && ok "derm-daemon runs as $P" || { bad "no daemon: $(tail -5 "$S/log/daemon")"; exit 1; }

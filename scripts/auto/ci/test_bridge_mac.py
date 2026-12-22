@@ -958,6 +958,18 @@ class Wiring(unittest.TestCase):
         self.assertLess(run.index("sed --version"), run.index("python3 scripts/auto/ci/test_bridge_mac.py"))
         self.assertIn("if: ${{ !cancelled() }}", step)
 
+    def test_the_log_folder_is_roots_and_root_opens_its_files(self):
+        # Review round 2, R2-3: in a folder of the person's, a link would lead
+        # root's redirects anywhere.
+        made = [x for x in self.text.splitlines() if re.match(r"\s*install -d .*\$S/log", x)]
+        self.assertEqual(made, ['install -d -m 0755 "$S/log"'])
+        self.assertNotRegex(self.text, r"chown[^\n]*\$S")
+        # No program of the person's is given a file there to open itself.
+        for x in self.text.splitlines():
+            if 'as "$P"' in x and "$S/log/" in x:
+                self.assertRegex(x, r'>+ ?"\$S/log/[^"]*" 2>&1', x)
+                self.assertNotRegex(re.sub(r'>+ ?"\$S/log/[^"]*"', "", x), r"\$S/log", x)
+
     def test_the_audit_and_cron_notes_come_before_the_first_real_install(self):
         t = self.text
         self.assertLess(t.index("\nbefore_install\n"), t.index('echo "== one real account chat (M1-4)"'))

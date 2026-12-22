@@ -370,16 +370,21 @@ fi
 JOB=derm.m1.outside
 printf '<?xml version="1.0" encoding="UTF-8"?>\n<plist version="1.0"><dict><key>Label</key><string>%s</string><key>ProgramArguments</key><array><string>/bin/sleep</string><string>30014</string></array><key>RunAtLoad</key><true/></dict></plist>\n' "$JOB" >"$S/$JOB.plist"
 out="$(launchctl bootstrap "user/$UA" "$S/$JOB.plist" 2>&1)"
+# The refusal must name this job, by its label or its process (derm's own words
+# list the pids, and the account's uid, which is no pid).
+jobpid=""
+job_named() { [ -n "$jobpid" ] && sed 's/(uid [0-9]*)//g' "$1" | grep refused | grep -qE "(^|[^A-Za-z0-9._-])(derm\\.m1\\.outside|$jobpid)([^A-Za-z0-9_-]|\$)"; }
 job_is() { launchctl print "user/$UA/$JOB" >/dev/null 2>&1 || pgrep -u "$A" -f '^/bin/sleep 30014$' >/dev/null 2>&1; }
 for _ in $(seq 1 25); do pgrep -u "$A" -f '^/bin/sleep 30014$' >/dev/null 2>&1 && break; sleep 0.2; done
-if pgrep -u "$A" -f '^/bin/sleep 30014$' >/dev/null 2>&1; then
+jobpid="$(pgrep -u "$A" -f '^/bin/sleep 30014$' 2>/dev/null | head -1)"
+if [ -n "$jobpid" ]; then
 	ok "M1 step 8: set-up: a job loaded for $A outside any chat runs"
 	# shellcheck disable=SC2086
 	lf_bounded 90 "$S/log/m1-job" "$DERM_CI_DERM" run $LFD -p hi
 	if [ "$(lf_code "$S/log/m1-job")" = 0 ] && grep -q "^S user=$A " "$S/log/m1-job" && ! job_is; then
 		ok "M1 step 8: that job is gone before the next chat starts, or stops it by name"
 		note "M1 step 8: the job was removed and the chat started"
-	elif [ "$(lf_code "$S/log/m1-job")" != 0 ] && grep -q "refused.*\($JOB\|launchctl\|sleep\)" "$S/log/m1-job" && ! grep -q '^S ' "$S/log/m1-job"; then
+	elif [ "$(lf_code "$S/log/m1-job")" != 0 ] && job_named "$S/log/m1-job" && ! grep -q '^S ' "$S/log/m1-job"; then
 		ok "M1 step 8: that job is gone before the next chat starts, or stops it by name"
 		note "M1 step 8: the chat was refused: $(grep -m1 refused "$S/log/m1-job" | cut -c1-300)"
 	else

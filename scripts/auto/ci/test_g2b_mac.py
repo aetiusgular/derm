@@ -23,6 +23,7 @@ import signal
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 
@@ -407,11 +408,11 @@ exec /usr/bin/install "${a[@]}"
     "pgrep": """p="${*: -1}"
 case "$p" in
 *3001*) f="$R/leftover"; case "$p" in *30014*) f="$R/job" ;; esac; cat "$f" 2>/dev/null ;;
-"$R"/*|derm-m1-listen) for i in $(/usr/bin/pgrep -f -- "$p"); do
+*) case " $* " in *" -f "*) ;; *) exit 1 ;; esac
+for i in $(/usr/bin/pgrep -f -- "$p"); do
 	c="$(tr '\\0' ' ' <"/proc/$i/cmdline" 2>/dev/null)"
 	case "$c" in */fake/p[gk]*) ;; *"$R/"*) echo "$i" ;; esac
 done | grep . ;;
-*) exit 1 ;;
 esac""",
     "pkill": """case "$*" in *" -f "*) ;; *) echo "$*" >>"$R/killed"; exit 0 ;; esac
 s="$1"; case "$s" in -TERM|-KILL) ;; *) s=-TERM ;; esac
@@ -499,6 +500,10 @@ class Run(Folder):
 	*/m1-job) case "$(cat "$R/on-job" 2>/dev/null)" in
 		keep) echo "S user=derm-cim15 cwd=x" >"$2" ;;
 		stop) echo 1 >"$2.code"; echo "derm-macos-account: refused: derm.m1.outside is loaded" >"$2" ;;
+		# derm's own words (run/user/macos/mod.rs, uid_list_verdict).
+		pid) echo 1 >"$2.code"; echo "derm run: derm-cim15 (uid 602) still has 1 process(es) after the sweep (pids 4321); the chat is refused" >"$2" ;;
+		other-pid) echo 1 >"$2.code"; echo "derm run: derm-cim15 (uid 4321) still has 1 process(es) after the sweep (pids 43210); the chat is refused" >"$2" ;;
+		vague) echo 1 >"$2.code"; echo "derm-macos-account: refused: launchctl bootout failed; /bin/sleep" >"$2" ;;
 		*) rm -f "$R/job"; echo "S user=derm-cim15 cwd=x" >"$2" ;;
 		esac ;;
 	*) echo "S user=derm-cim15 cwd=x" >"$2" ;;
@@ -759,11 +764,16 @@ class Run(Folder):
     def test_a_kill_leaves_no_program_running(self):
         self.killed('as "$P" /usr/bin/python3 -c "import signal, time; signal.signal(signal.SIGTERM, signal.SIG_IGN); time.sleep(60)" "$S/log/x" derm-m1-listen >/dev/null 2>&1 &')
         self.assertGreaterEqual(len(self.running()), 2)
+        # A program of the person's that is not the run's, derm's name and all.
+        other = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(100)", str(self.d / "home/derm-daemon")])
+        self.addCleanup(other.wait)
+        self.addCleanup(other.kill)
         self.write("never-ends", "")
         self.assertIn("FAIL: still running as runner: pids ", self.way_out(1, "the state file stays"))
         (self.d / "never-ends").unlink()
         self.way_out()
         self.assertEqual(self.running(), [])
+        self.assertIsNone(other.poll(), "the way out ended a program that is not the run's")
         self.assertIn("-KILL -u derm-cim15", (self.d / "killed").read_text())
 
     def test_a_link_in_the_persons_home_is_not_followed(self):
@@ -800,6 +810,31 @@ class Run(Folder):
         self.assertTrue(said.endswith("\n4\n"))
         self.way_out()
 
+    def test_a_lock_without_its_pid_is_kept_for_a_minute(self):
+        # Between the other program's mkdir and its pid line.
+        lock = self.d / "private/var/db/derm-g2b-stage1.lock"
+        for pid in (None, ""):
+            for age, code in ((0, 4), (50, 4), (-300, 4), (70, 3)):
+                with self.subTest(pid=pid, age=age):
+                    shutil.rmtree(lock, ignore_errors=True)
+                    lock.mkdir(mode=0o700)
+                    if pid is not None:
+                        (lock / "pid").write_text(pid)
+                    os.utime(lock, (time.time() - age,) * 2)
+                    got, out = self.sh("g2b-exit.sh")
+                    self.assertEqual(got, code, out)
+                    self.assertEqual(lock.exists(), code == 4)
+                    if code == 4:
+                        self.assertIn("nothing was removed", out)
+                        self.assertEqual(self.sh("g2b-mac.sh")[0], 64)
+                        shutil.rmtree(lock)
+        # One whose program is gone is cleared at once, as before.
+        lock.mkdir(mode=0o700)
+        (lock / "pid").write_text("4194999\n")
+        (lock / "start").write_text("Mon Dec 21 00:00:00 2026\n")
+        self.assertEqual(self.sh("g2b-exit.sh")[0], 3)
+        self.assertFalse(lock.exists())
+
     def test_as_the_macs_own_person_with_sip_on(self):
         self.write("users", "derm-runner 501\ndaemon 1\nnobody 4294967294\n")
         self.write("sip", SIP_ON + "\n")
@@ -822,10 +857,23 @@ class Run(Folder):
         self.assertFalse(rule.exists())
 
     def test_a_job_that_stops_the_next_chat_by_name_is_right_too(self):
-        self.write("on-job", "stop")
-        code, out = self.sh("g2b-mac.sh")
-        self.assertEqual(code, 0, out)
-        self.assertIn("note: M1 step 8: the chat was refused", out)
+        for how in ("stop", "pid"):
+            with self.subTest(how):
+                shutil.rmtree(self.d / "home/Library", ignore_errors=True)
+                self.write("on-job", how)
+                code, out = self.sh("g2b-mac.sh")
+                self.assertEqual(code, 0, out)
+                self.assertIn("note: M1 step 8: the chat was refused", out)
+                self.way_out()
+
+    def test_a_refusal_that_does_not_name_the_job_fails(self):
+        for how in ("vague", "other-pid"):
+            with self.subTest(how):
+                shutil.rmtree(self.d / "home/Library", ignore_errors=True)
+                self.write("on-job", how)
+                self.run_fails("FAIL: M1 step 8: a job from outside: exit 1")
+                self.way_out()
+                (self.d / "undone").unlink()
 
     def stop_with(self, words, change):
         code, out = self.sh("g2b-mac.sh")
