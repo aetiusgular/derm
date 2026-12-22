@@ -60,6 +60,10 @@ pub struct OpenCtx {
     /// The paths a file or MCP tool's input names, to read or to write, and
     /// not the text it carries. `None`: unknown, and the whole input counts.
     pub named: Option<Vec<String>>,
+    /// The paths a tool that moves files takes them from.
+    pub moved: Vec<String>,
+    /// What stands in fields that hold a query.
+    pub statements: Vec<String>,
 }
 
 /// The open mode's answer, and what every other step found that would have
@@ -253,7 +257,7 @@ impl Run<'_> {
         } else if shell {
             destroys.in_shell(raw)
         } else {
-            destroys.in_tool(self.tool, self.ctx.written.as_deref().unwrap_or(&[]))
+            destroys.in_tool(self.tool, self.ctx)
         };
         let repository = destroyed
             .as_ref()
@@ -493,12 +497,9 @@ impl Run<'_> {
                 )),
                 _ => None,
             };
-            if let Some(why) = whole
-                .clone()
-                .find_map(crate::destructive::destructive)
-                .or_else(home)
-                .or(destroyed)
-            {
+            // A copy into `/usr/local/bin` changes no folder there.
+            let listed = |t: &str| crate::destructive::destructive(&own_programs(t));
+            if let Some(why) = whole.clone().find_map(listed).or_else(home).or(destroyed) {
                 found.hit(true, Step::Destructive, why);
             } else if unread && !read.sure && !powershell {
                 // In text derm may split wrongly a program that destroys may
@@ -526,6 +527,27 @@ impl Run<'_> {
             None => decision(normalized, Action::Allow, Step::ToolRule, reason),
         }
     }
+}
+
+/// `text` with `/usr/local/bin` as a copy's last word read as a file in it:
+/// where a person's own programs go ([`destroy`] judges the folder itself).
+fn own_programs(text: &str) -> String {
+    const BIN: &str = "/usr/local/bin";
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(i) = rest.find(BIN) {
+        let (before, after) = rest.split_at(i + BIN.len());
+        out.push_str(before);
+        let end = after.strip_prefix('/').unwrap_or(after);
+        if end.is_empty() || end.starts_with(|c: char| c.is_whitespace() || "\"';&|)".contains(c)) {
+            out.push_str("/x");
+            rest = end;
+        } else {
+            rest = after;
+        }
+    }
+    out.push_str(rest);
+    out
 }
 
 /// Every word that holds more than one, and those inside it, four deep.

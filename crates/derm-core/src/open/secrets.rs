@@ -282,6 +282,7 @@ pub fn prints_a_token(folded: &str, nested: &[String]) -> Option<String> {
             let what = match c[0].as_str() {
                 "heroku" if has("auth:token") => "heroku auth:token",
                 "fly" | "flyctl" if has("auth") && has("token") => "fly auth token",
+                "fly" | "flyctl" if has("tokens") && has("create") => "fly tokens create",
                 "gpg" | "gpg2" if c[1..].iter().any(|w| w.starts_with("--export-secret")) => {
                     "gpg --export-secret-keys"
                 }

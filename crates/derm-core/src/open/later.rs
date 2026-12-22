@@ -837,9 +837,6 @@ pub(super) fn changes_derms_parent(text: &Text, ctx: &OpenCtx) -> Option<(String
                         None => places.covers_derm(None),
                     }
             }
-            "git" => {
-                plain.first() == Some(&"clean") && plain.len() == 1 && places.covers_derm(None)
-            }
             // A plain copy of a file adds one name; a folder's brings its own.
             "cp" => {
                 (short('r') || short('a') || long("--rec") || long("--arch"))

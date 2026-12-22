@@ -38,6 +38,9 @@ const UNKNOWN: char = '\u{1}';
 const GLOB: char = '\u{2}';
 const MARKS: [char; 2] = [UNKNOWN, GLOB];
 
+/// Where a repository starts.
+const TOPLEVEL: &str = "git rev-parse --show-toplevel";
+
 /// What is done to an operand.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Kind {
@@ -50,6 +53,15 @@ enum Kind {
     /// An archive is unpacked there.
     Into,
     Disk,
+}
+
+/// Whether words are added to a command that the line does not show.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Fed {
+    No,
+    /// What a `find` on the line found.
+    Find,
+    Unknown,
 }
 
 /// Where a path lies.
@@ -145,6 +157,12 @@ impl Destroys {
             .filter(own)
             .collect();
         it
+    }
+
+    /// Whether the call runs in a project, whose repository's top is taken
+    /// for the folder itself.
+    fn in_a_project(&self) -> bool {
+        self.projects.contains(&self.cwd)
     }
 
     fn above_a_home(&self, p: &str) -> bool {
@@ -258,8 +276,9 @@ impl Destroys {
             let end = r.find('/').unwrap_or(r.len());
             match (home, &r[..end]) {
                 (Some(h), "") => out.push_str(h),
-                (Some(h), user) if user.chars().all(|c| c.is_ascii_alphanumeric()) => {
-                    out.push_str(h.rsplit_once('/').map_or("", |(up, _)| up));
+                (_, user) if user.chars().all(|c| c.is_ascii_alphanumeric()) => {
+                    // Another's home.
+                    out.push_str("/home");
                     out.push('/');
                     out.push_str(user);
                 }
@@ -271,6 +290,7 @@ impl Destroys {
             let known = match name {
                 "HOME" => home.cloned(),
                 "PWD" => Some(s.at.clone()),
+                "TMPDIR" | "RUNNER_TEMP" if !s.vars.contains_key(name) => Some("/tmp".to_string()),
                 "USER" | "LOGNAME" => {
                     home.and_then(|h| h.rsplit_once('/').map(|(_, u)| u.to_string()))
                 }
@@ -297,6 +317,7 @@ impl Destroys {
                     let n = closed(after);
                     match after[1..n].trim_end_matches(')').trim() {
                         "pwd" if !s.at.is_empty() => out.push_str(&s.at),
+                        TOPLEVEL if self.in_a_project() => out.push_str(&self.cwd),
                         _ => out.push(UNKNOWN),
                     }
                     n
@@ -304,6 +325,9 @@ impl Destroys {
                 '$' if after.starts_with('{') => {
                     let n = after.find('}').map_or(after.len(), |n| n + 1);
                     let name = after[1..n].trim_end_matches('}');
+                    // `${TMPDIR:-/tmp}`: a temp folder either way.
+                    let temp = name.strip_suffix(":-/tmp").or(name.strip_suffix("-/tmp"));
+                    let name = temp.filter(|n| *n == "TMPDIR").unwrap_or(name);
                     if name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_') {
                         out.push_str(&value(name));
                     } else {
@@ -416,6 +440,10 @@ impl Destroys {
                 .filter(|c| c.strong || kind != Kind::Write)
                 .and_then(|c| changes(c.what, program));
         }
+        // Where a person's own programs go; the folder stays.
+        if kind == Kind::Write && p == "/usr/local/bin" {
+            return None;
+        }
         match self.place(p) {
             Place::Listed(what, strong) if strong || kind != Kind::Write => changes(what, program),
             Place::Home if kind != Kind::Write => changes("a home folder", program),
@@ -492,7 +520,20 @@ impl Destroys {
             let fed = sinks.get(&c.pipeline).filter(|k| **k > i);
             let why = self
                 .all(&outs, Kind::Write, ">", &s, line)
-                .or_else(|| self.command(&c.words, &s, line, false, depth))
+                .or_else(|| self.piped(cmds, i, &s, line, depth))
+                .or_else(|| {
+                    self.command(
+                        &c.words,
+                        &s,
+                        line,
+                        if from_find(cmds, i) {
+                            Fed::Find
+                        } else {
+                            Fed::No
+                        },
+                        depth,
+                    )
+                })
                 .or_else(|| sql(cmds, c))
                 // What a command prints into a shell is a script.
                 .or_else(|| {
@@ -523,15 +564,36 @@ impl Destroys {
             if CLIENTS.contains(&head.as_str()) {
                 return drops(body).then(|| destroys("a database", &head)).flatten();
             }
-            let code = [
-                "python", "node", "ruby", "perl", "php", "deno", "bun", "awk", "sed",
-            ];
-            if code.iter().any(|c| head.starts_with(c)) {
+            if code(&head) {
+                return self.in_code(body, &head, &s);
+            }
+            if matches!(head.as_str(), "awk" | "sed") {
                 return None;
             }
             let at = i.map_or(&s.at, |i| &ats[i]);
             self.script(body, at, depth + 1)
         })
+    }
+
+    /// `find <start> ... | xargs rm`: what find's own `-delete` would do.
+    fn piped(
+        &self,
+        cmds: &[Simple],
+        i: usize,
+        s: &Scope,
+        line: Option<usize>,
+        depth: usize,
+    ) -> Why {
+        from_find(cmds, i).then(|| {
+            let found = cmds[..i]
+                .iter()
+                .filter(|o| o.pipeline == cmds[i].pipeline && program(&o.words) == "find");
+            found.into_iter().find_map(|o| {
+                let w = shell::program_words(&o.words);
+                let from = w.iter().position(|x| command_base(x) == "find")? + 1;
+                self.find(&w[from..], s, line, depth, true)
+            })
+        })?
     }
 
     /// The value of a plain assignment: a literal, or a new temp folder.
@@ -542,6 +604,9 @@ impl Destroys {
             .or_else(|| v.strip_prefix('`').and_then(|r| r.strip_suffix('`')));
         if let Some(cmd) = inner {
             let w: Vec<&str> = cmd.split_whitespace().collect();
+            if cmd.trim() == TOPLEVEL && self.in_a_project() {
+                return Some(self.cwd.clone());
+            }
             let plain_one = w.first() == Some(&"mktemp")
                 && w[1..]
                     .iter()
@@ -564,12 +629,6 @@ impl Destroys {
         let next = match (head, to.map(String::as_str)) {
             ("popd", _) | ("cd" | "pushd", Some("-")) => s.before.clone(),
             ("cd", None) => self.homes.first().cloned().unwrap_or_default(),
-            // Where the project's repository starts.
-            ("cd" | "pushd", Some("$(git rev-parse --show-toplevel)"))
-                if self.projects.contains(&self.cwd) =>
-            {
-                self.cwd.clone()
-            }
             ("cd" | "pushd" | "Set-Location" | "sl", Some(to)) => {
                 let t = self.target(&self.written_out(to, s, line), s);
                 let long = t.path.len() > MAX_PATH;
@@ -591,7 +650,7 @@ impl Destroys {
         words: &[String],
         s: &Scope,
         line: Option<usize>,
-        fed: bool,
+        fed: Fed,
         depth: usize,
     ) -> Why {
         let mut w = shell::program_words(words);
@@ -627,7 +686,9 @@ impl Destroys {
             if !WRAPPERS.contains(&head.as_str()) {
                 return verb(w).or_else(|| self.change(&head, args, s, line, fed, depth));
             }
-            fed |= matches!(head.as_str(), "xargs" | "parallel");
+            if matches!(head.as_str(), "xargs" | "parallel") && fed == Fed::No {
+                fed = Fed::Unknown;
+            }
             let known = |a: &String| {
                 let b = command_base(a).to_ascii_lowercase();
                 let b = b.as_str();
@@ -635,6 +696,8 @@ impl Destroys {
                     && (HEADS.contains(&b)
                         || DISK.contains(&b)
                         || VERBS.contains(&b)
+                        || SERVICES.contains(&b)
+                        || code(b)
                         || WRAPPERS.contains(&b)
                         || SHELLS.contains(&b)
                         || matches!(b, "eval" | "su" | "pwsh" | "powershell"))
@@ -661,7 +724,7 @@ impl Destroys {
         args: &[String],
         s: &Scope,
         line: Option<usize>,
-        fed: bool,
+        fed: Fed,
         depth: usize,
     ) -> Why {
         let all = |w: &[&str], k: Kind| self.all(w, k, head, s, line);
@@ -682,7 +745,8 @@ impl Destroys {
         match head {
             "rm" => {
                 let whole = short(&['r', 'R']) || long("--r");
-                if whole && fed {
+                // `find` before it was judged by where it starts.
+                if whole && fed == Fed::Unknown {
                     return changes("a path derm cannot read", head);
                 }
                 all(&ops, if whole { Kind::Remove } else { Kind::Change })
@@ -693,7 +757,8 @@ impl Destroys {
             "truncate" | "tee" => all(&ops, Kind::Write),
             "dd" => {
                 let to: Vec<&str> = args.iter().filter_map(|a| a.strip_prefix("of=")).collect();
-                all(&to, Kind::Write)
+                // A whole target in a variable is most often a disk.
+                all(&to, Kind::Write).or_else(|| all(&to, Kind::Disk))
             }
             "cp" | "ln" | "install" | "mv" => {
                 let target = target_directory(args);
@@ -747,10 +812,110 @@ impl Destroys {
                     .filter(|d| !d.is_empty());
                 all(&[dir.unwrap_or(".")], Kind::Into)
             }
-            "find" => self.find(args, s, line, depth),
+            "find" => self.find(args, s, line, depth, false),
+            // diskutil(8): its verbs that wipe name a disk as `disk2` too.
+            "diskutil" => {
+                let wipes = |w: &&str| {
+                    let w = w.to_ascii_lowercase();
+                    [
+                        "erase",
+                        "partitiondisk",
+                        "zerodisk",
+                        "randomdisk",
+                        "secureerase",
+                        "reformat",
+                        "delete",
+                    ]
+                    .iter()
+                    .any(|v| w.starts_with(v))
+                };
+                if ops.iter().take(2).any(wipes) {
+                    return changes("a disk device", head);
+                }
+                all(&ops, Kind::Disk)
+            }
             h if DISK.contains(&h) => all(&ops, Kind::Disk),
+            "git" => self.cleaned(args, s, line),
+            h if code(h) || matches!(h, "sed" | "gsed") => {
+                let files = in_place(h, args).unwrap_or_default();
+                all(&files, Kind::Write).or_else(|| {
+                    let codes = args.iter().filter(|a| code(h) && a.contains('('));
+                    codes.into_iter().find_map(|a| self.in_code(a, h, s))
+                })
+            }
             _ => None,
         }
+    }
+
+    /// `git clean` in a folder that is no project: it takes what no commit
+    /// holds.
+    fn cleaned(&self, args: &[String], s: &Scope, line: Option<usize>) -> Why {
+        let mut at = ".";
+        let mut i = 0;
+        while let Some(a) = args.get(i).filter(|a| a.starts_with('-')) {
+            if matches!(
+                a.as_str(),
+                "-C" | "--work-tree" | "-c" | "--git-dir" | "--namespace"
+            ) {
+                i += 1;
+                if a == "-C" || a == "--work-tree" {
+                    at = args.get(i)?;
+                }
+            } else if let Some(v) = a.strip_prefix("--work-tree=") {
+                at = v;
+            }
+            i += 1;
+        }
+        let rest = args.get(i..)?;
+        let dry = |a: &String| {
+            a.starts_with("--dry")
+                || (a.starts_with('-') && !a.starts_with("--") && a.contains('n'))
+        };
+        if rest.first()? != "clean" || rest.iter().any(dry) {
+            return None;
+        }
+        self.targets(at, s, line).iter().find_map(|t| {
+            if t.adrift || t.climbs || t.path.contains(MARKS) {
+                return changes("a path derm cannot read", "git clean");
+            }
+            match self.place(&t.path) {
+                Place::Home => changes("a home folder", "git clean"),
+                Place::Listed(what, _) if !self.projects.contains(&t.path) => {
+                    changes(what, "git clean")
+                }
+                _ => None,
+            }
+        })
+    }
+
+    /// Code on the line that deletes a place it names in plain words.
+    fn in_code(&self, text: &str, program: &str, s: &Scope) -> Why {
+        for (call, whole) in DELETE_CALLS {
+            for (i, _) in text.match_indices(call) {
+                let rest = &text[i + call.len()..];
+                let kind = if *whole { Kind::Remove } else { Kind::Change };
+                // `Path('/etc/x').unlink()` names it before the call.
+                let before = text[..i]
+                    .strip_suffix(").")
+                    .and_then(|b| b.rfind("Path(").map(|p| &b[p..]));
+                let inside = match rest.trim_start().strip_prefix('(') {
+                    Some(r) => &r[..closed(&format!("({r}")).saturating_sub(1).min(r.len())],
+                    // Ruby and Perl take it with no parenthesis.
+                    None if rest.starts_with(' ') => rest.split([';', '\n']).next().unwrap_or(""),
+                    None => continue,
+                };
+                for part in [Some(inside), before].into_iter().flatten() {
+                    for name in quoted(part) {
+                        let t = self.target(&self.written_out(name, s, None), s);
+                        let why = self.judge(&t, kind, program);
+                        if why.is_some() {
+                            return why;
+                        }
+                    }
+                }
+            }
+        }
+        None
     }
 
     /// Whether a moved path is a folder directly under a home, by its name,
@@ -763,7 +928,14 @@ impl Destroys {
         })
     }
 
-    fn find(&self, args: &[String], s: &Scope, line: Option<usize>, depth: usize) -> Why {
+    fn find(
+        &self,
+        args: &[String],
+        s: &Scope,
+        line: Option<usize>,
+        depth: usize,
+        piped: bool,
+    ) -> Why {
         let opts = args
             .iter()
             .take_while(|a| matches!(a.as_str(), "-H" | "-L" | "-P") || a.starts_with("-O"))
@@ -778,7 +950,7 @@ impl Destroys {
         if from.is_empty() {
             from.push(".");
         }
-        let mut deletes = tests.iter().any(|a| a == "-delete");
+        let mut deletes = piped || tests.iter().any(|a| a == "-delete");
         let mut changed = false;
         for (i, a) in tests.iter().enumerate() {
             if matches!(a.as_str(), "-fprint" | "-fprintf" | "-fprint0" | "-fls") {
@@ -802,13 +974,15 @@ impl Destroys {
                 "rm" | "rmdir" | "unlink" | "shred" | "mv" | "truncate"
             ) {
                 deletes = true;
-            } else if matches!(head.as_str(), "chmod" | "chown" | "chgrp") {
+            } else if matches!(head.as_str(), "chmod" | "chown" | "chgrp")
+                || in_place(&head, &run).is_some()
+            {
                 changed = true;
             } else if SHELLS.contains(&head.as_str()) {
                 deletes |= run.iter().any(|w| super::named_as_a_word(w).is_some());
             } else {
                 let filled: Vec<String> = run.iter().map(|w| w.replace("{}", "$_")).collect();
-                let why = self.command(&filled, s, line, false, depth);
+                let why = self.command(&filled, s, line, Fed::No, depth);
                 if why.is_some() {
                     return why;
                 }
@@ -859,67 +1033,163 @@ impl Destroys {
         })
     }
 
-    /// `Remove-Item` and its aliases (Remove-Item.md, PowerShell 7.5: `ri`,
-    /// `del`, `erase`, `rd`, `rm`, `rmdir`), on the same classes and
-    /// Windows' own.
+    /// PowerShell: `Remove-Item`, `Move-Item`, `Copy-Item`, `Set-Content` and
+    /// the like with their aliases (about_Aliases, PowerShell 7.5), on the
+    /// same classes and Windows' own; the verbs of other programs; and what
+    /// wipes a disk.
     pub fn in_powershell(&self, text: &str) -> Why {
-        const REMOVES: &[&str] = &["remove-item", "ri", "rm", "rmdir", "del", "erase", "rd"];
-        let mut s = Scope {
-            at: self.cwd.clone(),
-            before: self.cwd.clone(),
-            vars: HashMap::new(),
-            loops: Vec::new(),
-            unclear: Vec::new(),
-        };
-        for part in text.split(['\n', ';', '|', '{', '}', '(', ')', '&']) {
-            let quoted = part.replace('\\', "/").replace('`', "");
-            let words: Vec<String> = shell::script(&quoted)
+        let mut s = scope(&self.cwd);
+        text.split(['\n', ';'])
+            .find_map(|statement| self.statement(statement, &mut s))
+    }
+
+    fn statement(&self, text: &str, s: &mut Scope) -> Why {
+        // What a `Get-ChildItem` before the pipe gives, and whether only some.
+        let mut given: Option<(Vec<String>, bool)> = None;
+        for part in text.split(['|', '{', '}', '(', ')', '&']) {
+            let part = part.replace('\\', "/").replace('`', "");
+            let words: Vec<String> = shell::script(&part)
                 .0
                 .cmds
                 .into_iter()
-                .flat_map(|c| c.words)
+                .flat_map(|c| [c.words, c.outs].concat())
                 .collect();
             let Some(head) = words.first().map(|w| w.to_ascii_lowercase()) else {
                 continue;
             };
-            if matches!(
-                head.as_str(),
-                "cd" | "sl" | "set-location" | "push-location"
-            ) {
-                self.moves(
-                    &["cd".to_string(), words.last().cloned().unwrap_or_default()],
-                    &mut s,
-                    None,
-                );
-                continue;
-            }
-            if !REMOVES.contains(&head.as_str()) {
-                continue;
-            }
-            // `-r` is a prefix PowerShell takes for `-Recurse`.
+            let named = |w: &str| {
+                let w = w.to_ascii_lowercase();
+                let places = [
+                    ("$env:userprofile", "~"),
+                    ("$env:home", "~"),
+                    ("$home", "~"),
+                    ("$env:temp", "/tmp"),
+                    ("$env:tmp", "/tmp"),
+                ];
+                places.iter().fold(w, |w, (a, b)| w.replace(a, b))
+            };
+            // The paths: what is no option, nor the value of one that names
+            // no path.
+            let other = [
+                "-value",
+                "-filter",
+                "-include",
+                "-exclude",
+                "-itemtype",
+                "-encoding",
+                "-name",
+                "-newname",
+            ];
+            let paths: Vec<String> = words
+                .iter()
+                .enumerate()
+                .skip(1)
+                .filter(|(i, w)| {
+                    !w.starts_with('-')
+                        && !other.contains(&words[i - 1].to_ascii_lowercase().as_str())
+                })
+                .flat_map(|(_, w)| w.split(','))
+                .filter(|w| !w.is_empty())
+                .map(named)
+                .collect();
+            let after = |option: &str| {
+                let at = words.iter().position(|w| w.eq_ignore_ascii_case(option))?;
+                words.get(at + 1).map(|w| named(w))
+            };
             let whole = words.iter().any(|w| {
                 let w = w.to_ascii_lowercase();
+                // `-r` is a prefix PowerShell takes for `-Recurse`.
                 w.len() > 1 && "-recurse".starts_with(w.as_str())
             });
-            let kind = if whole { Kind::Remove } else { Kind::Change };
-            for w in words[1..].iter().flat_map(|w| w.split(',')) {
-                if w.is_empty() || w.starts_with('-') {
-                    continue;
+            let judge = |list: &[String], kind: Kind| {
+                list.iter().find_map(|w| {
+                    if is_a_drive(w) {
+                        return windows(w, kind).and_then(|what| changes(what, &head));
+                    }
+                    self.all(&[w.as_str()], kind, &head, s, None)
+                })
+            };
+            let why = match head.as_str() {
+                "cd" | "sl" | "set-location" | "push-location" => {
+                    let to = paths.last().cloned().unwrap_or_default();
+                    self.moves(&["cd".to_string(), to], s, None);
+                    None
                 }
-                let low = w
-                    .to_ascii_lowercase()
-                    .replace("$env:userprofile", "~")
-                    .replace("$env:home", "~")
-                    .replace("$home", "~");
-                let why = windows(&low, whole)
-                    .and_then(|what| changes(what, &head))
-                    .or_else(|| {
-                        let ours = !is_a_drive(&low);
-                        ours.then(|| self.all(&[low.as_str()], kind, &head, &s, None))?
+                "get-childitem" | "gci" | "ls" | "dir" | "get-item" | "gi" => {
+                    let some = words.iter().any(|w| {
+                        let w = w.to_ascii_lowercase();
+                        matches!(w.as_str(), "-filter" | "-include" | "-name")
                     });
-                if why.is_some() {
-                    return why;
+                    let from = if paths.is_empty() {
+                        vec![".".to_string()]
+                    } else {
+                        paths
+                    };
+                    given = Some((from, some));
+                    None
                 }
+                "where-object" | "where" | "?" => {
+                    given = given.map(|(p, _)| (p, true));
+                    None
+                }
+                "remove-item" | "ri" | "rm" | "rmdir" | "del" | "erase" | "rd" => {
+                    let kind = if whole { Kind::Remove } else { Kind::Change };
+                    match given.take().filter(|_| paths.is_empty()) {
+                        Some((from, some)) => {
+                            let stays = |p: &String| {
+                                let t = self.target(&self.written_out(p, s, None), s);
+                                some && matches!(
+                                    self.place(&t.path),
+                                    Place::Project | Place::Temp | Place::UnderHome
+                                )
+                            };
+                            let from: Vec<String> =
+                                from.into_iter().filter(|p| !stays(p)).collect();
+                            judge(&from, kind)
+                        }
+                        None => judge(&paths, kind),
+                    }
+                }
+                "move-item" | "mi" | "mv" | "move" | "rename-item" | "rni" | "ren" => {
+                    let from = &paths[..paths.len().min(1)];
+                    let folder = |p: &&String| {
+                        !p.rsplit('/')
+                            .next()
+                            .unwrap_or("")
+                            .trim_start_matches('.')
+                            .contains('.')
+                    };
+                    let folders: Vec<String> = from.iter().filter(folder).cloned().collect();
+                    let to: Vec<String> = after("-destination")
+                        .into_iter()
+                        .chain(paths.get(1).cloned())
+                        .collect();
+                    judge(from, Kind::Change)
+                        .or_else(|| judge(&folders, Kind::Remove))
+                        .or_else(|| judge(&to, Kind::Write))
+                }
+                "copy-item" | "cpi" | "cp" | "copy" => {
+                    let to: Vec<String> = after("-destination")
+                        .into_iter()
+                        .chain(paths.get(1).cloned())
+                        .collect();
+                    judge(&to, Kind::Write)
+                }
+                "set-content" | "sc" | "add-content" | "ac" | "clear-content" | "clc"
+                | "out-file" | "new-item" | "ni" | "tee-object" => {
+                    let to = after("-path")
+                        .or_else(|| after("-literalpath"))
+                        .or_else(|| after("-filepath"))
+                        .or_else(|| paths.first().cloned());
+                    judge(&to.into_iter().collect::<Vec<_>>(), Kind::Write)
+                }
+                "format-volume" | "clear-disk" | "initialize-disk" | "remove-partition" => {
+                    changes("a disk device", &head)
+                }
+                _ => verb(&words),
+            };
+            if why.is_some() {
+                return why;
             }
         }
         None
@@ -927,34 +1197,58 @@ impl Destroys {
 
     /// What a file or MCP tool destroys: by its own name (`raw`), and by the
     /// paths it writes.
-    pub fn in_tool(&self, raw: &str, written: &[String]) -> Why {
+    pub fn in_tool(&self, raw: &str, ctx: &OpenCtx) -> Why {
         let tool = raw.rsplit("__").next().unwrap_or(raw);
         let tool = tool.rsplit('/').next().unwrap_or(tool);
         let words = name_words(tool);
         let has = |list: &[&str]| words.iter().any(|w| list.contains(&w.as_str()));
         let stores = ["repository", "repo", "database", "db", "bucket", "cluster"];
-        let more = ["project", "table", "account"];
+        let more = [
+            "project",
+            "table",
+            "account",
+            "instance",
+            "namespace",
+            "collection",
+        ];
         if (has(&["delete", "destroy", "drop", "purge", "terminate"])
             && (has(&stores) || has(&more)))
             || (has(&["remove"]) && has(&stores))
         {
             return destroys("what a server keeps", &words.join("_"));
         }
+        // SQL one of its fields holds, as a statement and not in a sentence.
+        let statement = |t: &String| {
+            t.split(';').any(|p| {
+                let p = p.trim_start().to_ascii_lowercase();
+                p.starts_with("drop") && drops(&p)
+            })
+        };
+        if ctx.statements.iter().any(statement) {
+            return destroys("a database", "a tool");
+        }
         let removes = has(&[
             "delete", "remove", "rmdir", "unlink", "trash", "purge", "rm",
         ]);
         let kind = if removes { Kind::Remove } else { Kind::Write };
-        let s = Scope {
-            at: self.cwd.clone(),
-            before: String::new(),
-            vars: HashMap::new(),
-            loops: Vec::new(),
-            unclear: Vec::new(),
-        };
-        written.iter().find_map(|p| {
+        let s = scope(&self.cwd);
+        // What a tool that moves takes away.
+        if has(&["move", "rename", "mv"]) {
+            let why = ctx.moved.iter().find_map(|p| {
+                let t = self.target(&folded(&home_first(p, &self.homes)), &s);
+                let name = t.path.rsplit('/').next().unwrap_or("");
+                let folder = name == ".git" || !name.trim_start_matches('.').contains('.');
+                let kind = if folder { Kind::Remove } else { Kind::Change };
+                self.judge(&t, kind, "a file tool")
+            });
+            if why.is_some() {
+                return why;
+            }
+        }
+        ctx.written.iter().flatten().find_map(|p| {
             let low = p.replace('\\', "/").to_ascii_lowercase();
             if is_a_drive(&low) {
-                return windows(&low, removes).and_then(|what| changes(what, "a file tool"));
+                return windows(&low, kind).and_then(|what| changes(what, "a file tool"));
             }
             // A command one of its fields holds.
             if p.contains(char::is_whitespace) && !p.starts_with(['/', '~']) {
@@ -1012,23 +1306,34 @@ fn is_a_drive(low: &str) -> bool {
         && b.get(2).is_none_or(|c| *c == b'/')
 }
 
-/// What a Windows path is, when changing it is worth a question; `whole`:
-/// with all that is in it.
-fn windows(low: &str, whole: bool) -> Option<&'static str> {
-    if !is_a_drive(low) {
-        return None;
-    }
-    let path = plain(&low[2..]);
+/// What a Windows path is, when this is worth a question.
+fn windows(low: &str, kind: Kind) -> Option<&'static str> {
+    let path = plain(low.get(2..)?);
     let parts: Vec<&str> = path.split('/').filter(|p| !p.is_empty()).collect();
+    let writes = kind == Kind::Write;
     match parts.as_slice() {
-        [] => Some("a drive's root"),
-        [p, ..] if p.contains(['*', '?', '$']) => Some("a drive's root"),
         ["windows" | "program files" | "program files (x86)" | "programdata", ..] => {
             Some("a system folder")
         }
+        _ if writes => None,
+        [] => Some("a drive's root"),
+        [p, ..] if p.contains(['*', '?', '$']) => Some("a drive's root"),
         ["users"] | ["users", _] => Some("a home folder"),
-        ["users", _, x] if whole || x.contains('*') => Some("a folder directly under home"),
+        ["users", _, x] if kind == Kind::Remove || x.contains('*') => {
+            Some("a folder directly under home")
+        }
         _ => None,
+    }
+}
+
+/// A script's start in `at`.
+fn scope(at: &str) -> Scope {
+    Scope {
+        at: at.to_string(),
+        before: at.to_string(),
+        vars: HashMap::new(),
+        loops: Vec::new(),
+        unclear: Vec::new(),
     }
 }
 
@@ -1053,6 +1358,20 @@ fn closed(text: &str) -> usize {
         }
     }
     text.len()
+}
+
+/// The quoted strings of a piece of code.
+fn quoted(text: &str) -> Vec<&str> {
+    let mut out = Vec::new();
+    let mut rest = text;
+    while let Some(i) = rest.find(['\'', '"']) {
+        let q = rest.as_bytes()[i] as char;
+        let after = &rest[i + 1..];
+        let Some(n) = after.find(q) else { break };
+        out.push(&after[..n]);
+        rest = &after[n + 1..];
+    }
+    out
 }
 
 /// `{a,b}` written out; a range (`{1..3}`) stays, as a part not shown.
@@ -1170,6 +1489,80 @@ fn unclear(cmds: &[Simple]) -> Vec<String> {
     out
 }
 
+/// Whether the command at `i` deletes what a `find` before it in the pipe
+/// found.
+fn from_find(cmds: &[Simple], i: usize) -> bool {
+    let c = &cmds[i];
+    c.words.iter().any(|w| command_base(w) == "xargs")
+        && c.words.iter().any(|w| {
+            matches!(
+                command_base(w),
+                "rm" | "unlink" | "shred" | "rmdir" | "truncate" | "mv"
+            )
+        })
+        && cmds[..i]
+            .iter()
+            .any(|o| o.pipeline == c.pipeline && program(&o.words) == "find")
+}
+
+/// The files `sed -i` or `perl -i` changes; `None` for any other form.
+fn in_place<'a>(head: &str, args: &'a [String]) -> Option<Vec<&'a str>> {
+    let sed = matches!(head, "sed" | "gsed");
+    if !sed && head != "perl" {
+        return None;
+    }
+    let cluster = |a: &str| {
+        a.starts_with('-') && !a.starts_with("--") && !a.starts_with("-M") && !a.starts_with("-I")
+    };
+    // An `i` after `e` or `f` is code or a name.
+    let edits = |a: &String| {
+        a.starts_with("--in-place")
+            || (cluster(a) && a.split(['e', 'f']).next().is_some_and(|a| a.contains('i')))
+    };
+    if !args.iter().any(edits) {
+        return None;
+    }
+    let mut given = false;
+    let mut files = Vec::new();
+    let mut i = 0;
+    while i < args.len() {
+        let a = args[i].as_str();
+        if matches!(a, "--expression" | "--file") || (cluster(a) && a.ends_with(['e', 'E', 'f'])) {
+            given = true;
+            i += 1;
+        } else if a.starts_with("--expression=") || a.starts_with("--file=") {
+            given = true;
+        } else if !a.starts_with('-') && !a.is_empty() && !args[..i].is_empty() {
+            files.push(a);
+        }
+        i += 1;
+    }
+    if !given && !files.is_empty() {
+        files.remove(0);
+    }
+    Some(files)
+}
+
+/// Calls that delete, in Python, Node, Ruby, Perl and PHP: the name before
+/// the `(`, and whether a folder goes with what is in it.
+const DELETE_CALLS: &[(&str, bool)] = &[
+    ("rmtree", true),
+    ("removedirs", true),
+    ("rmSync", true),
+    ("fs.rm", true),
+    ("promises.rm", true),
+    ("rm_rf", true),
+    ("rm_r", true),
+    ("remove_tree", true),
+    ("removeSync", true),
+    ("os.remove", false),
+    ("os.rmdir", false),
+    ("unlink", false),
+    ("unlinkSync", false),
+    ("rmdirSync", true),
+    ("File.delete", false),
+];
+
 /// The program a command runs, past what only starts it.
 fn program(words: &[String]) -> String {
     let w = shell::program_words(words);
@@ -1186,31 +1579,21 @@ fn program(words: &[String]) -> String {
 const HEADS: &[&str] = &[
     "rm", "rmdir", "unlink", "shred", "chmod", "chown", "chgrp", "truncate", "tee", "dd", "cp",
     "ln", "install", "mv", "rsync", "tar", "gtar", "bsdtar", "unzip", "find", "rimraf", "npx",
-    "bunx", "pnpx",
+    "sed", "gsed", "bunx", "pnpx",
 ];
+
+/// An interpreter whose code may stand on the line.
+fn code(head: &str) -> bool {
+    head.starts_with("python")
+        || matches!(
+            head,
+            "node" | "nodejs" | "ruby" | "perl" | "php" | "deno" | "bun"
+        )
+}
 
 /// Programs [`verb`] reads.
 const VERBS: &[&str] = &[
-    "gh",
-    "aws",
-    "gcloud",
-    "az",
-    "fly",
-    "flyctl",
-    "vercel",
-    "vc",
-    "terraform",
-    "tofu",
-    "kubectl",
-    "helm",
-    "docker",
-    "podman",
-    "dropdb",
-    "git",
-    "psql",
-    "mysql",
-    "mariadb",
-    "sqlcmd",
+    "docker", "podman", "dropdb", "git", "psql", "mysql", "mariadb", "sqlcmd",
 ];
 
 /// Programs that run SQL they are given.
@@ -1239,14 +1622,140 @@ fn sql(cmds: &[Simple], c: &Simple) -> Why {
         .and_then(|h| destroys("a database", &h))
 }
 
+/// Command line tools of a server, a cloud or what is deployed to one: a
+/// command of theirs whose own words hold one of [`DESTROYS`] asks.
+const SERVICES: &[&str] = &[
+    "aws",
+    "gcloud",
+    "gsutil",
+    "bq",
+    "az",
+    "gh",
+    "glab",
+    "vercel",
+    "vc",
+    "netlify",
+    "heroku",
+    "fly",
+    "flyctl",
+    "pulumi",
+    "cdk",
+    "terraform",
+    "tofu",
+    "terragrunt",
+    "serverless",
+    "sls",
+    "wrangler",
+    "supabase",
+    "firebase",
+    "doctl",
+    "hcloud",
+    "linode-cli",
+    "railway",
+    "kubectl",
+    "helm",
+];
+const DESTROYS: &[&str] = &[
+    "delete",
+    "destroy",
+    "remove",
+    "rm",
+    "rb",
+    "purge",
+    "terminate",
+    "drop",
+];
+/// Verbs that destroy nothing: what stands after one is a name or a value.
+const HARMLESS: &[&str] = &[
+    "list", "ls", "describe", "get", "view", "show", "log", "logs", "tail", "status", "info",
+    "checkout", "create", "new", "apply", "deploy", "publish", "search", "diff", "exec", "ssh",
+    "scp", "cp", "sync", "mv", "rollout", "edit", "update", "set", "add", "plan", "preview",
+    "init", "open", "browse", "restart", "start", "stop", "scale", "download", "upload", "watch",
+    "clone", "fork", "comment", "review", "merge", "close", "reopen", "api", "invoke", "wait",
+    "dev", "login", "whoami", "validate", "fmt", "output", "import", "test", "head", "cat",
+];
+/// A tool's settings on this machine, which hold nothing of a server's.
+const LOCAL: &[(&str, &str)] = &[
+    ("helm", "repo"),
+    ("helm", "plugin"),
+    ("kubectl", "config"),
+    ("gcloud", "config"),
+    ("gcloud", "components"),
+    ("gh", "alias"),
+    ("gh", "extension"),
+    ("gh", "config"),
+    ("az", "extension"),
+    ("az", "config"),
+];
+
+/// The first word of a service tool's own that destroys, with those before
+/// it: `s3api delete-bucket`, `sites:delete`.
+fn service_verb(program: &str, args: &[String]) -> Option<String> {
+    let split =
+        |w: &str| -> Vec<String> { w.split(['-', ':', '_', ' ']).flat_map(name_words).collect() };
+    let bad = |w: &str| split(w).iter().any(|p| DESTROYS.contains(&p.as_str()));
+    // Options that take no value, before or among the words.
+    let alone = |a: &str| {
+        a.starts_with("--no-")
+            || matches!(
+                a,
+                "--debug"
+                    | "--yes"
+                    | "-y"
+                    | "--quiet"
+                    | "-q"
+                    | "--json"
+                    | "--verbose"
+                    | "-v"
+                    | "--force"
+                    | "-f"
+            )
+    };
+    let mut path: Vec<&str> = Vec::new();
+    let mut i = 0;
+    while i < args.len() {
+        let a = args[i].as_str();
+        i += 1;
+        if a.starts_with('-') {
+            let value = args.get(i).filter(|v| !v.starts_with('-') && !bad(v));
+            i += usize::from(!a.contains('=') && !alone(a) && value.is_some());
+            continue;
+        }
+        if a.contains(['/', '.', '=', '$', ' ']) {
+            return None;
+        }
+        if path.is_empty() && LOCAL.contains(&(program, a)) {
+            return None;
+        }
+        path.push(a);
+        if bad(a) {
+            return Some(path.join(" "));
+        }
+        let first = path.len() == 1;
+        // `heroku run <command>`; `gh run` and `gcloud run` are things.
+        let runs = a == "run" && (!first || matches!(program, "heroku" | "railway"));
+        let words = split(a);
+        let verb = words.first().map(String::as_str).unwrap_or("");
+        // aws has a service named `logs`; its verbs are second.
+        let harmless =
+            (HARMLESS.contains(&verb) || HARMLESS.contains(&a)) && !(program == "aws" && first);
+        // `netlify api deleteSite`.
+        let names = program == "netlify" && a == "api";
+        if (runs || harmless) && !names || (program == "aws" && path.len() == 2) {
+            return None;
+        }
+    }
+    None
+}
+
 /// A verb that destroys what a server or a repository keeps (the design's
 /// section 5). Read at each tool's own source or reference on 22 Dec 2026:
 /// gh (`repo/delete`, `api`'s `-X`), aws-cli (`s3 rb`, `--recursive`), azure-cli
 /// (`... delete`), flyctl (`apps/destroy.go` and its aliases), OpenTofu
 /// (`destroy`) and Terraform's `apply -destroy`, kubectl (`delete`), Helm
 /// (`uninstall.go`: del, delete, un), Docker (`system prune`, `volume rm`),
-/// PostgreSQL (`dropdb`), git (git-push). Not read: gcloud's `delete` and
-/// Vercel's `remove`.
+/// PostgreSQL (`dropdb`), git (git-push). Every other tool of [`SERVICES`] is
+/// held to its words ([`service_verb`]), not to its reference.
 fn verb(w: &[String]) -> Why {
     let head = command_base(w.first()?).to_ascii_lowercase();
     let args = &w[1..];
@@ -1255,15 +1764,20 @@ fn verb(w: &[String]) -> Why {
         .map(String::as_str)
         .filter(|a| !a.starts_with('-'))
         .collect();
+    // Help and a version are only printed, a dry run only told.
+    let told = |a: &String| {
+        matches!(a.as_str(), "--help" | "--version" | "-help" | "--dryrun")
+            || a.starts_with("--dry-run")
+    };
+    if head != "git" && (args.iter().any(told) || plain.last() == Some(&"help")) {
+        return None;
+    }
     let at = |i: usize| plain.get(i).copied().unwrap_or("");
-    // A value of an option before the verb moves it one place.
-    let early = |v: &[&str]| plain.iter().take(5).any(|p| v.contains(p));
     let pair = |a: &str, b: &[&str]| plain.windows(2).any(|p| p[0] == a && b.contains(&p[1]));
     let flag = |f: &str| {
         args.iter()
             .any(|a| a == f || a.starts_with(&format!("{f}=")))
     };
-    let dry = args.iter().any(|a| a.starts_with("--dry-run"));
     let short = match head.as_str() {
         "flyctl" => "fly",
         "vc" => "vercel",
@@ -1271,8 +1785,7 @@ fn verb(w: &[String]) -> Why {
     };
     let named = |v: &str| destroys("what a service keeps", &format!("{short} {v}"));
     match short {
-        "gh" if at(0) == "repo" && at(1) == "delete" => named("repo delete"),
-        "gh" if at(0) == "api" => {
+        "gh" | "glab" if at(0) == "api" => {
             let method = args.iter().zip(args.iter().skip(1)).any(|(f, v)| {
                 matches!(f.as_str(), "-X" | "--method") && v.eq_ignore_ascii_case("delete")
             });
@@ -1282,58 +1795,30 @@ fn verb(w: &[String]) -> Why {
             });
             (method || glued).then(|| named("api -X DELETE")).flatten()
         }
-        "aws" => {
-            if pair("s3", &["rb"]) {
-                named("s3 rb")
-            } else if pair("s3", &["rm"]) && flag("--recursive") {
-                named("s3 rm --recursive")
-            } else {
-                plain
-                    .iter()
-                    .take(5)
-                    .find(|p| p.starts_with("delete-") || p.starts_with("terminate-"))
-                    .and_then(|p| named(p))
-            }
+        "aws" if pair("s3", &["rm"]) => {
+            // One object by its key goes alone.
+            let bucket = plain.iter().any(|p| {
+                p.strip_prefix("s3://")
+                    .is_some_and(|b| !b.trim_end_matches('/').contains('/'))
+            });
+            (bucket || flag("--recursive"))
+                .then(|| named("s3 rm"))
+                .flatten()
         }
-        // The verb ends the command's own words; a name after an option is
-        // a value.
-        "gcloud" | "az" => args[options(args)..]
-            .iter()
-            .take_while(|a| !a.starts_with('-'))
-            .any(|a| a == "delete")
-            .then(|| named("delete"))
-            .flatten(),
-        "fly" if early(&["destroy"]) => named("destroy"),
-        "fly" if pair("apps", &["delete", "remove", "rm"]) => named("apps destroy"),
-        "vercel" if matches!(at(0), "remove" | "rm") => named("remove"),
-        "terraform" | "tofu" if at(0) == "destroy" => named("destroy"),
-        "terraform" | "tofu" if at(0) == "apply" && (flag("-destroy") || flag("--destroy")) => {
+        "aws" if pair("s3", &["sync"]) && flag("--delete") => named("s3 sync --delete"),
+        "terraform" | "tofu" | "terragrunt"
+            if at(0) == "apply" && (flag("-destroy") || flag("--destroy")) =>
+        {
             named("apply -destroy")
         }
-        "kubectl"
-            if !dry && early(&["delete"]) && !matches!(at(0), "get" | "describe" | "logs") =>
-        {
-            named("delete")
-        }
-        "helm" if !dry && matches!(at(0), "uninstall" | "delete" | "del" | "un") => {
-            named("uninstall")
-        }
+        "helm" if matches!(at(0), "uninstall" | "del" | "un") => named("uninstall"),
         "docker" | "podman" if pair("system", &["prune"]) => named("system prune"),
         "docker" | "podman" if pair("volume", &["rm", "remove", "prune"]) => named("volume rm"),
         "dropdb" => destroys("a database", "dropdb"),
         "git" => push(args),
+        _ if SERVICES.contains(&head.as_str()) => service_verb(short, args).and_then(|v| named(&v)),
         _ => None,
     }
-}
-
-/// How many words a program's leading options take, each with its value.
-fn options(args: &[String]) -> usize {
-    let mut i = 0;
-    while args.get(i).is_some_and(|a| a.starts_with('-')) {
-        let apart = !args[i].contains('=') && args.get(i + 1).is_some_and(|v| !v.starts_with('-'));
-        i += 1 + usize::from(apart);
-    }
-    i.min(args.len())
 }
 
 /// A push that drops commits or a branch on the other side (git-push): not
@@ -1454,7 +1939,13 @@ mod tests {
         }
         let d = Destroys::new(&OpenCtx::default());
         for t in ["", "é", "a__", "__", "ABCDé", "x:/", "c:"] {
-            d.in_tool(t, &[t.to_string()]);
+            let ctx = OpenCtx {
+                written: Some(vec![t.to_string()]),
+                moved: vec![t.to_string()],
+                ..OpenCtx::default()
+            };
+            d.in_tool(t, &ctx);
+            d.in_code(&format!("rmtree({t}"), "python", &scope(""));
             d.in_powershell(&format!("rm -r {t}"));
         }
     }

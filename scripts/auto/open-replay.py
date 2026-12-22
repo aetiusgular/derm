@@ -860,6 +860,7 @@ scp sftp rsync dig nslookup host openssl psql pg_dump pg_restore mysql mysqldump
 podman aws gcloud gsutil az gh glab npm pnpm yarn twine cargo mail mailx mutt sendmail msmtp swaks rclone git iwr irm
 invoke-webrequest invoke-restmethod start-bitstransfer
 ssh-copy-id mosh grpcurl ping ping6 nmap sqlcmd clickhouse-client heroku vercel vc fly flyctl netlify wrangler firebase supabase kubectl helm terraform tofu
+terragrunt bq pulumi cdk serverless sls doctl hcloud linode-cli railway gem
 """.split())
 # Of those, the ones that are seldom anything but the program.
 PLAIN_NETWORK = frozenset("curl wget wget2 aria2c nc ncat netcat socat telnet lftp ssh scp sftp rsync nslookup".split())

@@ -166,7 +166,30 @@ pub fn context(call: &GateCall, normalized: &str, env: &Env) -> OpenCtx {
         folders: call.folders.iter().map(|f| text(f)).collect(),
         written: Some(written(normalized, &call.harness, &call.tool_input)),
         named: Some(named(normalized, &call.tool_input)),
+        moved: under(
+            &call.tool_input,
+            &["source", "from", "src", "old", "origin"],
+        ),
+        statements: if normalized.contains("search") {
+            Vec::new()
+        } else {
+            under(
+                &call.tool_input,
+                &["sql", "query", "queries", "statement", "statements"],
+            )
+        },
     }
+}
+
+/// The strings that stand under a key with one of `words` in its name.
+fn under(input: &Value, words: &[&str]) -> Vec<String> {
+    let mut out = Vec::new();
+    each(input, &mut |k, v| {
+        if key_words(k).iter().any(|w| words.contains(&w.as_str())) {
+            out.push(v.to_string());
+        }
+    });
+    out
 }
 
 /// The folder the call runs in, where its harness or its input says.
@@ -277,11 +300,14 @@ fn could_be_a_path(key: &str, value: &str) -> bool {
     if path_key(key) || code_key(key) || !value.contains(char::is_whitespace) {
         return true;
     }
+    if text_key(key) {
+        return false;
+    }
     let starts = ["/", "~/", "./", "../", "$HOME", "${HOME}", "file:"];
     !value.contains('\n')
         && value.len() <= MAX_PATH
         && (starts.iter().any(|s| value.starts_with(s))
-            || (!text_key(key) && !prose(value) && value.contains(['/', '\\'])))
+            || (!prose(value) && value.contains(['/', '\\'])))
 }
 
 /// The paths a tool that is no shell names, to read or to write; for one
@@ -387,6 +413,13 @@ fn text_key(k: &str) -> bool {
         "question",
         "reason",
         "plan",
+        "detail",
+        "markdown",
+        "thought",
+        "html",
+        "instruction",
+        "answer",
+        "reply",
     ]
     .iter()
     .any(|w| k.contains(w))

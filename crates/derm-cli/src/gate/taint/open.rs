@@ -185,6 +185,17 @@ const NET: &[&str] = &[
     "helm",
     "terraform",
     "tofu",
+    "terragrunt",
+    "bq",
+    "pulumi",
+    "cdk",
+    "serverless",
+    "sls",
+    "doctl",
+    "hcloud",
+    "linode-cli",
+    "railway",
+    "gem",
 ];
 
 /// Tools whose host is their provider's, or their own setting's: one host by
@@ -199,7 +210,14 @@ fn provider(head: &str) -> Option<&'static str> {
         "firebase" => "firebase.google.com",
         "supabase" => "supabase.com",
         "kubectl" | "helm" => "the cluster kubectl is set to",
-        "terraform" | "tofu" => "the providers terraform is set to",
+        "bq" => "googleapis.com",
+        "cdk" | "serverless" | "sls" => "amazonaws.com",
+        "pulumi" => "pulumi.com",
+        "doctl" => "digitalocean.com",
+        "hcloud" => "hetzner.cloud",
+        "linode-cli" => "linode.com",
+        "railway" => "railway.com",
+        "terraform" | "tofu" | "terragrunt" => "the providers terraform is set to",
         _ => return None,
     })
 }
@@ -372,6 +390,8 @@ fn by_its_own_words(c: &[String]) -> Option<(Vec<String>, bool)> {
         "glab" if matches!(first, "" | "config" | "help") => nothing,
         "glab" => at("gitlab.com"),
         "npm" | "pnpm" | "yarn" if has("publish") => at("registry.npmjs.org"),
+        "gem" if has("push") => at("rubygems.org"),
+        "gem" => nothing,
         "twine" if has("upload") => at("upload.pypi.org"),
         "cargo" if has("publish") => at("crates.io"),
         "npm" | "pnpm" | "yarn" | "twine" | "cargo" => nothing,
