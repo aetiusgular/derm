@@ -14,18 +14,27 @@
 //! 1. secret material ([`secrets`]) and cloud metadata addresses;
 //! 3. a command that destroys (`crate::destructive`), and one whose operand
 //!    cannot be read beside a program that destroys ([`Run::steps`]);
-//! 4. derm itself;
+//! 4. derm itself, a home or a folder above one changed as a whole among it;
 //! 5. a write to a file that runs later ([`later`]).
+//!
+//! A path is judged from the folder the call runs in and those its line goes
+//! into ([`places`]). Text the shell only writes down or passes on as a
+//! message ([`shell::without_carried`]) is recorded, not judged. Where derm
+//! stopped reading at a limit of its own ([`crate::bound`]) it asks.
 //!
 //! Row 2 (a new host after a secret read) is the gate's, which keeps the
 //! chat's state (`derm-cli`'s `gate/taint/open.rs`).
 
 pub mod later;
+pub mod places;
 pub mod secrets;
 pub mod shell;
 
 use std::cell::RefCell;
 
+use places::Places;
+
+use crate::bound;
 use crate::policy::{
     self, char_fold_hides, decision, names_control_path, names_entry, Action, Call, Decision,
     OwnPaths, PolicyFile, Step, CONTROL_PATHS, DERM_CONTROL_PATHS, METADATA_ADDRESSES,
@@ -39,12 +48,17 @@ pub struct OpenCtx {
     pub cwd: Option<String>,
     /// The person's home.
     pub home: Option<String>,
+    /// Every other name a home has: a link's target, the user record's.
+    pub homes: Vec<String>,
     /// The chat's folders.
     pub folders: Vec<String>,
     /// The paths a file or MCP tool's input names as written, empty for a
     /// tool that only reads. `None`: unknown, and the whole input counts as
     /// one. Not read for a shell tool.
     pub written: Option<Vec<String>>,
+    /// The paths a file or MCP tool's input names, to read or to write, and
+    /// not the text it carries. `None`: unknown, and the whole input counts.
+    pub named: Option<Vec<String>>,
 }
 
 /// The open mode's answer, and what every other step found that would have
@@ -61,7 +75,12 @@ pub fn evaluate_open(policy: &PolicyFile, call: &Call, ctx: &OpenCtx) -> OpenDec
         ctx,
         recorded: RefCell::new(Vec::new()),
     };
+    let before = bound::is_hit();
+    bound::clear();
     let decision = policy::evaluate_in(policy, call, Some(&run));
+    if before {
+        bound::hit();
+    }
     OpenDecision {
         decision,
         recorded: run.recorded.into_inner(),
@@ -77,9 +96,26 @@ pub(crate) struct Run<'a> {
 /// Strings read as commands of their own, at most.
 const MAX_STRINGS: usize = 256;
 
-/// Opening parentheses in text searched for a program read from input, at
-/// most.
-const MAX_GROUPS: usize = 2000;
+/// Groups open at once in text searched for a program read from input, at
+/// most: that search's time grows with their square.
+const MAX_GROUPS: usize = 500;
+
+/// Bytes of shell text read, at most; past it the open mode asks.
+const MAX_TEXT: usize = 512 * 1024;
+
+/// The most `(` open at once, quotes not looked at.
+fn groups(text: &str) -> usize {
+    let (mut now, mut most) = (0usize, 0);
+    for b in text.bytes() {
+        match b {
+            b'(' => now += 1,
+            b')' => now = now.saturating_sub(1),
+            _ => {}
+        }
+        most = most.max(now);
+    }
+    most
+}
 
 /// `texts` as every list is matched against them (section 4, step 7).
 pub fn readings(folded: &str) -> Vec<String> {
@@ -105,6 +141,9 @@ impl Found<'_> {
     }
 }
 
+/// Why the open mode asks about text it did not read whole.
+pub const PAST: &str = "more than derm reads in one call";
+
 impl Run<'_> {
     /// Something that would have asked, and does not here.
     pub(crate) fn record(&self, why: &str) {
@@ -127,6 +166,56 @@ impl Run<'_> {
         raw: &str,
         reason: String,
     ) -> Decision {
+        let shell = SHELL_TOOLS.contains(&normalized);
+        if shell && raw.len() > MAX_TEXT {
+            return decision(normalized, Action::Ask, Step::SecretPath, PAST.to_string());
+        }
+        let judged = if shell && !escaped {
+            shell::without_carried(raw)
+        } else {
+            raw.to_string()
+        };
+        if judged == raw {
+            return self.read_steps(own, normalized, folded, plain, escaped, raw, reason);
+        }
+        // What the whole text would have asked is recorded.
+        let whole = Run {
+            ctx: self.ctx,
+            recorded: RefCell::new(Vec::new()),
+        };
+        let folded_judged = policy::fold_text(&judged);
+        let d = self.read_steps(
+            own,
+            normalized,
+            &folded_judged,
+            plain,
+            false,
+            &judged,
+            reason,
+        );
+        let all = whole.read_steps(own, normalized, folded, plain, false, raw, String::new());
+        if all.action != Action::Allow {
+            whole.record(&all.reason);
+        }
+        for why in whole.recorded.into_inner() {
+            if why != d.reason {
+                self.record(&why);
+            }
+        }
+        d
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn read_steps(
+        &self,
+        own: &OwnPaths,
+        normalized: &str,
+        folded: &str,
+        plain: bool,
+        escaped: bool,
+        raw: &str,
+        reason: String,
+    ) -> Decision {
         let mut found = Found {
             normalized,
             run: self,
@@ -134,7 +223,7 @@ impl Run<'_> {
         };
         let shell = SHELL_TOOLS.contains(&normalized);
         let powershell = POWERSHELL_TOOLS.contains(&normalized);
-        let texts = readings(folded);
+        let mut texts = readings(folded);
         let mut read = if shell {
             shell::read(folded)
         } else {
@@ -143,10 +232,19 @@ impl Run<'_> {
         // A character the fold made a quote or a blank splits the folded text
         // where bash does not.
         read.sure &= !escaped && char_fold_hides(raw).is_none();
+        // The words as the shell joins them (`.en\\v`).
+        if shell && folded.contains('\\') {
+            let words = |c: &shell::Simple| [&c.words[..], &c.outs, &c.ins].concat().join("\n");
+            let joined: Vec<String> = read.cmds.iter().map(words).collect();
+            texts.push(joined.join("\n"));
+        }
+        let places = Places::new(self.ctx);
+        let fold = |v: &[String]| v.iter().map(|p| policy::fold_text(p)).collect::<Vec<_>>();
+        let paths = self.ctx.named.as_deref().map(fold);
         let later = if shell {
             later::in_shell(folded, &texts, &read, self.ctx, powershell)
         } else {
-            later::in_paths(&texts, self.ctx.written.as_deref())
+            later::in_paths(&texts, self.ctx)
         };
 
         // 7a: control files. derm's own are kept wherever they are named;
@@ -167,6 +265,40 @@ impl Run<'_> {
                 true,
                 Step::ControlPath(".derm/"),
                 format!("input names a control file (your policy, {path})"),
+            );
+        }
+
+        // The same from the folder the call runs in, and a home changed whole.
+        let own_below = |p: &str| {
+            places.paths(p).iter().any(|(_, whole)| {
+                let named = |e: &&str| names_control_path(whole, e);
+                DERM_CONTROL_PATHS.iter().any(named) || own.named_in(whole).is_some()
+            })
+        };
+        let reached = if shell {
+            let words = read
+                .cmds
+                .iter()
+                .flat_map(|c| [&c.words[..], &c.outs, &c.ins].concat());
+            words.collect::<Vec<_>>().iter().any(|w| own_below(w))
+        } else {
+            paths.iter().flatten().any(|p| own_below(p))
+        };
+        if reached {
+            found.hit(
+                true,
+                Step::ControlPath(".derm/"),
+                "input names a control file (.derm/, from the folder it runs in)".to_string(),
+            );
+        }
+        let parent = shell
+            .then(|| later::changes_derms_parent(&read, self.ctx))
+            .flatten();
+        if let Some((program, false)) = &parent {
+            found.hit(
+                true,
+                Step::ControlPath(".derm/"),
+                format!("command changes a folder that holds a control file (.derm/): `{program}`"),
             );
         }
 
@@ -232,11 +364,19 @@ impl Run<'_> {
             }
         }
 
-        // 7d: secret material, whether read or only named, files that run
-        // later, metadata addresses.
-        if let Some(entry) = secrets::named(&texts) {
+        // 7d: secret material a call opens, files that run later, metadata
+        // addresses. A secret only mentioned is recorded.
+        let opened = if shell {
+            secrets::in_shell(&texts, &read, self.ctx, &|_| false).map(|o| o.entry)
+        } else {
+            match &paths {
+                Some(paths) => paths.iter().find_map(|p| secrets::path_named(p, &places)),
+                None => secrets::named(&texts),
+            }
+        };
+        if let Some(entry) = opened.or_else(|| secrets::named(&texts)) {
             found.hit(
-                true,
+                opened.is_some(),
                 Step::SecretPath,
                 format!("input names a secret path ({entry})"),
             );
@@ -251,7 +391,17 @@ impl Run<'_> {
                 format!("command prints a sign-in token: `{command}`"),
             );
         }
-        for entry in policy::RUNS_LATER_PATHS {
+        if let Some(command) = shell.then(|| later::installs_one(&read.cmds)).flatten() {
+            found.hit(
+                true,
+                Step::RunsLaterPath,
+                format!("command writes a file that runs later: `{command}`"),
+            );
+        }
+        for entry in policy::RUNS_LATER_PATHS
+            .iter()
+            .chain(later::OPEN_RUNS_LATER)
+        {
             if texts.iter().any(|t| names_entry(t, entry)) || later.kept.contains(entry) {
                 found.hit(
                     later.kept.contains(entry),
@@ -262,7 +412,9 @@ impl Run<'_> {
         }
         // A control file only a folder the line went into names.
         for entry in later.kept.iter().filter(|e| {
-            !policy::RUNS_LATER_PATHS.contains(e) && !texts.iter().any(|t| names_control_path(t, e))
+            !policy::RUNS_LATER_PATHS.contains(e)
+                && !later::OPEN_RUNS_LATER.contains(e)
+                && !texts.iter().any(|t| names_control_path(t, e))
         }) {
             found.hit(
                 true,
@@ -282,16 +434,8 @@ impl Run<'_> {
         }
         if shell {
             let mut runs_text = false;
-            // That step's time grows with the square of the groups it is in.
-            // The other presets ask before it; here it would hold the call.
-            if folded.matches('(').count() > MAX_GROUPS {
-                unread = true;
-                runs_text = true;
-                found.hit(
-                    false,
-                    Step::ProgramFromInput,
-                    "more groups than derm looks for a program read from input in".to_string(),
-                );
+            if groups(folded) > MAX_GROUPS {
+                bound::hit();
             } else if let Some(program) = crate::command::stdin_program(folded) {
                 unread = true;
                 runs_text = true;
@@ -319,7 +463,17 @@ impl Run<'_> {
                 strings_of(&read.cmds, 0, &mut inside);
             }
             let whole = std::iter::once(folded).chain(inside.iter().map(String::as_str));
-            if let Some(why) = whole.clone().find_map(crate::destructive::destructive) {
+            let home = || match &parent {
+                Some((p, true)) => Some(format!(
+                    "command changes a home folder or one above it: `{p}`"
+                )),
+                _ => None,
+            };
+            if let Some(why) = whole
+                .clone()
+                .find_map(crate::destructive::destructive)
+                .or_else(home)
+            {
                 found.hit(true, Step::Destructive, why);
             } else if unread {
                 let program = if powershell {
@@ -332,6 +486,8 @@ impl Run<'_> {
                         .or_else(by_name)
                         .or_else(|| {
                             let unknown = |w: &String| {
+                                // A name below home is known.
+                                let w = w.strip_prefix("~/").unwrap_or(w);
                                 // bash's network files are row 2's.
                                 !w.starts_with("/dev/tcp/")
                                     && !w.starts_with("/dev/udp/")
@@ -352,6 +508,9 @@ impl Run<'_> {
                 }
             }
         }
+        if bound::is_hit() {
+            found.hit(true, Step::SecretPath, PAST.to_string());
+        }
         match found.kept {
             Some(d) => d,
             None => decision(normalized, Action::Allow, Step::ToolRule, reason),
@@ -362,8 +521,8 @@ impl Run<'_> {
 /// Every word that holds more than one, and those inside it, four deep.
 fn strings_of(cmds: &[shell::Simple], depth: usize, out: &mut Vec<String>) {
     for w in cmds.iter().flat_map(|c| &c.words) {
-        // Past this many the rest is on the line for the word search.
         if out.len() >= MAX_STRINGS {
+            bound::hit();
             return;
         }
         if w.contains(char::is_whitespace) && !out.contains(w) {
@@ -380,7 +539,9 @@ fn strings_of(cmds: &[shell::Simple], depth: usize, out: &mut Vec<String>) {
 /// `destructive.rs`. `find`, `rsync` and `tar` only in the forms that write.
 fn destroys(text: &str) -> Option<String> {
     use crate::destructive::{CHANGE, COPY, DISK};
-    let mut heads: Vec<&str> = vec!["kill", "dd", "mv", "find", "rsync", "tar", "bsdtar"];
+    let mut heads: Vec<&str> = vec![
+        "kill", "dd", "mv", "find", "rsync", "tar", "bsdtar", "unzip", "git",
+    ];
     heads.extend(CHANGE);
     heads.extend(COPY);
     heads.extend(DISK);
@@ -397,6 +558,7 @@ fn destroys(text: &str) -> Option<String> {
                                 heads.contains(&b) || w.contains(' ')
                             }))
                 }
+                "git" => c.get(1).is_some_and(|w| w == "clean"),
                 "rsync" => has(&|w| w.starts_with("--del") || w.starts_with("--remove")),
                 _ => true,
             }

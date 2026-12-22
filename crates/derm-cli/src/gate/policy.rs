@@ -307,8 +307,10 @@ pub(crate) fn load_for_hook(
         )
     };
     policy.own_paths = own_paths(&path, &home);
+    let linked = std::fs::symlink_metadata(&path).is_ok_and(|m| m.file_type().is_symlink());
     policy.open = set.is_none()
         && problem.is_none()
+        && !linked
         && !inside_derm(&home, cwd)
         && mode_is_open(&home, &|uid| derm_core::owner::owned_by_trusted(uid));
     ask_inside(&mut policy, &home, cwd);

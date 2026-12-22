@@ -38,8 +38,11 @@ struct Reach {
     /// What the other presets' rules read.
     today: Facts,
     secret: bool,
-    /// Hosts off this machine.
+    /// Hosts off this machine it reaches, or may.
     hosts: Vec<String>,
+    /// Those a program or a tool's own field names: only these are known
+    /// afterwards. One in a text is not reached.
+    known: Vec<String>,
     /// A network program whose host the line does not show.
     unread: bool,
 }
@@ -48,22 +51,45 @@ impl Reach {
     fn of(call: &GateCall, normalized: &str, env: &Env, cwd: &Path) -> Reach {
         let today = facts::of_each(normalized, &call.tool_input, cwd, &env.homes());
         let mut hosts = today.hosts.clone();
+        let mut known = Vec::new();
         let mut unread = false;
         if is_shell_tool(normalized) {
             let raw = decode_escapes(&shell_text(normalized, &call.tool_input));
-            let (more, not_shown) = reached(&raw);
-            unread = not_shown;
-            for h in more {
-                if !hosts.contains(&h) {
-                    hosts.push(h);
+            let raw = shell::without_carried(&raw);
+            (known, unread) = reached(&raw);
+            let read = shell::read(&raw);
+            if read.sure {
+                let mut judged = String::new();
+                for c in read.cmds.iter().filter(|c| !c.comment) {
+                    let text_only = shell::carried(&c.words);
+                    let words = c.words.iter().zip(text_only).filter(|(_, t)| !t);
+                    for w in words.map(|(w, _)| w).chain(&c.outs).chain(&c.ins) {
+                        judged.push_str(w);
+                        judged.push(' ');
+                    }
                 }
+                let named = hosts::url_hosts(&judged);
+                let printed = hosts::url_hosts(&raw);
+                hosts.retain(|h| named.contains(h) || !printed.contains(h));
             }
+        } else if facts::WRITERS.contains(&normalized) {
+            hosts.clear();
+        } else {
+            known = named_hosts(&call.tool_input);
         }
-        hosts.retain(|h| !local_host(h));
+        hosts.extend(known.iter().cloned());
+        let tidy = |v: &mut Vec<String>| {
+            v.retain(|h| !local_host(h));
+            v.sort();
+            v.dedup();
+        };
+        tidy(&mut hosts);
+        tidy(&mut known);
         Reach {
             today,
-            secret: reads_a_secret(call, normalized, env),
+            secret: reads_a_secret(call, normalized, env) || derm_core::bound::is_hit(),
             hosts,
+            known,
             unread,
         }
     }
@@ -75,10 +101,226 @@ impl Reach {
 
 /// Programs that reach a host their operands name.
 const NET: &[&str] = &[
-    "curl", "wget", "wget2", "aria2c", "http", "https", "httpie", "xh", "lynx", "w3m", "links",
-    "elinks", "nc", "ncat", "netcat", "socat", "telnet", "ftp", "lftp", "tftp", "ssh", "autossh",
-    "scp", "sftp", "rsync", "dig", "nslookup", "host",
+    "curl",
+    "wget",
+    "wget2",
+    "aria2c",
+    "http",
+    "https",
+    "httpie",
+    "xh",
+    "lynx",
+    "w3m",
+    "links",
+    "elinks",
+    "nc",
+    "ncat",
+    "netcat",
+    "socat",
+    "telnet",
+    "ftp",
+    "lftp",
+    "tftp",
+    "ssh",
+    "autossh",
+    "scp",
+    "sftp",
+    "rsync",
+    "dig",
+    "nslookup",
+    "host",
+    "openssl",
+    "psql",
+    "pg_dump",
+    "pg_restore",
+    "mysql",
+    "mysqldump",
+    "mariadb",
+    "redis-cli",
+    "mongosh",
+    "mongo",
+    "docker",
+    "podman",
+    "aws",
+    "gcloud",
+    "gsutil",
+    "az",
+    "gh",
+    "glab",
+    "npm",
+    "pnpm",
+    "yarn",
+    "twine",
+    "cargo",
+    "mail",
+    "mailx",
+    "mutt",
+    "sendmail",
+    "msmtp",
+    "swaks",
+    "rclone",
+    "git",
+    "iwr",
+    "irm",
+    "invoke-webrequest",
+    "invoke-restmethod",
+    "start-bitstransfer",
 ];
+
+/// A field of a tool that names the host it reaches.
+fn named_hosts(input: &serde_json::Value) -> Vec<String> {
+    let mut out = Vec::new();
+    crate::gate::open::each(input, &mut |k, v| {
+        let k = k.to_ascii_lowercase();
+        let url = ["url", "uri", "href", "link"].iter().any(|w| k.contains(w));
+        let host = ["host", "server", "domain", "endpoint", "address", "remote"]
+            .iter()
+            .any(|w| k.contains(w));
+        if url || host {
+            out.extend(hosts::url_hosts(v));
+        }
+        if host && !v.contains("://") {
+            out.extend(hosts::host_word(v));
+        }
+    });
+    out
+}
+
+/// A program whose host is no plain operand: its hosts, whether one is not
+/// shown, or `None` when it is read as the others are.
+fn by_its_own_words(c: &[String]) -> Option<(Vec<String>, bool)> {
+    let low: Vec<String> = c.iter().map(|w| fold_text(w)).collect();
+    let plain: Vec<&str> = low[1..]
+        .iter()
+        .map(String::as_str)
+        .filter(|w| !w.starts_with('-'))
+        .collect();
+    let has = |w: &str| plain.contains(&w);
+    let first = plain.first().copied().unwrap_or("");
+    let nothing = Some((Vec::new(), false));
+    let at = |h: &str| Some((vec![h.to_string()], false));
+    // One named place: a host, or text that only holds it when it runs.
+    let place = |w: &str| {
+        let after = w.split_once("://").map_or(w, |(_, r)| r);
+        let after = after.split(['/', '?']).next().unwrap_or(after);
+        let after = after.rsplit('@').next().unwrap_or(after);
+        if after.contains(['$', '`']) || after.is_empty() {
+            return Some((Vec::new(), true));
+        }
+        let found = hosts::url_hosts(&format!("http://{after}"));
+        let dark = found.is_empty();
+        Some((found, dark))
+    };
+    // The value of an option, apart, after `=` or written against it.
+    let value = |names: &[&str]| {
+        low.iter().enumerate().skip(1).find_map(|(i, w)| {
+            names.iter().find_map(|n| {
+                if w == n {
+                    return low.get(i + 1).cloned();
+                }
+                let rest = w.strip_prefix(n)?;
+                match rest.strip_prefix('=') {
+                    Some(v) => Some(v.to_string()),
+                    None => (!n.starts_with("--")).then(|| rest.to_string()),
+                }
+            })
+        })
+    };
+    match low[0].as_str() {
+        "openssl" if !has("s_client") => nothing,
+        "openssl" => match value(&["-connect", "-host"]) {
+            Some(v) => place(&v),
+            None => Some((Vec::new(), true)),
+        },
+        "psql" | "pg_dump" | "pg_restore" | "mysql" | "mysqldump" | "mariadb" | "redis-cli"
+        | "mongosh" | "mongo" => {
+            let named = value(&["--host", "-h", "-u"]).filter(|v| {
+                low.iter()
+                    .any(|w| w.starts_with("-h") || w.starts_with("--host") || v.contains("://"))
+            });
+            let url = plain
+                .iter()
+                .find(|w| w.contains("://") || w.contains("host="));
+            // `psql "$DATABASE_URL"`: the first operand may be a whole address.
+            let unknown = plain.first().filter(|w| w.starts_with('$'));
+            match (named, url, unknown) {
+                (Some(v), ..) => {
+                    let host = value(&["--host", "-h"]).unwrap_or(v);
+                    place(&host)
+                }
+                (_, Some(u), _) => match u.split_once("host=") {
+                    Some((_, r)) => place(r.split([' ', '&']).next().unwrap_or(r)),
+                    None => place(u),
+                },
+                (_, _, Some(_)) => Some((Vec::new(), true)),
+                _ => nothing,
+            }
+        }
+        "docker" | "podman" => {
+            if !matches!(first, "push" | "pull" | "login") {
+                return nothing;
+            }
+            match plain.get(1) {
+                Some(i) if i.starts_with(['$', '`']) => Some((Vec::new(), true)),
+                Some(i) => {
+                    let head = i.split('/').next().unwrap_or(i);
+                    let registry =
+                        head.contains(['.', ':']) && (i.contains('/') || first == "login");
+                    if registry {
+                        place(head)
+                    } else {
+                        at("docker.io")
+                    }
+                }
+                None => at("docker.io"),
+            }
+        }
+        "aws" if matches!(first, "" | "configure" | "help") => nothing,
+        "aws" => match value(&["--endpoint-url"]) {
+            Some(v) => place(&v),
+            None => at("amazonaws.com"),
+        },
+        "gcloud" if matches!(first, "" | "config" | "info" | "version") => nothing,
+        "gcloud" | "gsutil" => at("googleapis.com"),
+        "az" if matches!(first, "" | "config" | "version") => nothing,
+        "az" => at("management.azure.com"),
+        "gh" if matches!(
+            first,
+            "" | "config" | "help" | "alias" | "extension" | "completion"
+        ) =>
+        {
+            nothing
+        }
+        "gh" => at("github.com"),
+        "glab" if matches!(first, "" | "config" | "help") => nothing,
+        "glab" => at("gitlab.com"),
+        "npm" | "pnpm" | "yarn" if has("publish") => at("registry.npmjs.org"),
+        "twine" if has("upload") => at("upload.pypi.org"),
+        "cargo" if has("publish") => at("crates.io"),
+        "npm" | "pnpm" | "yarn" | "twine" | "cargo" => nothing,
+        "mail" | "mailx" | "mutt" | "sendmail" | "msmtp" | "swaks" => Some((Vec::new(), true)),
+        "rclone" if matches!(first, "" | "config" | "version" | "listremotes") => nothing,
+        "rclone" => Some((Vec::new(), true)),
+        "git" => {
+            let reaches = ["clone", "fetch", "pull", "push", "ls-remote"];
+            let urls = plain
+                .iter()
+                .skip(1)
+                .filter(|w| w.contains(':') || w.contains('@'));
+            let found =
+                urls.flat_map(|w| hosts::host_word(w).into_iter().chain(hosts::url_hosts(w)));
+            Some((
+                if reaches.iter().any(|r| has(r)) {
+                    found.collect()
+                } else {
+                    Vec::new()
+                },
+                false,
+            ))
+        }
+        _ => None,
+    }
+}
 
 /// curl's options that take a value, by the letter as written (curl(1),
 /// 8.5.0): the ones the folded list ([`net_values`]) cannot tell apart.
@@ -93,13 +335,28 @@ fn reached(raw: &str) -> (Vec<String>, bool) {
     // Text derm may split wrongly, with a network program's name in it.
     if !read.sure {
         let low = fold_text(raw);
+        const PLAIN: &[&str] = &[
+            "curl", "wget", "wget2", "nc", "ncat", "netcat", "socat", "ssh", "scp", "sftp",
+        ];
         unread = low
             .split(|c: char| !(c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.')))
-            .any(|w| NET.contains(&w) && !matches!(w, "host" | "links" | "http" | "https"));
+            .any(|w| PLAIN.contains(&w));
     }
     for text in std::iter::once(raw).chain(read.nested.iter().map(String::as_str)) {
-        for c in derm_core::command::head_commands(text, NET) {
-            let (hosts, dark) = of_command(&c);
+        let mut cmds = derm_core::command::head_commands(text, NET);
+        // `pwsh -c "iwr ..."`: the words after `-c` are its text.
+        for c in derm_core::command::head_commands(text, &["pwsh", "powershell"]) {
+            let from = c.iter().position(|w| {
+                let w = w.to_ascii_lowercase();
+                w.len() > 1 && "-command".starts_with(w.as_str())
+            });
+            if let Some(i) = from {
+                let inner = c[i + 1..].join(" ");
+                cmds.extend(derm_core::command::head_commands(&inner, NET));
+            }
+        }
+        for c in cmds {
+            let (hosts, dark) = by_its_own_words(&c).unwrap_or_else(|| of_command(&c));
             found.extend(hosts);
             unread |= dark;
         }
@@ -248,6 +505,8 @@ fn hold(place: Place, env: &Env, chat: &str, cwd: &Path, asked: &[String]) -> He
             let gone = empty && has_begun(env, chat);
             let (st, store) = match state::load(&path) {
                 Ok(_) if gone => (State::unreadable(), Store::File(path)),
+                // Not a state this derm writes.
+                Ok(s) if s.v != 1 => (State::unreadable(), Store::File(path)),
                 Ok(s) => (s, Store::File(path)),
                 Err(why) => (State::unreadable(), Store::None(why)),
             };
@@ -280,12 +539,30 @@ fn here() -> PathBuf {
 }
 
 /// Row 2 for the answer so far; what it only records goes to `recorded`.
-pub fn adjust(answer: GateAnswer, call: &GateCall, env: &Env, recorded: &Recorded) -> GateAnswer {
+/// `in_time`: whether the answer is still waited for; asked once, before
+/// anything is kept.
+pub fn adjust(
+    mut answer: GateAnswer,
+    call: &GateCall,
+    env: &Env,
+    recorded: &Recorded,
+    in_time: &dyn Fn() -> bool,
+) -> GateAnswer {
+    let cwd = here();
+    let reach = Reach::of(call, &answer.normalized_tool, env, &cwd);
+    if derm_core::bound::is_hit() && answer.action == Action::Allow {
+        answer.action = Action::Ask;
+        answer.name_reason(
+            permission_of(Step::SecretPath),
+            derm_core::open::PAST.into(),
+        );
+    }
+    if !in_time() {
+        return answer;
+    }
     let Some(chat) = call.chat.as_deref().filter(|c| !c.is_empty()) else {
         return answer;
     };
-    let cwd = here();
-    let reach = Reach::of(call, &answer.normalized_tool, env, &cwd);
     let Some(place) = place(env, chat, &cwd) else {
         return answer;
     };
@@ -393,10 +670,10 @@ pub fn adjust(answer: GateAnswer, call: &GateCall, env: &Env, recorded: &Recorde
         add.written = reach.today.writes.clone();
     }
     if out.action == Action::Allow {
-        add.hosts = reach.hosts.iter().map(|h| fingerprint(h)).collect();
+        add.hosts = reach.known.iter().map(|h| fingerprint(h)).collect();
     }
-    if held.write {
-        // Written even with nothing to add; a lost state stays lost.
+    if matches!(held.store, Store::File(_)) {
+        // A lost state stays lost.
         add.unreadable |= st.unreadable;
     }
     let secret = add.marks.iter().any(|m| m.reason == "secret-read");
@@ -468,6 +745,12 @@ pub fn answered(call: &GateCall, env: &Env) {
     }
     let normalized =
         derm_core::policy::normalize_tool_name_for(&call.tool, &policy.servers, &call.harness);
+    let loaded = super::super::core::LoadedPolicy {
+        policy,
+        problem: None,
+    };
+    // Its limits are met again, for the mark.
+    super::super::open::past_a_limit(&loaded, call, env);
     let reach = Reach::of(call, &normalized, env, &cwd);
     let Some(place) = place(env, chat, &cwd) else {
         return;
@@ -477,7 +760,7 @@ pub fn answered(call: &GateCall, env: &Env) {
         v: 1,
         marks: marks(&reach, call, &normalized, &held.st),
         written: reach.today.writes.clone(),
-        hosts: reach.hosts.iter().map(|h| fingerprint(h)).collect(),
+        hosts: reach.known.iter().map(|h| fingerprint(h)).collect(),
         unreadable: held.write && held.st.unreadable,
         ..State::default()
     };

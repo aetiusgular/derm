@@ -27,17 +27,34 @@ const MAX_DEPTH: usize = 4;
 /// The text without its here-document bodies, then every body, then every
 /// body line. A text with no here-document comes back as itself, alone.
 pub fn segments(text: &str) -> Vec<String> {
-    segments_at(text, 0)
+    segments_at(text, 0, &mut Vec::new())
 }
 
-fn segments_at(text: &str, depth: usize) -> Vec<String> {
+/// One here-document of a text.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Body {
+    /// Its first character and the one after its last, by characters.
+    pub start: usize,
+    pub end: usize,
+    /// Its delimiter was quoted, so the shell expands nothing in it.
+    pub quoted: bool,
+}
+
+/// The text's own here-documents, in the order of their operators.
+pub fn bodies(text: &str) -> Vec<Body> {
+    let mut out = Vec::new();
+    segments_at(text, 0, &mut out);
+    out
+}
+
+fn segments_at(text: &str, depth: usize, places: &mut Vec<Body>) -> Vec<String> {
     let chars: Vec<char> = text.chars().collect();
     let n = chars.len();
     let mut outer = String::with_capacity(text.len());
     let mut bodies: Vec<String> = Vec::new();
     // Delimiters opened on the current line, in order, and whether `<<-`
     // strips leading tabs before the delimiter is matched.
-    let mut pending: Vec<(String, bool)> = Vec::new();
+    let mut pending: Vec<(String, bool, bool)> = Vec::new();
     let mut quote: Option<char> = None;
     // A `#` starts a comment only where a word could start.
     let mut word_start = true;
@@ -99,7 +116,8 @@ fn segments_at(text: &str, depth: usize) -> Vec<String> {
                 let (delim, end) = delimiter(&chars, j);
                 outer.extend(&chars[i..end]);
                 if !delim.is_empty() {
-                    pending.push((delim, strip));
+                    let quoted = chars[j..end].iter().any(|c| matches!(c, '\'' | '"' | '\\'));
+                    pending.push((delim, strip, quoted));
                 }
                 i = end;
                 word_start = false;
@@ -108,14 +126,17 @@ fn segments_at(text: &str, depth: usize) -> Vec<String> {
             '\n' if !pending.is_empty() => {
                 outer.push('\n');
                 i += 1;
-                for (delim, strip) in std::mem::take(&mut pending) {
+                for (delim, strip, quoted) in std::mem::take(&mut pending) {
                     let mut body = String::new();
+                    let start = i;
+                    let mut stop = n;
                     while i < n {
                         let end = chars[i..]
                             .iter()
                             .position(|c| *c == '\n')
                             .map_or(n, |p| i + p);
                         let line: String = chars[i..end].iter().collect();
+                        let from = i;
                         i = if end < n { end + 1 } else { n };
                         let cmp = if strip {
                             line.trim_start_matches('\t')
@@ -123,12 +144,18 @@ fn segments_at(text: &str, depth: usize) -> Vec<String> {
                             line.as_str()
                         };
                         if cmp == delim {
+                            stop = from;
                             break;
                         }
                         body.push_str(&line);
                         body.push('\n');
                     }
                     bodies.push(body);
+                    places.push(Body {
+                        start,
+                        end: stop,
+                        quoted,
+                    });
                 }
                 word_start = true;
                 continue;
@@ -145,7 +172,7 @@ fn segments_at(text: &str, depth: usize) -> Vec<String> {
     let mut out = vec![outer];
     for body in bodies {
         if depth < MAX_DEPTH {
-            out.extend(segments_at(&body, depth + 1));
+            out.extend(segments_at(&body, depth + 1, &mut Vec::new()));
         } else {
             out.push(body.clone());
         }

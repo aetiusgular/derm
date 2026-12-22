@@ -5,14 +5,15 @@
 //! misreading may only add an ask, so what no command accounts for is kept by
 //! the callers. Text in, no file is looked at.
 
-use crate::shell_text::segments;
+use crate::bound;
+use crate::shell_text::{bodies, segments};
 
 /// Substitutions and groups read into, at most; deeper text stays in the word
-/// that holds it.
+/// that holds it, and the open mode asks ([`bound`]).
 const MAX_DEPTH: usize = 12;
 /// Characters of substitutions kept as text of their own, at most: one inside
-/// another is kept again. Past it the reading is not sure.
-const MAX_NESTED: usize = 64 * 1024;
+/// another is kept again. Past it the open mode asks.
+const MAX_NESTED: usize = 1024 * 1024;
 
 /// One simple command.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -23,6 +24,8 @@ pub struct Simple {
     pub outs: Vec<String>,
     /// Files its redirects read (`<`, `<>`).
     pub ins: Vec<String>,
+    /// The here-documents it is given, by their place among the text's.
+    pub docs: Vec<usize>,
     /// Commands with one number are one pipeline, in order.
     pub pipeline: usize,
     /// Inside `$(...)`, backticks, `<(...)` or `>(...)`.
@@ -50,6 +53,7 @@ struct Reader {
     pipelines: usize,
     /// The size of every substitution read.
     held: usize,
+    docs: usize,
     /// A quote or a substitution ran to the end of the text.
     open: bool,
 }
@@ -128,6 +132,8 @@ impl Reader {
         self.held += text.len();
         if self.held <= MAX_NESTED {
             self.nested.push(text);
+        } else {
+            bound::hit();
         }
         self.i = (self.i + 1).min(self.chars.len());
         o.word.extend(&self.chars[from..self.i]);
@@ -140,6 +146,9 @@ impl Reader {
             self.pipelines += 1;
             self.pipelines
         });
+        if depth >= MAX_DEPTH {
+            bound::hit();
+        }
         let mut o = Open::new(first, sub);
         while let Some(ch) = self.peek(0) {
             if Some(ch) == closer {
@@ -298,7 +307,11 @@ impl Reader {
             return;
         }
         o.next = match op.as_str() {
-            "<<" | "<<-" => Next::Skip,
+            "<<" | "<<-" => {
+                o.cmd.docs.push(self.docs);
+                self.docs += 1;
+                Next::Skip
+            }
             // A here-string's text is a word of the command.
             "<<<" => Next::Word,
             "<" | "<&" => Next::In,
@@ -339,12 +352,17 @@ pub fn read(text: &str) -> Text {
             nested: Vec::new(),
             pipelines: base,
             held: 0,
+            docs: 0,
             open: false,
         };
         r.list(None, false, None, 0);
         // A closer with no opener ends nothing at the top.
         base = r.pipelines + 1;
-        open |= (r.open && n == 0) || r.held > MAX_NESTED;
+        open |= r.open && n == 0;
+        if n > 0 {
+            // A body's own operators are none of the text's.
+            r.out.iter_mut().for_each(|c| c.docs.clear());
+        }
         out.append(&mut r.out);
         nested.append(&mut r.nested);
     }
@@ -359,8 +377,249 @@ pub fn read(text: &str) -> Text {
     }
 }
 
+/// The words after the reserved ones and assignments a simple command may
+/// start with.
+pub fn program_words(words: &[String]) -> &[String] {
+    const RESERVED: &[&str] = &[
+        "if", "then", "else", "elif", "do", "while", "until", "!", "{", "time",
+    ];
+    let set = |w: &str| {
+        w.split_once('=').is_some_and(|(n, _)| {
+            !n.is_empty() && n.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+        })
+    };
+    let n = words
+        .iter()
+        .take_while(|w| RESERVED.contains(&w.as_str()) || set(w))
+        .count();
+    &words[n..]
+}
+
+/// Which of a command's words are text it carries and no path it opens: what
+/// `echo` and `printf` print, a message, the pattern of a search, the name
+/// `test` asks about.
+pub fn carried(words: &[String]) -> Vec<bool> {
+    let mut out = vec![false; words.len()];
+    let w = program_words(words);
+    let from = words.len() - w.len();
+    let mut mark = |i: usize| out[from + i] = true;
+    let head = w.first().map(String::as_str).unwrap_or("");
+    let second = w.get(1).map(String::as_str).unwrap_or("");
+    match (head, second) {
+        ("echo" | "printf", _) => (1..w.len()).for_each(mark),
+        ("git", "commit" | "tag") => {
+            for (i, x) in w.iter().enumerate().skip(2) {
+                if x.starts_with("--message=")
+                    || (x.starts_with("-m") && x.len() > 2)
+                    || is_message_flag(&w[i - 1])
+                {
+                    mark(i);
+                }
+            }
+        }
+        // A look at the file's name, not at what it holds.
+        ("test" | "[" | "[[", _) => (1..w.len()).for_each(mark),
+        ("gh", "pr" | "issue" | "release") => {
+            const TEXTS: &[&str] = &[
+                "--title",
+                "-t",
+                "--body",
+                "-b",
+                "--notes",
+                "-n",
+                "--comment",
+            ];
+            for (i, x) in w.iter().enumerate().skip(2) {
+                let glued = x.split_once('=').is_some_and(|(n, _)| TEXTS.contains(&n));
+                if glued || TEXTS.contains(&w[i - 1].as_str()) {
+                    mark(i);
+                }
+            }
+        }
+        ("grep" | "egrep" | "fgrep" | "rg", _) | ("git", "grep") => {
+            let skip = 1 + usize::from(head == "git");
+            // With one of these the pattern stands in the option.
+            let named = |x: &String| x.starts_with("--regexp") || x.starts_with("--file");
+            if !w.iter().any(named) {
+                if let Some(i) = (skip..w.len()).find(|i| !w[*i].starts_with('-')) {
+                    mark(i);
+                }
+            }
+        }
+        _ => {}
+    }
+    out
+}
+
+/// `-m`, `--message`, or short flags that end in `m` (`-am`).
+fn is_message_flag(w: &str) -> bool {
+    w == "--message" || (w.starts_with('-') && !w.starts_with("--") && w.ends_with('m'))
+}
+
+/// Programs that pass their input on and run none of it.
+const PASS_ON: &[&str] = &["cat", "tee", "sort", "head", "tail", "grep", "wc", "jq"];
+
+/// The text without the here-documents that are only text: written to a file
+/// or printed by `cat` or `tee`, or a message (`git commit -m "$(cat <<'E'
+/// ...)"`). A body the shell expands a command in, one that reaches another
+/// program, and one written to a file the line then uses stay.
+pub fn without_carried(text: &str) -> String {
+    if !text.contains("<<") {
+        return text.to_string();
+    }
+    let text = without_messages(text);
+    let places = bodies(&text);
+    if places.is_empty() {
+        return text;
+    }
+    let cmds = read(&text).cmds;
+    let own: Vec<&Simple> = cmds.iter().filter(|c| !c.docs.is_empty()).collect();
+    let group = |c: &Simple| matches!(c.words.first().map(String::as_str), Some("(" | "{"));
+    if own.iter().map(|c| c.docs.len()).sum::<usize>() != places.len() {
+        return text;
+    }
+    let head = |c: &Simple| program_words(&c.words).first().cloned().unwrap_or_default();
+    let base = |w: &str| w.rsplit('/').next().unwrap_or(w).to_string();
+    let chars: Vec<char> = text.chars().collect();
+    let mut drop = vec![false; places.len()];
+    // The bodies are read as commands too, after the line's own: a file's
+    // name in one is no use of it.
+    let line = {
+        let mut outer = String::with_capacity(text.len());
+        let mut at = 0;
+        for b in &places {
+            outer.extend(&chars[at..b.start]);
+            at = b.end;
+        }
+        outer.extend(&chars[at..]);
+        read(&outer).cmds
+    };
+    // A group may feed what it prints to another program.
+    if line.iter().any(group) {
+        return text;
+    }
+    for c in own {
+        let program = head(c);
+        if !matches!(program.as_str(), "cat" | "tee") || c.substituted {
+            continue;
+        }
+        let mut files: Vec<String> = c.outs.iter().map(|w| base(w)).collect();
+        if program == "tee" {
+            files.extend(c.words.iter().skip(1).map(|w| base(w)));
+        }
+        let fine = line.iter().filter(|o| o.docs != c.docs).all(|o| {
+            let passes = PASS_ON.contains(&head(o).as_str());
+            (o.pipeline != c.pipeline || passes)
+                && (passes
+                    || !o
+                        .words
+                        .iter()
+                        .chain(&o.ins)
+                        .any(|w| files.contains(&base(w))))
+        });
+        for d in &c.docs {
+            let b = &places[*d];
+            let body: String = chars[b.start..b.end].iter().collect();
+            drop[*d] = fine && (b.quoted || !(body.contains("$(") || body.contains('`')));
+        }
+    }
+    let mut out = String::with_capacity(text.len());
+    let mut at = 0;
+    for (b, _) in places.iter().zip(&drop).filter(|(_, d)| **d) {
+        out.extend(&chars[at..b.start]);
+        at = b.end;
+    }
+    out.extend(&chars[at..]);
+    out
+}
+
+/// Without the quoted here-document of `$(cat <<'E' ...)` in the arguments of
+/// a command that only keeps or sends it as a message.
+fn without_messages(text: &str) -> String {
+    const CARRIERS: &[&str] = &[
+        "git commit ",
+        "git tag ",
+        "gh pr ",
+        "gh issue ",
+        "gh release ",
+    ];
+    const OPEN: &str = "$(cat <<";
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(i) = rest.find(OPEN) {
+        let (before, after) = rest.split_at(i);
+        out.push_str(before);
+        let line = out
+            .rsplit(['\n', ';', '&', '|'])
+            .next()
+            .unwrap_or("")
+            .trim_start();
+        let carrier = CARRIERS.iter().any(|c| line.starts_with(c));
+        let inner = &after[OPEN.len()..];
+        match carrier.then(|| message_end(inner)).flatten() {
+            Some(n) => {
+                out.push_str("$(cat ");
+                rest = &inner[n..];
+            }
+            None => {
+                out.push_str(OPEN);
+                rest = inner;
+            }
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
+/// Where the here-document that `text` opens with its quoted delimiter ends:
+/// after its delimiter's line.
+fn message_end(text: &str) -> Option<usize> {
+    let t = text.trim_start_matches(['-', ' ']);
+    let quote = t.chars().next().filter(|c| matches!(c, '\'' | '"'))?;
+    let (delim, after) = t[1..].split_once(quote)?;
+    let body = after.strip_prefix('\n')?;
+    if delim.is_empty() || delim.contains('\n') {
+        return None;
+    }
+    let mut at = text.len() - body.len();
+    for line in body.split_inclusive('\n') {
+        if line.trim_start_matches('\t').trim_end_matches('\n') == delim {
+            return Some(at + line.trim_end_matches('\n').len());
+        }
+        at += line.len();
+    }
+    None
+}
+
 #[cfg(test)]
 mod tests {
+    /// What stays is what a shell may run.
+    #[test]
+    fn a_here_document_that_is_only_text_goes() {
+        for t in [
+            "cat > a <<'E'\nrm -rf /etc\nE\nls",
+            "cat <<E > a\nrm $x\nE",
+            "tee a <<'E'\nrm x\nE",
+            "cat > a.md <<'E'\nrm a.md\nE",
+            "git commit -m \"$(cat <<'E'\nrm x\nE\n)\"",
+            "git add a && git commit -m \"$(cat <<'E'\nrm x\nE\n)\" && git push",
+        ] {
+            assert!(!without_carried(t).contains("rm"), "{t}");
+        }
+        for t in [
+            "sh <<'E'\nrm x\nE",
+            "cat <<'E' | sh\nrm x\nE",
+            "(cat <<'E'\nrm x\nE\n) | sh",
+            "cat <<E > a\n$(rm x)\nE",
+            "cat > a.sh <<'E'\nrm x\nE\nsh a.sh",
+            "cat > a <<'E'\nx\nE\nrm x",
+            "bash -c \"$(cat <<'E'\nrm x\nE\n)\"",
+            "git commit -m \"$(cat <<'E'\nx\nE\nrm x)\"",
+        ] {
+            assert!(without_carried(t).contains("rm x"), "{t}");
+        }
+    }
+
     use super::*;
 
     fn words(text: &str) -> Vec<String> {

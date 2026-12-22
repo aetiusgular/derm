@@ -272,6 +272,7 @@ fn sg_strings(rest: &[String]) -> Vec<String> {
 
 fn walk(text: &str, heads: &[&str], depth: usize, out: &mut Vec<(Vec<String>, Added)>) {
     if depth > MAX_DEPTH {
+        crate::bound::hit();
         return;
     }
     for words in commands(text) {
@@ -427,6 +428,7 @@ fn read(input: &[String], heads: &[&str], depth: usize, out: &mut Vec<(Vec<Strin
         }
         words = rest[next..].to_vec();
     }
+    crate::bound::hit();
 }
 
 // --- Step 7b's two exceptions (E1-5, eval pass 1) ----------------------------
@@ -1183,6 +1185,7 @@ fn function_names(text: &str) -> Vec<String> {
 /// is read by commands that take the outer command's input (W6C-R1).
 fn stdin_walk(text: &str, depth: usize, base: Feed) -> Option<String> {
     if depth > MAX_DEPTH {
+        crate::bound::hit();
         return None;
     }
     for (words, feed) in fed_commands(text, base) {

@@ -13,6 +13,7 @@ pub mod argv;
 // Wave 6 (the wave 6 base): the chain v2 line format, `contracts/events.md`
 // section 6.4, which lanes 6B and 6E build against.
 pub mod audit_chain;
+pub mod bound;
 pub mod command;
 pub mod destructive;
 pub mod event;

@@ -1,15 +1,24 @@
-//! Row 5 of the open mode: files something runs later (CI workflows, git's
-//! hooks and config, each harness's settings, hook, plugin and MCP files,
-//! shell start files). Reading one runs; writing one asks. A shell command
-//! that names one asks unless its program is on the reader list ([`READERS`]):
-//! the list is closed, and what no command accounts for asks.
+//! Row 5 of the open mode: files something runs later. Whatever the control
+//! and runs-later lists hold counts, but for the work of a harness's folder
+//! ([`WORK`]): a new entry of theirs asks here with no change of this file.
+//! Reading one runs; writing one asks. A shell command that names one asks
+//! unless its program is on the reader list ([`READERS`]): the list is
+//! closed, and what no command accounts for asks.
 
+use super::places::{parts, Places};
 use super::shell::{Simple, Text};
 use super::{readings, OpenCtx};
 use crate::command::command_base;
 use crate::policy::{
     names_control_path, names_entry, CONTROL_PATHS, DERM_CONTROL_PATHS, RUNS_LATER_PATHS,
 };
+
+/// Beside [`RUNS_LATER_PATHS`], in the open mode only.
+pub const OPEN_RUNS_LATER: &[&str] = &[
+    ".travis.yml",
+    ".gitea/workflows/",
+    "bitbucket-pipelines.yml",
+];
 
 /// The entries of the two lists a call writes.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -56,6 +65,18 @@ const READERS: &[&str] = &[
     "[",
     "cd",
     "pushd",
+    "less",
+    "more",
+    "bat",
+    "file",
+    "tree",
+    "sort",
+    "sed",
+    "yq",
+    "awk",
+    "yamllint",
+    "actionlint",
+    "shellcheck",
 ];
 /// PowerShell's (about_Aliases, PowerShell 7.6).
 const POWERSHELL_READERS: &[&str] = &[
@@ -74,7 +95,18 @@ const POWERSHELL_READERS: &[&str] = &[
 ];
 /// git's subcommands that change no file they are given.
 const GIT_READERS: &[&str] = &[
-    "add", "blame", "commit", "diff", "log", "ls-files", "show", "status",
+    "add",
+    "blame",
+    "check-ignore",
+    "commit",
+    "diff",
+    "grep",
+    "log",
+    "ls-files",
+    "ls-tree",
+    "rev-parse",
+    "show",
+    "status",
 ];
 /// Commands that do nothing to a file, for a line that must only read.
 const NEUTRAL: &[&str] = &[
@@ -124,86 +156,84 @@ const SINKS: &[&str] = &[
     "crontab",
     "make",
 ];
-/// A folder's name built from more `cd`s than this starts again at the next.
-const MAX_AT: usize = 1024;
 const RESERVED: &[&str] = &[
     "if", "then", "else", "elif", "do", "while", "until", "!", "{", "time",
 ];
-/// Programs that copy or move a folder with what it holds.
-const COPIERS: &[&str] = &["cp", "mv", "rsync", "ln", "ditto", "install"];
-/// Folders that hold a row 5 folder, and one it holds.
-const HOLDERS: &[(&str, &str)] = &[(".github", ".github/workflows/"), (".git", ".git/hooks/")];
-
-/// Words in the names of a harness's own settings, hook, plugin and MCP
-/// files.
-const HARNESS_FILES: &[&str] = &[
-    "setting",
-    "config",
-    "hook",
-    "plugin",
-    "extension",
-    "mcp",
-    "managed",
-    "polic",
-    "permission",
-    "requirement",
-    "models",
+/// Folders that hold a row 5 folder, and one each holds: changing the whole
+/// changes that too.
+const HOLDERS: &[(&str, &str)] = &[
+    (".github", ".github/workflows/"),
+    (".gitea", ".gitea/workflows/"),
+    (".git", ".git/hooks/"),
 ];
-/// Folders in a harness's own that hold work, not settings.
-const HARNESS_WORK: &[&str] = &[
+
+/// Work a harness keeps in its own folder, which nothing runs later: the
+/// whole list of what [`CONTROL_PATHS`]' folders leave out.
+const WORK: &[&str] = &[
     "plans",
-    "worktrees",
-    "projects",
     "memory",
-    "todos",
-    "sessions",
-    "logs",
+    "worktrees",
+    "claude.md",
+    "agents.md",
+    "gemini.md",
+    "qwen.md",
 ];
 
-/// Entries of the two lists that are a harness's whole folder: only its
-/// settings, hook, plugin and MCP files count here.
-fn whole_harness_folder(entry: &str) -> bool {
-    match entry {
-        ".git/hooks/" | ".config/git/" | "cline-approvals/" => false,
-        ".opencode/" | ".continue/" => true,
-        e => e.ends_with('/') && CONTROL_PATHS.contains(&e),
+/// `text` with each harness folder's name taken out where it only leads to
+/// its [`WORK`] (`.claude/plans/`, `.claude/projects/<p>/memory/`,
+/// `.pi/agent/plans/`). What is below stays: a worktree has a `.claude` of
+/// its own. Not in a path with a `..`, which may leave it again; that path
+/// is also read with its `..` taken.
+fn without_work(text: &str) -> String {
+    let ends = |c: char| c.is_whitespace() || "\"'`;|&<>(),=".contains(c);
+    let mut out = String::with_capacity(text.len());
+    for token in text.split_inclusive(ends) {
+        let path = token.trim_end_matches(ends);
+        if !path.contains("/") || path.contains("..") {
+            out.push_str(token);
+            continue;
+        }
+        let all: Vec<&str> = path.split('/').collect();
+        let mut i = 0;
+        let mut kept: Vec<&str> = Vec::new();
+        while i < all.len() {
+            let folder = all[i].starts_with('.')
+                && CONTROL_PATHS.iter().any(|e| {
+                    e.strip_suffix('/') == Some(all[i]) && !DERM_CONTROL_PATHS.contains(e)
+                });
+            let at = |k: usize| all.get(i + k).copied().unwrap_or("");
+            let work = |k: usize| WORK.contains(&at(k));
+            let n = if !folder {
+                0
+            } else if work(1) {
+                2
+            } else if at(1) == "agent" && work(2) {
+                3
+            } else if at(1) == "projects" && at(3) == "memory" {
+                4
+            } else if all[i] == ".openclaw" && at(1).starts_with("workspace") {
+                // OpenClaw's agents work in a folder of its own.
+                2
+            } else {
+                0
+            };
+            if n > 0 {
+                kept.push("work");
+                i += n;
+            } else {
+                kept.push(all[i]);
+                i += 1;
+            }
+        }
+        out.push_str(&kept.join("/"));
+        out.push_str(&token[path.len()..]);
     }
+    out
 }
 
-/// Whether `text` names one of the harness's own files in `folder`, or the
-/// folder itself, which holds them.
-fn harness_file(text: &str, folder: &str) -> bool {
-    let base = folder.trim_end_matches('/');
-    let name = |c: char| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.');
-    text.match_indices(base).any(|(i, _)| {
-        if text[..i].chars().next_back().is_some_and(name) {
-            return false;
-        }
-        let after = &text[i + base.len()..];
-        if after.chars().next().is_some_and(name) {
-            return false;
-        }
-        let rest = after.strip_prefix('/').unwrap_or("");
-        let end = rest
-            .find(|c: char| c.is_whitespace() || "\"'`;|&<>(),".contains(c))
-            .unwrap_or(rest.len());
-        let mut parts = rest[..end]
-            .split('/')
-            .filter(|p| !p.is_empty() && *p != ".");
-        let Some(first) = parts.next() else {
-            return true;
-        };
-        if HARNESS_WORK.contains(&first) {
-            return false;
-        }
-        std::iter::once(first).chain(parts).any(|p| {
-            HARNESS_FILES.iter().any(|w| p.contains(w)) || p.contains(['*', '?', '[', '$', '{'])
-        })
-    })
-}
-
-/// The entries `texts` (a [`readings`]) name, as exactly as row 5 takes them.
+/// The entries `texts` (a [`readings`]) name, the work left out.
 fn named(texts: &[String]) -> Vec<&'static str> {
+    let texts: Vec<String> = texts.iter().map(|t| without_work(t)).collect();
     let any = |f: &dyn Fn(&str) -> bool| texts.iter().any(|t| f(t));
     let control = CONTROL_PATHS
         .iter()
@@ -211,12 +241,26 @@ fn named(texts: &[String]) -> Vec<&'static str> {
         .filter(|e| any(&|t| names_control_path(t, e)));
     let runs = RUNS_LATER_PATHS
         .iter()
+        .chain(OPEN_RUNS_LATER)
         .filter(|e| any(&|t| names_entry(t, e)));
-    control
-        .chain(runs)
-        .filter(|e| !whole_harness_folder(e) || any(&|t| harness_file(t, e)))
-        .copied()
-        .collect()
+    control.chain(runs).copied().collect()
+}
+
+/// The entries `path` names, by its own text and from each folder it may
+/// start in.
+fn path_entries(path: &str, places: &Places) -> Vec<&'static str> {
+    let mut out = named(&readings(path));
+    for (dir, whole) in places.paths(path) {
+        let from = named(&readings(&format!("{dir}/x")));
+        // A file's entry the folder's own name already gives says nothing of
+        // what is in it.
+        out.extend(
+            named(&readings(&whole))
+                .into_iter()
+                .filter(|e| e.ends_with('/') || !from.contains(e)),
+        );
+    }
+    out
 }
 
 /// The entries one path names: for a file whose real place was looked up.
@@ -224,23 +268,86 @@ pub fn path_names(folded: &str) -> Option<&'static str> {
     named(&readings(folded)).first().copied()
 }
 
-/// What a file or MCP tool writes: each of `written`; unknown, everything the
-/// input names.
-pub(super) fn in_paths(texts: &[String], written: Option<&[String]>) -> Later {
+/// What a file or MCP tool writes: each of `ctx.written`; unknown, everything
+/// the input names.
+pub(super) fn in_paths(texts: &[String], ctx: &OpenCtx) -> Later {
+    let Some(paths) = &ctx.written else {
+        return Later { kept: named(texts) };
+    };
+    let places = Places::new(ctx);
     let mut kept = Vec::new();
-    match written {
-        None => kept = named(texts),
-        Some(paths) => {
-            for p in paths {
-                for e in named(&readings(&crate::policy::fold_text(p))) {
-                    if !kept.contains(&e) {
-                        kept.push(e);
-                    }
-                }
-            }
+    for e in paths
+        .iter()
+        .flat_map(|p| path_entries(&crate::policy::fold_text(p), &places))
+    {
+        if !kept.contains(&e) {
+            kept.push(e);
         }
     }
     Later { kept }
+}
+
+/// The folder a command changes to.
+pub(super) fn goes_into(words: &[String]) -> Option<&str> {
+    let w = super::shell::program_words(words);
+    if !matches!(w.first()?.as_str(), "cd" | "pushd" | "set-location" | "sl") {
+        return None;
+    }
+    w[1..]
+        .iter()
+        .find(|x| !x.starts_with('-'))
+        .map(String::as_str)
+}
+
+/// A command that writes a file of row 5 it does not name: a harness's MCP
+/// or plugin setting, or git's hooks.
+pub(super) fn installs_one(cmds: &[Simple]) -> Option<String> {
+    const HARNESSES: &[&str] = &[
+        "claude",
+        "codex",
+        "gemini",
+        "qwen",
+        "cursor-agent",
+        "copilot",
+    ];
+    cmds.iter().find_map(|c| {
+        let w = super::shell::program_words(&c.words);
+        let plain: Vec<&str> = w
+            .iter()
+            .map(String::as_str)
+            .filter(|x| !x.starts_with('-'))
+            .skip_while(|x| {
+                matches!(
+                    *x,
+                    "sudo" | "npx" | "bunx" | "uvx" | "pnpm" | "yarn" | "exec" | "dlx"
+                )
+            })
+            .collect();
+        let head = command_base(plain.first()?);
+        let (one, two) = (plain.get(1).copied()?, plain.get(2).copied());
+        let sets = |v: &str| {
+            [
+                "add",
+                "remove",
+                "install",
+                "uninstall",
+                "enable",
+                "disable",
+                "import",
+            ]
+            .iter()
+            .any(|p| v.starts_with(p))
+        };
+        let found = (HARNESSES.contains(&head)
+            && matches!(one, "mcp" | "plugin" | "plugins" | "extensions")
+            && two.is_some_and(sets))
+            || (matches!(head, "pre-commit" | "husky" | "lefthook")
+                && matches!(one, "install" | "init" | "uninstall" | "add"));
+        found.then(|| match two.filter(|_| HARNESSES.contains(&head)) {
+            Some(v) => format!("{head} {one} {v}"),
+            None => format!("{head} {one}"),
+        })
+    })
 }
 
 fn assignment(w: &str) -> Option<&str> {
@@ -319,10 +426,34 @@ fn reads_only(c: &Simple, powershell: bool) -> bool {
     match bare {
         "rg" => !has(&["--pre", "--hostname-bin"]),
         "find" => !has(&["-delete", "-exec", "-ok", "-fprint", "-fls"]),
+        "tree" | "sort" => !has(&["-o", "--o", "--compress"]),
+        // Printing lines by number, and nothing else sed can do.
+        "sed" => {
+            let plain = |a: &&String| a.chars().all(|c| c.is_ascii_digit() || ",$p;".contains(c));
+            args.first().is_some_and(|a| a == "-n")
+                && args.get(1).is_some_and(|a| plain(&a))
+                && !args[2..].iter().any(|a| a.starts_with('-'))
+        }
+        // A program that opens, runs and pipes nothing of its own.
+        "awk" => args.first().is_some_and(|a| {
+            !a.starts_with('-')
+                && !a.contains(['>', '|'])
+                && !a.contains("system")
+                && !a.contains("getline")
+        }),
+        "yq" => !has(&["-i", "--in"]),
         "git" => {
             // `-C <folder>` and `--no-pager` before the subcommand; any other
-            // global option (`-c`, folded alike, among them) is no plain read.
-            let args: Vec<&String> = args.iter().filter(|a| *a != "--no-pager").collect();
+            // global option is no plain read. `-c <name>=<value>` folds to
+            // the same option, and a setting's name holds a dot and no `/`.
+            let mut args: Vec<&String> = args.iter().filter(|a| *a != "--no-pager").collect();
+            while args.len() > 2
+                && args[0] == "-c"
+                && !args[1].contains('=')
+                && (args[1].contains('/') || !args[1].contains('.'))
+            {
+                args.drain(..2);
+            }
             args.first()
                 .is_some_and(|s| GIT_READERS.contains(&s.as_str()))
                 // git takes any prefix of a long option that names one only.
@@ -334,7 +465,7 @@ fn reads_only(c: &Simple, powershell: bool) -> bool {
 
 /// By pipeline, the last command that runs or acts on what it is given: what
 /// a command before it prints is fed to it.
-fn sinks(cmds: &[Simple]) -> std::collections::HashMap<usize, usize> {
+pub(super) fn sinks(cmds: &[Simple]) -> std::collections::HashMap<usize, usize> {
     let sink = |w: &String| {
         let b = command_base(w);
         SINKS.contains(&b) || b.starts_with("python") || b.starts_with("pypy")
@@ -352,8 +483,7 @@ fn sinks(cmds: &[Simple]) -> std::collections::HashMap<usize, usize> {
         .collect()
 }
 
-/// What a shell call writes. `texts` are the whole input's readings. A path
-/// named in a comment asks: the shell may see a command there.
+/// What a shell call writes. `texts` are the whole input's readings.
 pub(super) fn in_shell(
     folded: &str,
     texts: &[String],
@@ -369,50 +499,38 @@ pub(super) fn in_shell(
         }
     };
     let whole = named(texts);
-    let moves = cmds.iter().any(|c| {
-        command_words(c)
-            .first()
-            .is_some_and(|w| matches!(w.as_str(), "cd" | "pushd" | "set-location" | "sl"))
-    });
-    let start = ctx
-        .cwd
-        .as_deref()
-        .map(crate::policy::fold_text)
-        .filter(|c| !named(&readings(&format!("{c}/x"))).is_empty());
-    let copies = cmds
-        .iter()
-        .any(|c| c.words.iter().any(|w| COPIERS.contains(&command_base(w))));
-    if whole.is_empty() && !moves && start.is_none() && !copies {
-        return Later::default();
-    }
     // Where this reading may split the text wrongly nothing is known to read.
     let stand = text.sure && names_stand(folded, cmds);
     let quiet = |c: &Simple| c.outs.iter().all(|o| o == "/dev/null");
     let sinks = sinks(cmds);
     let fed_on = |i: usize| sinks.get(&cmds[i].pipeline).is_some_and(|s| *s > i);
     let reads = |i: usize| stand && reads_only(&cmds[i], powershell) && !fed_on(i);
+    let idle = |c: &Simple| {
+        let w = command_words(c);
+        c.comment
+            || w.iter().all(|w| assignment(w).is_some())
+            || w.first().is_some_and(|w| NEUTRAL.contains(&w.as_str()))
+    };
     // Every command of the line reads, or does nothing to a file.
     let line_reads = stand
-        && cmds.iter().enumerate().all(|(i, c)| {
-            let w = command_words(c);
-            let idle = w.iter().all(|w| assignment(w).is_some())
-                || w.first().is_some_and(|w| NEUTRAL.contains(&w.as_str()));
-            quiet(c) && (idle || reads(i))
-        });
+        && cmds
+            .iter()
+            .enumerate()
+            .all(|(i, c)| quiet(c) && (idle(c) || reads(i)));
     let mut accounted: Vec<&'static str> = Vec::new();
-    let mut at = start;
+    let mut places = Places::new(ctx);
     for (i, c) in cmds.iter().enumerate() {
         let w = command_words(c);
         let head = w.first().map(String::as_str).unwrap_or("");
         let hits = |word: &str| -> Vec<&'static str> {
-            let mut out = if whole.is_empty() {
-                Vec::new()
-            } else {
-                named(&readings(word))
-            };
-            let relative = !word.starts_with(['/', '~', '$', '-']) && !word.is_empty();
-            if let Some(at) = at.as_deref().filter(|_| relative) {
-                out.extend(named(&readings(&format!("{at}/{word}"))));
+            let mut out = Vec::new();
+            for p in parts(word) {
+                if !whole.is_empty() || p != word {
+                    out.extend(named(&readings(p)));
+                }
+                if !places.paths(p).is_empty() {
+                    out.extend(path_entries(p, &places));
+                }
             }
             out
         };
@@ -421,46 +539,40 @@ pub(super) fn in_shell(
             keep(e);
         }
         let set = w.first().is_some_and(|w| assignment(w).is_some()) || head == "for";
-        for (k, word) in w.iter().enumerate().chain(c.ins.iter().map(|x| (1, x))) {
+        let fine = if c.comment {
+            // A comment runs nothing where bash sees one too.
+            text.sure
+        } else if set || c.substituted {
+            // What it is used for is the rest of the line's to say.
+            line_reads
+        } else {
+            reads(i)
+        };
+        let text_only = super::shell::carried(w);
+        let carries = |k: usize| text.sure && !fed_on(i) && text_only.get(k) == Some(&true);
+        let words = w.iter().enumerate().map(|(k, x)| (k, x, carries(k)));
+        for (k, word, carried) in words.chain(c.ins.iter().map(|x| (1, x, false))) {
             // The program's own name is no path it was given, unless it is one.
-            let found = if k == 0 && !word.contains('/') && !set {
-                Vec::new()
-            } else {
-                hits(word)
-            };
-            for e in found {
+            if k == 0 && !word.contains('/') && !set {
+                continue;
+            }
+            for e in hits(word) {
                 accounted.push(e);
-                let fine = if c.comment {
-                    false
-                } else if set || c.substituted {
-                    // What it is used for is the rest of the line's to say.
-                    line_reads
-                } else {
-                    reads(i)
-                };
-                if !fine {
+                if !fine && !carried {
                     keep(e);
                 }
             }
-        }
-        if w.iter().any(|w| COPIERS.contains(&command_base(w))) {
-            for word in w {
-                let last = word.trim_end_matches("/.").trim_end_matches('/');
+            if !fine && !carried && !idle(c) {
+                let last = parts(word).last().unwrap_or(word);
+                let last = last.trim_end_matches("/.").trim_end_matches('/');
                 let last = last.rsplit('/').next().unwrap_or(last);
                 if let Some((_, e)) = HOLDERS.iter().find(|(h, _)| *h == last) {
                     keep(e);
                 }
             }
         }
-        if matches!(head, "cd" | "pushd" | "set-location" | "sl") {
-            if let Some(to) = w[1..].iter().find(|w| !w.starts_with('-')) {
-                at = Some(match &at {
-                    Some(at) if at.len() < MAX_AT && !to.starts_with(['/', '~', '$']) => {
-                        format!("{at}/{to}")
-                    }
-                    _ => to.clone(),
-                });
-            }
+        if let Some(to) = goes_into(&c.words) {
+            places.cd(to);
         }
     }
     for e in whole {
@@ -469,6 +581,115 @@ pub(super) fn in_shell(
         }
     }
     Later { kept }
+}
+
+/// A command that changes a home, or a folder above one, as a whole: derm's
+/// own folder is in it. The program, and whether it deletes the folder or
+/// changes one above the home, which is row 3's.
+pub(super) fn changes_derms_parent(text: &Text, ctx: &OpenCtx) -> Option<(String, bool)> {
+    let mut places = Places::new(ctx);
+    for c in &text.cmds {
+        let w = super::shell::program_words(&c.words);
+        // Past `sudo` and the like the program is a later word.
+        let first = w
+            .iter()
+            .position(|x| !matches!(command_base(x), "sudo" | "doas" | "env" | "nohup" | "nice"));
+        let w = &w[first.unwrap_or(0)..];
+        let head = w.first().map(|x| command_base(x)).unwrap_or("");
+        let args = w.get(1..).unwrap_or(&[]);
+        let short = |l: char| {
+            args.iter()
+                .any(|a| a.starts_with('-') && !a.starts_with("--") && a.contains(l))
+        };
+        let long = |p: &str| args.iter().any(|a| a.starts_with(p));
+        let plain: Vec<&str> = args
+            .iter()
+            .map(String::as_str)
+            .filter(|a| !a.starts_with('-'))
+            .collect();
+        let over = |a: &str| places.covers_derm(Some(a));
+        let after = |flags: &[&str]| {
+            args.iter()
+                .zip(args.iter().skip(1))
+                .find(|(f, _)| flags.contains(&f.as_str()))
+                .map(|(_, v)| v.as_str())
+        };
+        let hit = match head {
+            "find" => {
+                let changes = ["-delete", "-exec", "-ok", "-fprint", "-fls"];
+                let from = args
+                    .iter()
+                    .take_while(|a| !a.starts_with(['-', '(', '!']))
+                    .collect::<Vec<_>>();
+                // `-exec grep` only looks.
+                let looks = args
+                    .iter()
+                    .zip(args.iter().skip(1))
+                    .filter(|(f, _)| f.starts_with("-exec") || f.starts_with("-ok"))
+                    .all(|(_, p)| READERS.contains(&command_base(p)))
+                    && !long("-delete")
+                    && !long("-f");
+                changes.iter().any(|x| long(x))
+                    && !looks
+                    && if from.is_empty() {
+                        places.covers_derm(None)
+                    } else {
+                        from.iter().any(|a| over(a))
+                    }
+            }
+            "unzip" => {
+                !short('l')
+                    && !short('p')
+                    && !short('t')
+                    && match after(&["-d"]) {
+                        Some(d) => over(d),
+                        None => places.covers_derm(None),
+                    }
+            }
+            "tar" | "gtar" | "bsdtar" => {
+                let extracts = long("--extract")
+                    || long("--get")
+                    || args
+                        .first()
+                        .is_some_and(|a| !a.starts_with("--") && a.contains('x'))
+                    || short('x');
+                extracts
+                    && match after(&["-c", "--directory"]) {
+                        // Folded, `-C` and `-c` are one.
+                        Some(d) => over(d),
+                        None => places.covers_derm(None),
+                    }
+            }
+            "git" => {
+                plain.first() == Some(&"clean") && plain.len() == 1 && places.covers_derm(None)
+            }
+            // A plain copy of a file adds one name; a folder's brings its own.
+            "cp" => {
+                (short('r') || short('a') || long("--rec") || long("--arch"))
+                    && (plain.last().is_some_and(|a| over(a)) || after(&["-t"]).is_some_and(over))
+            }
+            "rsync" => plain.last().is_some_and(|a| over(a)),
+            "mv" => {
+                plain.iter().rev().skip(1).any(|a| over(a))
+                    || (plain.last().is_some_and(|a| over(a))
+                        && plain.iter().any(|a| a.ends_with('*')))
+            }
+            "rm" | "rmdir" | "shred" | "chmod" | "chown" | "chgrp" => plain.iter().any(|a| over(a)),
+            _ => false,
+        };
+        if hit {
+            let above = plain.iter().any(|a| places.is_above_home(a));
+            let deletes = matches!(
+                head,
+                "rm" | "rmdir" | "shred" | "chmod" | "chown" | "chgrp" | "mv"
+            );
+            return Some((head.to_string(), above || deletes));
+        }
+        if let Some(to) = goes_into(&c.words) {
+            places.cd(to);
+        }
+    }
+    None
 }
 
 #[cfg(test)]
@@ -497,6 +718,7 @@ mod tests {
             "x/.qwen",
             ".claude/worktrees/w/.claude/hooks/h.sh",
             ".codex/$x",
+            ".codex/x",
         ] {
             assert!(path_names(t).is_some(), "{t}");
         }
@@ -504,7 +726,6 @@ mod tests {
             ".claude/plans/a.md",
             ".claude/worktrees/w/src/config.rs",
             ".claude/projects/p/memory/config.md",
-            ".codex/x",
         ] {
             assert!(path_names(t).is_none(), "{t}: {:?}", path_names(t));
         }

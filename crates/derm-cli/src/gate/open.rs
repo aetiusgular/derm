@@ -7,20 +7,27 @@
 
 use std::cell::RefCell;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{mpsc, Arc};
+use std::time::Duration;
 
-use derm_core::open::{readings, secrets, shell, OpenCtx};
+use derm_core::bound;
+use derm_core::open::places::parts;
+use derm_core::open::{self, readings, secrets, shell, OpenCtx};
 use derm_core::policy::{self, fold_text, Action, Step};
 use serde_json::Value;
 
 use super::core::{self, GateAnswer, GateCall, LoadedPolicy};
 use super::daemon::Env;
 
-/// The most words of one command, or values of one input, looked up on disk.
-const MAX_LOOKUPS: usize = 512;
-/// A longer value is no path.
+/// Paths of one call looked up on disk, at most; past it the call asks.
+const MAX_LOOKUPS: usize = 16 * 1024;
+/// A longer path no system opens.
 const MAX_PATH: usize = 4096;
-/// Findings named in one reason.
-const MAX_NAMED: usize = 8;
+/// Folders a line goes into that are followed, at most; past it it asks.
+const MAX_FOLDERS: usize = 32;
+/// How long one call is read. A text built to take longer is refused.
+const DEADLINE: Duration = Duration::from_secs(5);
 
 /// What each step found that is recorded and not asked.
 #[derive(Default)]
@@ -34,67 +41,155 @@ impl Recorded {
         }
     }
 
-    /// `reason` with what was recorded after it.
+    /// `reason` with what was recorded after it, whole.
     fn after(&self, reason: String) -> String {
         let r = self.0.borrow();
         if r.is_empty() {
             return reason;
         }
-        let more = match r.len().saturating_sub(MAX_NAMED) {
-            0 => String::new(),
-            n => format!("; and {n} more"),
-        };
-        let named = r.iter().take(MAX_NAMED).cloned().collect::<Vec<_>>();
-        format!("{reason}; recorded, not asked: {}{more}", named.join("; "))
+        format!("{reason}; recorded, not asked: {}", r.join("; "))
     }
 }
 
-/// [`super::core::decide_call`] in the open mode.
+/// [`super::core::decide_call`] in the open mode, in a thread of its own: the
+/// steps read text of an agent's making, and one that takes longer than
+/// [`DEADLINE`] is refused. Nothing is kept of a call answered so: the thread
+/// asks for the answer's place before it writes the chat's state.
 pub fn decide_call(loaded: &LoadedPolicy, call: &GateCall, env: &Env) -> GateAnswer {
-    let recorded = Recorded::default();
-    let answer = core::decide_call_inner(loaded, call, env, Some(&recorded));
-    let answer = core::really(answer, call, env, true);
-    let answer = super::daemon_stop::adjust(answer, call);
-    let mut answer = super::taint::open::adjust(answer, call, env, &recorded).named_first();
-    if answer.action != Action::Deny {
-        answer.reason = recorded.after(answer.reason);
+    let taken = Arc::new(AtomicBool::new(false));
+    let (tell, answer) = mpsc::channel();
+    let started = {
+        let (loaded, call, env, taken) = (loaded.clone(), call.clone(), env.clone(), taken.clone());
+        std::thread::Builder::new()
+            .stack_size(16 << 20)
+            .spawn(move || {
+                let _ = tell.send(decide(&loaded, &call, &env, &|| {
+                    !taken.swap(true, Ordering::SeqCst)
+                }));
+            })
+    };
+    let refused = |why: &str| GateAnswer {
+        action: Action::Deny,
+        normalized_tool: policy::normalize_tool_name_for(
+            &call.tool,
+            &loaded.policy.servers,
+            &call.harness,
+        ),
+        reason: why.to_string(),
+        updated_input: None,
+        redacted: 0,
+        ask_timeout_seconds: loaded.policy.ask_timeout_seconds,
+        permission: None,
+        own_prompt: false,
+    };
+    if let Err(e) = started {
+        return refused(&format!("derm could not read the call ({e})"));
     }
+    match answer.recv_timeout(DEADLINE) {
+        Ok(a) => a,
+        // It is writing the chat's state, which has a deadline of its own.
+        Err(mpsc::RecvTimeoutError::Timeout) if taken.swap(true, Ordering::SeqCst) => answer
+            .recv()
+            .unwrap_or_else(|_| refused("derm failed while reading the call")),
+        Err(mpsc::RecvTimeoutError::Timeout) => {
+            refused("the call takes derm too long to read; split it into smaller ones")
+        }
+        Err(_) => refused("derm failed while reading the call"),
+    }
+}
+
+fn decide(
+    loaded: &LoadedPolicy,
+    call: &GateCall,
+    env: &Env,
+    in_time: &dyn Fn() -> bool,
+) -> GateAnswer {
+    let recorded = Recorded::default();
+    let answer = read_call(loaded, call, env, &recorded);
+    let mut answer =
+        super::taint::open::adjust(answer, call, env, &recorded, in_time).named_first();
+    answer.reason = recorded.after(answer.reason);
     core::deny_ask_in_full_access(answer, call, env)
+}
+
+/// Every step but the taint state's.
+fn read_call(loaded: &LoadedPolicy, call: &GateCall, env: &Env, recorded: &Recorded) -> GateAnswer {
+    bound::clear();
+    let answer = core::decide_call_inner(loaded, call, env, Some(recorded));
+    let answer = core::really(answer, call, env, true);
+    super::daemon_stop::adjust(answer, call)
+}
+
+/// Whether derm stopped reading the call at a limit of its own.
+pub fn past_a_limit(loaded: &LoadedPolicy, call: &GateCall, env: &Env) -> bool {
+    read_call(loaded, call, env, &Recorded::default());
+    bound::is_hit()
 }
 
 /// What the policy's steps are told of the call.
 pub fn context(call: &GateCall, normalized: &str, env: &Env) -> OpenCtx {
     let text = |p: &Path| p.to_string_lossy().into_owned();
+    let homes = env.homes();
+    let real = homes.iter().filter_map(|h| std::fs::canonicalize(h).ok());
     OpenCtx {
-        cwd: folder(call).map(text),
+        cwd: folder(call).map(|p| text(&p)),
         home: env.home().as_deref().map(text),
+        homes: homes
+            .iter()
+            .cloned()
+            .chain(real)
+            .map(|h| text(&h))
+            .collect(),
         folders: call.folders.iter().map(|f| text(f)).collect(),
         written: Some(written(normalized, &call.harness, &call.tool_input)),
+        named: Some(named(normalized, &call.tool_input)),
     }
 }
 
-/// The folder the call runs in, where its harness says.
-pub fn folder(call: &GateCall) -> Option<&Path> {
-    call.cwd
+/// The folder the call runs in, where its harness or its input says.
+pub fn folder(call: &GateCall) -> Option<PathBuf> {
+    const FIELDS: &[&str] = &[
+        "workdir",
+        "work_dir",
+        "workingdirectory",
+        "working_directory",
+        "cwd",
+        "dir",
+        "directory",
+    ];
+    let chat = call
+        .cwd
         .as_deref()
         .or(call.folders.first().map(PathBuf::as_path))
-        .filter(|p| p.is_absolute())
+        .filter(|p| p.is_absolute());
+    let own = call.tool_input.as_object().and_then(|o| {
+        o.iter()
+            .filter(|(k, _)| FIELDS.contains(&k.to_ascii_lowercase().as_str()))
+            .find_map(|(_, v)| v.as_str().filter(|v| !v.is_empty()))
+    });
+    match (chat, own) {
+        (_, Some(o)) if o.starts_with('/') => Some(PathBuf::from(o)),
+        (Some(c), Some(o)) if !o.starts_with(['~', '$']) => Some(c.join(o)),
+        (c, _) => c.map(Path::to_path_buf),
+    }
 }
 
-/// Every string of an input, with the key it stands under.
-fn each<'v>(v: &'v Value, key: &'v str, depth: usize, f: &mut dyn FnMut(&'v str, &'v str)) {
-    if depth > 64 {
-        return;
-    }
-    match v {
-        Value::String(s) => f(key, s),
-        Value::Array(a) => a.iter().for_each(|x| each(x, key, depth + 1, f)),
-        Value::Object(o) => o.iter().for_each(|(k, x)| {
-            // A file can be a key: `{"a.ts": "text"}`.
-            f("", k);
-            each(x, k, depth + 1, f)
-        }),
-        _ => {}
+/// Every string of an input, with the key it stands under, however deep.
+pub fn each<'v>(v: &'v Value, f: &mut dyn FnMut(&'v str, &'v str)) {
+    let mut todo = vec![("", v)];
+    while let Some((key, v)) = todo.pop() {
+        match v {
+            Value::String(s) => f(key, s),
+            Value::Array(a) => todo.extend(a.iter().map(|x| (key, x))),
+            Value::Object(o) => {
+                for (k, x) in o {
+                    // A file can be a key: `{"a.ts": "text"}`.
+                    f("", k);
+                    todo.push((k, x));
+                }
+            }
+            _ => {}
+        }
     }
 }
 
@@ -115,13 +210,76 @@ fn code_key(k: &str) -> bool {
         .any(|w| k.contains(w))
 }
 
-/// Whether a value under `key` could be a path, or holds a command.
+/// Whether a value under `key` could be a path, or holds a command. One with
+/// a blank in it counts where it starts as a path does, or holds a separator
+/// under a key that is not a text's.
 fn could_be_a_path(key: &str, value: &str) -> bool {
-    path_key(key) || code_key(key) || !value.contains(char::is_whitespace)
+    if path_key(key) || code_key(key) || !value.contains(char::is_whitespace) {
+        return true;
+    }
+    let starts = ["/", "~/", "./", "../", "$HOME", "${HOME}", "file:"];
+    !value.contains('\n')
+        && value.len() <= MAX_PATH
+        && (starts.iter().any(|s| value.starts_with(s))
+            || (!text_key(key) && value.contains(['/', '\\'])))
 }
 
-/// The paths a tool that is no shell writes, as its input gives them; none
-/// for one that only reads.
+/// The paths a tool that is no shell names, to read or to write; for one
+/// that writes files, not the text it writes.
+fn named(normalized: &str, input: &Value) -> Vec<String> {
+    let writer = super::taint::facts::WRITERS.contains(&normalized);
+    let patch = matches!(normalized, "apply_patch" | "patch");
+    // What a search looks for is no path.
+    let sought = |k: &str, v: &str| {
+        let k = k.to_ascii_lowercase();
+        matches!(k.as_str(), "pattern" | "query" | "regex") && !v.contains('/')
+    };
+    let mut out = Vec::new();
+    each(input, &mut |k, v| {
+        // An address elsewhere is no path either.
+        if sought(k, v) || v.starts_with("http://") || v.starts_with("https://") {
+            return;
+        }
+        if patch || k.to_ascii_lowercase().contains("patch") {
+            out.extend(patched(v));
+        } else if !(writer && text_key(k)) && could_be_a_path(k, v) {
+            out.push(v.to_string());
+        }
+    });
+    out
+}
+
+/// The files a patch names.
+fn patched(v: &str) -> Vec<String> {
+    let mut out = super::patch_paths::named(v);
+    // A unified diff's own names.
+    for f in v
+        .lines()
+        .filter_map(|l| l.strip_prefix("+++ ").or_else(|| l.strip_prefix("--- ")))
+    {
+        out.push(f.to_string());
+        out.extend(
+            f.strip_prefix("a/")
+                .or_else(|| f.strip_prefix("b/"))
+                .map(str::to_string),
+        );
+    }
+    out
+}
+
+/// A field that says where a tool that reads puts what it read.
+fn save_key(k: &str) -> bool {
+    let k = k.to_ascii_lowercase();
+    [
+        "save", "out", "dest", "write", "download", "store", "export",
+    ]
+    .iter()
+    .any(|w| k.contains(w))
+        || matches!(k.as_str(), "to" | "target")
+}
+
+/// The paths a tool that is no shell writes, as its input gives them; for
+/// one that reads, only those it saves to.
 fn written(normalized: &str, harness: &str, input: &Value) -> Vec<String> {
     const READS: &[&str] = &[
         "websearch",
@@ -132,39 +290,42 @@ fn written(normalized: &str, harness: &str, input: &Value) -> Vec<String> {
     ];
     let writer = super::taint::facts::WRITERS.contains(&normalized);
     if !writer && (READS.contains(&normalized) || !super::real::may_write(normalized, harness)) {
-        return Vec::new();
+        let mut out = Vec::new();
+        each(input, &mut |k, v| {
+            if save_key(k) && could_be_a_path(k, v) {
+                out.push(v.to_string());
+            }
+        });
+        return out;
     }
-    let patch = matches!(normalized, "apply_patch" | "patch");
-    let mut out = Vec::new();
-    each(input, "", 0, &mut |k, v| {
-        if patch || k.to_ascii_lowercase().contains("patch") {
-            out.extend(super::patch_paths::named(v));
-            // A unified diff's own names.
-            out.extend(v.lines().filter_map(|l| {
-                let f = l.strip_prefix("+++ ").or_else(|| l.strip_prefix("--- "))?;
-                Some(f.to_string())
-            }));
-        }
-        let text = writer && text_key(k);
-        if !text && could_be_a_path(k, v) {
-            out.push(v.to_string());
-        }
-    });
-    out
+    named(normalized, input)
 }
 
-/// A writer's field that holds the file's text.
+/// A field that holds text: a file's, a message's, a question's.
 fn text_key(k: &str) -> bool {
     let k = k.to_ascii_lowercase();
-    ["content", "text", "string", "source", "body"]
-        .iter()
-        .any(|w| k.contains(w))
+    [
+        "content",
+        "text",
+        "string",
+        "source",
+        "body",
+        "query",
+        "title",
+        "message",
+        "prompt",
+        "description",
+        "comment",
+        "pattern",
+    ]
+    .iter()
+    .any(|w| k.contains(w))
 }
 
 /// Whether `value`, read from `base` or a home, passes a link into a secret
 /// path: the entry it really is.
 fn leads_to_a_secret(value: &str, base: Option<&Path>, homes: &[PathBuf]) -> Option<&'static str> {
-    if value.is_empty() || value.len() > MAX_PATH || value.contains('\0') {
+    if value.is_empty() || value.contains('\0') {
         return None;
     }
     let value = value.strip_prefix("file://").unwrap_or(value);
@@ -180,6 +341,13 @@ fn leads_to_a_secret(value: &str, base: Option<&Path>, homes: &[PathBuf]) -> Opt
     at.dedup();
     let inside = base.and_then(|b| std::fs::canonicalize(b).ok());
     at.iter().find_map(|p| {
+        let short;
+        let p = if p.as_os_str().len() > MAX_PATH {
+            short = PathBuf::from(open::places::plain(&p.to_string_lossy()));
+            &short
+        } else {
+            p
+        };
         let real = std::fs::canonicalize(p).ok()?;
         if real == *p {
             return None;
@@ -190,62 +358,83 @@ fn leads_to_a_secret(value: &str, base: Option<&Path>, homes: &[PathBuf]) -> Opt
             .filter(|b| *b != Path::new("/"))
             .and_then(|b| real.strip_prefix(b).ok())
             .unwrap_or(&real);
-        secrets::named(&readings(&fold_text(&below.to_string_lossy())))
+        let below = fold_text(&below.to_string_lossy());
+        secrets::named(&readings(&below))
+            .or_else(|| secrets::private_key(&below).then_some("a private key by its name"))
     })
 }
 
 /// The secret path something the call names leads to through a link.
 pub fn linked_secret(
     call: &GateCall,
-    shell_tool: bool,
+    normalized: &str,
     text: &str,
     env: &Env,
 ) -> Option<&'static str> {
     let homes = env.homes();
     let base = folder(call);
-    if !shell_tool {
-        let mut values: Vec<&str> = Vec::new();
-        each(&call.tool_input, "", 0, &mut |k, v| {
-            if !text_key(k) && (path_key(k) || !v.contains(char::is_whitespace)) {
-                values.push(v);
-            }
-        });
-        return values
+    if core::is_shell_tool(normalized) {
+        let text = shell::without_carried(text);
+        return linked_words(&text, base.as_deref(), &homes)
             .into_iter()
-            .take(MAX_LOOKUPS)
-            .find_map(|v| leads_to_a_secret(v, base, &homes));
+            .map(|(_, e)| e)
+            .next();
     }
-    linked_words(text, base, &homes)
-        .into_iter()
-        .map(|(_, e)| e)
-        .next()
+    let values = named(normalized, &call.tool_input);
+    if values.len() > MAX_LOOKUPS {
+        bound::hit();
+    }
+    values
+        .iter()
+        .take(MAX_LOOKUPS)
+        .find_map(|v| leads_to_a_secret(v, base.as_deref(), &homes))
 }
 
 /// The words of shell text that lead to a secret through a link, folded, with
 /// the entry. The text is read before the fold: a path has its own case.
 fn linked_words(text: &str, base: Option<&Path>, homes: &[PathBuf]) -> Vec<(String, &'static str)> {
-    let cmds = shell::read(text).cmds;
+    let read = shell::read(text);
     let mut at = base.map(Path::to_path_buf);
+    // A folder change may fail or end with its group: each one is tried.
+    let mut dirs: Vec<PathBuf> = at.iter().cloned().collect();
     let mut out = Vec::new();
+    let mut seen = std::collections::HashSet::new();
     let mut looked = 0;
-    for c in &cmds {
-        for w in c.words.iter().chain(&c.ins) {
+    for c in &read.cmds {
+        let carried = shell::carried(&c.words);
+        for (k, w) in c.words.iter().chain(&c.ins).enumerate() {
+            if read.sure && carried.get(k) == Some(&true) {
+                continue;
+            }
             // An option's own value: `--file=notes`, `if=notes`.
-            let value = w.split_once('=').map(|(_, v)| v);
-            for v in std::iter::once(w.as_str()).chain(value) {
-                looked += 1;
+            for v in parts(w).filter(|v| seen.insert((v.to_string(), dirs.len()))) {
+                looked += dirs.len().max(1);
                 if looked > MAX_LOOKUPS {
+                    bound::hit();
                     return out;
                 }
-                if let Some(e) = leads_to_a_secret(v, at.as_deref(), homes) {
+                let bases = dirs.iter().map(|d| Some(d.as_path()));
+                let none = dirs.is_empty().then_some(None);
+                if let Some(e) = bases
+                    .chain(none)
+                    .find_map(|d| leads_to_a_secret(v, d, homes))
+                {
                     out.push((fold_text(w), e));
                 }
             }
         }
         if matches!(c.words.first().map(String::as_str), Some("cd" | "pushd")) {
             if let (Some(to), Some(from)) = (c.words.get(1), &at) {
-                let next = from.join(to);
-                at = (next.as_os_str().len() <= MAX_PATH).then_some(next);
+                let to = from.join(to);
+                let next = PathBuf::from(open::places::plain(&to.to_string_lossy()));
+                if !dirs.contains(&next) {
+                    if dirs.len() >= MAX_FOLDERS {
+                        bound::hit();
+                        return out;
+                    }
+                    dirs.push(next.clone());
+                }
+                at = Some(next);
             }
         }
     }
@@ -256,47 +445,46 @@ fn linked_words(text: &str, base: Option<&Path>, homes: &[PathBuf]) -> Vec<(Stri
 pub fn reads_a_secret(call: &GateCall, normalized: &str, env: &Env) -> bool {
     let homes = env.homes();
     let base = folder(call);
-    let is_named = |w: &str| secrets::named(&readings(&fold_text(w))).is_some();
+    let ctx = context(call, normalized, env);
     if core::is_shell_tool(normalized) {
-        let text = shell_text(normalized, &call.tool_input);
-        let raw = policy::decode_escapes(&text);
+        let raw = policy::decode_escapes(&shell_text(normalized, &call.tool_input));
+        let raw = shell::without_carried(&raw);
         let folded = fold_text(&raw);
         let mut read = shell::read(&folded);
         read.sure &= raw.is_ascii();
-        let linked = linked_words(&raw, base, &homes);
         if secrets::prints_a_token(&folded, &read.nested).is_some() {
             return true;
         }
-        if linked.is_empty() && secrets::named(&readings(&folded)).is_none() {
-            return false;
-        }
-        return secrets::read_by(&read, &|w| {
-            is_named(w) || linked.iter().any(|(l, _)| l == w)
-        });
+        let linked = linked_words(&raw, base.as_deref(), &homes);
+        let to_one = |w: &str| linked.iter().any(|(l, _)| l == w);
+        return secrets::in_shell(&readings(&folded), &read, &ctx, &to_one).is_some_and(|o| o.read);
     }
     if super::taint::facts::WRITERS.contains(&normalized) {
         return false;
     }
-    let mut found = false;
-    let mut looked = 0;
-    each(&call.tool_input, "", 0, &mut |k, v| {
-        if found || !could_be_a_path(k, v) {
-            return;
-        }
-        looked += 1;
-        found =
-            is_named(v) || (looked <= MAX_LOOKUPS && leads_to_a_secret(v, base, &homes).is_some());
-    });
-    found
+    let places = open::places::Places::new(&ctx);
+    ctx.named.iter().flatten().any(|v| {
+        secrets::path_named(&fold_text(v), &places).is_some()
+            || leads_to_a_secret(v, base.as_deref(), &homes).is_some()
+    })
 }
 
-/// A shell call's text ([`core::input_text_for`]); its command alone when the
-/// rest is nested too deep to read, which the open mode records.
+/// A shell call's text ([`core::input_text_for`]); where its other fields are
+/// nested too deep for that, every string of them, each on a line.
 pub fn shell_text(normalized: &str, input: &Value) -> String {
     core::input_text_for(normalized, input).unwrap_or_else(|_| {
         let command = input.get("command").cloned().unwrap_or(Value::Null);
-        core::input_text_for(normalized, &serde_json::json!({ "command": command }))
-            .unwrap_or_default()
+        let head = core::input_text_for(normalized, &serde_json::json!({ "command": command }));
+        let mut out = head.unwrap_or_default();
+        for (k, v) in input.as_object().into_iter().flatten() {
+            if k != "command" && k != "description" {
+                each(v, &mut |_, s| {
+                    out.push('\n');
+                    out.push_str(s);
+                });
+            }
+        }
+        out
     })
 }
 

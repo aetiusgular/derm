@@ -1357,12 +1357,12 @@ pub fn names_entry(text: &str, entry: &str) -> bool {
             || (base == ".env" && matches!(next, Some('-' | '_')));
         // A template only when the whole name ends in its suffix:
         // `.env.example` and `.env.local.example`, not `.env.example.local`.
-        let tail: String = after
-            .chars()
-            .take_while(|c| name(*c) || *c == '.')
-            .collect();
-        let template = base == ".env" && ENV_TEMPLATES.iter().any(|t| tail.ends_with(t));
-        if left_ok && right_ok && !template {
+        let template = || {
+            let end = after.find(|c| !(name(c) || c == '.'));
+            let tail = &after[..end.unwrap_or(after.len())];
+            base == ".env" && ENV_TEMPLATES.iter().any(|t| tail.ends_with(t))
+        };
+        if left_ok && right_ok && !template() {
             return true;
         }
         from = i + text[i..].chars().next().map_or(1, char::len_utf8);

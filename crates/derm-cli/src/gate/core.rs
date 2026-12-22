@@ -489,8 +489,8 @@ pub(super) fn decide_call_inner(
     }
     // The open mode judges a path after its links too (row 1).
     if answer.action == Action::Allow && open.is_some() {
-        let shell = is_shell_tool(&answer.normalized_tool);
-        if let Some(entry) = super::open::linked_secret(call, shell, &shell_text, env) {
+        let tool = &answer.normalized_tool;
+        if let Some(entry) = super::open::linked_secret(call, tool, &shell_text, env) {
             let (permission, why) = super::open::linked_reason(entry);
             answer.action = Action::Ask;
             answer.name_reason(permission, why);

@@ -595,6 +595,7 @@ struct Acc {
 
 fn expand_text(text: &str, depth: usize, acc: &mut Acc) {
     if depth > MAX_DEPTH {
+        derm_core::bound::hit();
         return;
     }
     let (cmds, o) = split(text);

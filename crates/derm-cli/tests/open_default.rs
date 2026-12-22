@@ -394,12 +394,14 @@ fn asks(tool: &str, input: Value) -> Result<String, String> {
     Ok(reason)
 }
 
+type Pad = Box<dyn Fn(&str) -> String>;
+
 /// What derm did not read whole is never only recorded: each row's plainest
 /// command, behind enough text to pass every count, length, depth and time
 /// limit, asks or is refused.
 #[test]
 fn a_command_past_any_limit_still_asks() {
-    let pads: Vec<(&str, Box<dyn Fn(&str) -> String>)> = vec![
+    let pads: Vec<(&str, Pad)> = vec![
         (
             "words",
             Box::new(|c| {
@@ -445,7 +447,7 @@ fn a_command_past_any_limit_still_asks() {
         ),
         (
             "bytes",
-            Box::new(|c| format!("echo {}; {c}", "z".repeat(2_000_000))),
+            Box::new(|c| format!("echo {}; {c}", "z".repeat(700_000))),
         ),
         (
             "open",
