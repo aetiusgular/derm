@@ -671,9 +671,13 @@ g2b_refused g2b_a_a_dashdash_value_does_not_hide_a_driven_chat_on_macos claude-c
 # PA-1 and PA-2: the Remote Control words.
 g2b_refused g2b_a_the_macos_account_block_turns_remote_control_off claude-code "turns on Claude Code's Remote Control" --rc
 g2b_refused g2b_a_the_macos_account_block_turns_remote_control_off claude-code "turns on Claude Code's Remote Control" remote-control
+g2b_refused g2b_a_the_macos_account_block_turns_remote_control_off claude-code "turns on Claude Code's Remote Control" --remote-control
+g2b_refused g2b_a_the_macos_account_block_turns_remote_control_off claude-code "turns on Claude Code's Remote Control" rc
 # PA-1: C47 (codex is the "started anyway" script from M15R-1's round).
 g2b_refused g2b_a_codexs_driver_words_are_refused_on_a_macos_account codex "app-server lets another program drive Codex" app-server
 g2b_refused g2b_a_codexs_driver_words_are_refused_on_a_macos_account codex "mcp-server lets another program drive Codex" -- mcp-server
+g2b_refused g2b_a_codexs_driver_words_are_refused_on_a_macos_account codex "exec-server lets another program drive Codex" exec-server
+g2b_refused g2b_a_codexs_driver_words_are_refused_on_a_macos_account codex "remote-control lets another program drive Codex" remote-control
 # PA-3: Claude Code's managed preferences, PR-6c's steps: a root-written
 # plist with disableAllHooks, at the device's path, then at the account's.
 MP="/Library/Managed Preferences"
