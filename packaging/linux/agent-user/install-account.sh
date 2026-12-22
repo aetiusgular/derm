@@ -379,7 +379,7 @@ else
 			uring_have="$({ "$AUDITCTL" -l 2>/dev/null || true; } | grep -cE "^-a always,io_uring .*-F uid=${acct_uid}( |$)" || true)"
 			uring_missing=$((uring_want - uring_have))
 			if [ "$uring_missing" -gt 0 ]; then
-				echo "   $uring_missing of the missing rules are for io_uring: they need Linux 5.16 or later (this is $(uname -r)) and an auditctl built with io_uring support; if either is missing, file opens and connects this account makes through io_uring are not recorded"
+				echo "   $uring_missing of the missing rules are for io_uring: they need Linux 5.16 or later (this is $(uname -r)) and an auditctl built with io_uring support; if either is missing, file opens, renames, deletes, links and connects this account makes through io_uring are not recorded"
 			fi
 			if [ $((want - have)) -gt "$uring_missing" ]; then
 				echo "   fix those lines' files in $AUDIT_DIR, then run $AUGENRULES --load again"
