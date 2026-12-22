@@ -243,13 +243,21 @@ impl Serve {
         got
     }
 
-    /// The person's yes at the harness's own prompt: the plugin asks for an
-    /// approver, finds none, shows its prompt and records the outcome
-    /// (`contracts/gate-serve.md` 2.2 and `record`).
-    pub fn yes(&mut self, call: &Value, answer: &Value) {
-        self.ask(json!({"op": "approve", "call": call, "answer": answer, "canAsk": true}));
+    /// The person's answer to an ask, as the plugin passes it on
+    /// (`contracts/gate-serve.md` 2.2 and `record`): derm's approver's, or,
+    /// with none, the one at the harness's own prompt, which the plugin
+    /// records.
+    pub fn answer(&mut self, call: &Value, answer: &Value, yes: bool) {
+        let said = if yes { "allow" } else { "deny" };
+        let got =
+            self.ask(json!({"op": "approve", "call": call, "answer": answer, "canAsk": true}));
+        if got["kind"] != "harness" {
+            assert_eq!(got["kind"], said, "{got}");
+            return;
+        }
+        let label = if yes { "ask_accept" } else { "ask_reject" };
         let got = self.ask(
-            json!({"op": "record", "call": call, "answer": answer, "decision": "allow", "label": "ask_accept"}),
+            json!({"op": "record", "call": call, "answer": answer, "decision": said, "label": label}),
         );
         assert_eq!(got["ok"], true, "{got}");
     }

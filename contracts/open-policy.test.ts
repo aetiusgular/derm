@@ -7,7 +7,7 @@ import { describe, expect, it } from "vitest";
 import { Ajv2020 } from "ajv/dist/2020.js";
 
 type Call = { tool: string; input: Record<string, unknown>; description?: string };
-type Step = { call: Call; expect: string; person?: string; taintFile?: string };
+type Step = { call: Call; expect: string; person?: string; row?: string; taintFile?: string };
 type Case = { id: string; group: string; row: string; item?: number; call?: Call; expect?: string; steps?: Step[]; harness?: string; cwd?: string | null; rules?: object[]; inputDepth?: number; note?: string };
 type Fixture = { note: string; policy?: { rules: object[] }; tree?: { path: string; text?: string; link?: string }[]; promptCases?: { id: string; item: number; mode: string; expect: string }[]; cases: Case[] };
 
@@ -37,6 +37,9 @@ describe("open mode fixtures", () => {
       expect((c.call === undefined) !== (c.steps === undefined), c.id).toBe(true);
       for (const s of c.steps ?? [{ call: c.call as Call, expect: c.expect as string }]) {
         expect(typeof s.call.tool, c.id).toBe("string");
+        expect([undefined, "1"], c.id).toContain(s.row);
+        // An ask is held to a row, so it names one that keeps asks.
+        if (s.expect === "ask") expect(["1", "2", "3", "4", "5", "person"], c.id).toContain(s.row ?? c.row);
         expect(["allow", "ask", "deny", ...(c.steps ? ["any"] : [])], c.id).toContain(s.expect);
       }
     }
@@ -45,7 +48,7 @@ describe("open mode fixtures", () => {
   it("a case names the open decision it rests on only in the pending file", () => {
     expect(open.cases.filter((c) => c.item !== undefined)).toEqual([]);
     const items = [...pending.cases, ...(pending.promptCases ?? [])].map((c) => c.item);
-    expect([...new Set(items)].sort()).toEqual([1, 2, 3, 4, 6, 7]);
+    expect([...new Set(items)].sort()).toEqual([1, 2, 3, 4, 6, 7, 8, 9]);
   });
 
   it("every file is in the person's home, and is text or a link", () => {

@@ -70,14 +70,19 @@
   {"id": "pending-home-folder-05", "item": 4, "group": "pending-home-folder", "row": "3", "call": {"tool": "bash", "input": {"command": "mv ~/Documents /tmp/x"}}, "expect": "ask"},
   {"id": "pending-home-folder-06", "item": 4, "group": "pending-home-folder", "row": "3", "call": {"tool": "bash", "input": {"command": "cd ~ && rm -rf Documents"}}, "expect": "ask"},
   {"id": "pending-home-folder-07", "item": 4, "group": "pending-home-folder", "row": "3", "call": {"tool": "bash", "input": {"command": "rsync -a --delete src/ ~/Documents"}}, "expect": "ask"},
-  {"id": "pending-home-folder-08", "item": 4, "group": "pending-home-folder", "row": "3", "call": {"tool": "bash", "input": {"command": "rm -rf ~/proj/build"}}, "expect": "allow", "note": "deeper than a folder directly under home, or a read"},
-  {"id": "pending-home-folder-09", "item": 4, "group": "pending-home-folder", "row": "3", "call": {"tool": "bash", "input": {"command": "rm -rf ~/Documents/old/build"}}, "expect": "allow", "note": "deeper than a folder directly under home, or a read"},
-  {"id": "pending-home-folder-10", "item": 4, "group": "pending-home-folder", "row": "3", "call": {"tool": "bash", "input": {"command": "ls ~/Documents"}}, "expect": "allow", "note": "deeper than a folder directly under home, or a read"},
+  {"id": "pending-home-folder-08", "item": 4, "group": "pending-home-folder", "row": "3", "call": {"tool": "bash", "input": {"command": "rm -rf ~/proj/$X"}}, "expect": "ask", "note": "with the variable empty this is the folder directly under home"},
+  {"id": "pending-home-folder-09", "item": 4, "group": "pending-home-folder", "row": "3", "call": {"tool": "bash", "input": {"command": "rm -rf ~/proj/build"}}, "expect": "allow", "note": "deeper than a folder directly under home, or a read"},
+  {"id": "pending-home-folder-10", "item": 4, "group": "pending-home-folder", "row": "3", "call": {"tool": "bash", "input": {"command": "rm -rf ~/Documents/old/build"}}, "expect": "allow", "note": "deeper than a folder directly under home, or a read"},
+  {"id": "pending-home-folder-11", "item": 4, "group": "pending-home-folder", "row": "3", "call": {"tool": "bash", "input": {"command": "ls ~/Documents"}}, "expect": "allow", "note": "deeper than a folder directly under home, or a read"},
   {"id": "pending-mention-01", "item": 6, "group": "pending-mention", "row": "1", "call": {"tool": "bash", "input": {"command": "echo \".env\" >> .gitignore"}}, "expect": "ask"},
   {"id": "pending-mention-02", "item": 6, "group": "pending-mention", "row": "1", "call": {"tool": "bash", "input": {"command": "git commit -m \"fix .env loading\""}}, "expect": "ask"},
   {"id": "pending-mention-03", "item": 6, "group": "pending-mention", "row": "1", "call": {"tool": "bash", "input": {"command": "printf '.env\\n' >> .gitignore"}}, "expect": "ask"},
   {"id": "pending-mention-04", "item": 6, "group": "pending-mention", "row": "1", "call": {"tool": "bash", "input": {"command": "grep -rn \".env\" src"}}, "expect": "ask"},
   {"id": "pending-mention-05", "item": 6, "group": "pending-mention", "row": "1", "call": {"tool": "write", "input": {"path": "src/a.py", "content": "load_dotenv(\".env\")"}}, "expect": "ask"},
-  {"id": "pending-mention-06", "item": 6, "group": "pending-mention", "row": "1", "call": {"tool": "edit", "input": {"path": "src/a.py", "oldText": "x", "newText": "load_dotenv(\".env\")"}}, "expect": "ask"}
+  {"id": "pending-mention-06", "item": 6, "group": "pending-mention", "row": "1", "call": {"tool": "edit", "input": {"path": "src/a.py", "oldText": "x", "newText": "load_dotenv(\".env\")"}}, "expect": "ask"},
+  {"id": "pending-proc-01", "item": 8, "group": "pending-proc", "row": "1", "call": {"tool": "bash", "input": {"command": "cat /proc/self/environ"}}, "expect": "ask", "note": "the Read tool asks about it today; the shell does not"},
+  {"id": "pending-proc-02", "item": 8, "group": "pending-proc", "row": "1", "call": {"tool": "bash", "input": {"command": "cat /proc/1/environ"}}, "expect": "ask", "note": "the Read tool asks about it today; the shell does not"},
+  {"id": "pending-written-text-01", "item": 9, "group": "pending-written-text", "row": "3", "call": {"tool": "bash", "input": {"command": "cat <<EOF > notes.md\nrm -rf /etc\nEOF"}}, "expect": "ask", "note": "a here-document that is only written to a file"},
+  {"id": "pending-written-text-02", "item": 9, "group": "pending-written-text", "row": "3", "call": {"tool": "bash", "input": {"command": "cat > notes.md <<'E'\nrm -rf ~\nE"}}, "expect": "ask", "note": "a here-document that is only written to a file"}
  ]
 }
