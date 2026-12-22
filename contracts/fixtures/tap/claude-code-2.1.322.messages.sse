@@ -1,0 +1,31 @@
+: derm T3 fixture, recorded, not hand-written
+: Claude Code 2.1.322 (`claude --version` in the VM), model claude-haiku-5-5, Anthropic Messages API, one turn
+: response header request-id, as the VM's tap recorded it in providerRequestId: req_011Ci9Lvu3bp7S79H3C4hePa
+: VM run r-20261218-1421, 18 Dec 2026 14:24 UTC, step g5t3 (suite lane/auto-suite-t3 9952bf03), derm build lane/g5-t3 ca6400f2
+: recorded by derm's own tap with content capture on; this body is `t3_check.py extract` of the step log, unchanged below these comment lines
+: see README.md in this folder for what was elided or redacted and why
+: sha256 of the body below (as the step logged it): b478b2255e29cb237bf1ddc5a8dff0177843e3680785be7a546254170fff30eb
+event: message_start
+data: {"type":"message_start","message":{"model":"claude-haiku-5-5","id":"msg_011Ci9LvuJEJHxQWeP1L6o8V","type":"message","role":"assistant","content":[],"container":null,"stop_reason":null,"stop_sequence":null,"stop_details":null,"usage":{"input_tokens":2,"cache_creation_input_tokens":17245,"cache_read_input_tokens":0,"cache_creation":{"ephemeral_5m_input_tokens":0,"ephemeral_1h_input_tokens":17245},"output_tokens":1,"service_tier":"standard","inference_geo":"global","speed":"standard"},"diagnostics":null,"context_management":null}         }
+
+event: content_block_start
+data: {"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}  }
+
+event: ping
+data: {"type": "ping"}
+
+event: content_block_delta
+data: {"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"g"}             }
+
+event: content_block_delta
+data: {"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"5t3-cc"}               }
+
+event: content_block_stop
+data: {"type":"content_block_stop","index":0               }
+
+event: message_delta
+data: {"type":"message_delta","delta":{"stop_reason":"end_turn","stop_sequence":null,"stop_details":null,"container":null},"usage":{"input_tokens":2,"cache_creation_input_tokens":17245,"cache_read_input_tokens":0,"output_tokens":9,"output_tokens_details":{"thinking_tokens":0}},"context_management":{"applied_edits":[]}             }
+
+event: message_stop
+data: {"type":"message_stop"              }
+

@@ -394,8 +394,23 @@ pub struct RequestRecord {
     pub upstream: String,
     pub model: String,
     pub status: Option<u16>,
+    /// Every input token, cached or not (`apis::ResponseInfo::input_tokens`):
+    /// the sum old readers know.
     pub input_tokens: Option<u64>,
     pub output_tokens: Option<u64>,
+    /// T3: the part of `input_tokens` read from the provider's cache, and
+    /// the part written to it.
+    pub cache_read_tokens: Option<u64>,
+    pub cache_write_tokens: Option<u64>,
+    /// T3: why the model stopped, in the provider's word (`stop_word`).
+    pub stop_reason: Option<String>,
+    /// T3: the provider's id for this request, from the response header its
+    /// own client reads; kept only when it has an id's form
+    /// (`provider_request_id`; case 114: never a header's value as such).
+    pub provider_request_id: Option<String>,
+    /// T3: milliseconds from the tap's start on the request to the first
+    /// byte of the reply's body; `None` when no body byte came.
+    pub first_byte_ms: Option<u64>,
     pub duration_ms: u64,
     pub tools_offered: u64,
     pub tool_calls: u64,
@@ -417,6 +432,20 @@ impl RequestRecord {
         d.insert("status".into(), json!(self.status));
         d.insert("inputTokens".into(), json!(self.input_tokens));
         d.insert("outputTokens".into(), json!(self.output_tokens));
+        d.insert("cacheReadTokens".into(), json!(self.cache_read_tokens));
+        d.insert("cacheWriteTokens".into(), json!(self.cache_write_tokens));
+        d.insert(
+            "stopReason".into(),
+            json!(self.stop_reason.as_deref().map(stop_word)),
+        );
+        d.insert(
+            "providerRequestId".into(),
+            json!(self
+                .provider_request_id
+                .as_deref()
+                .and_then(provider_request_id)),
+        );
+        d.insert("firstByteMs".into(), json!(self.first_byte_ms));
         d.insert("durationMs".into(), json!(self.duration_ms));
         d.insert("toolsOffered".into(), json!(self.tools_offered));
         d.insert("toolCalls".into(), json!(self.tool_calls));
@@ -455,6 +484,115 @@ impl RequestRecord {
             pid: None,
             approval_id: None,
         }
+    }
+}
+
+/// The longest provider request id kept. Anthropic's look like
+/// `req_018EeWyXxfu5pfWkrYcMdjWG` (https://platform.claude.com/docs/en/api/errors,
+/// "Request ID"); OpenAI's are `req_` and 32 hex digits.
+pub const MAX_REQUEST_ID: usize = 128;
+/// The longest stop reason kept.
+pub const MAX_STOP_WORD: usize = 64;
+
+/// An id's characters: ASCII letters, digits, `_`, `-`, `.` and `:`.
+fn id_chars(text: &str) -> bool {
+    text.bytes()
+        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.' | b':'))
+}
+
+/// A provider request id from a response header's value, kept only when the
+/// whole value has an id's form (`id_chars`, 1 to `MAX_REQUEST_ID` bytes)
+/// and no known secret's shape (`secret_shaped`): a header that carries
+/// anything else (a credential, a list, a line break, prose) is not kept at
+/// all, never cut down to a part (case 114, C-G5-7). The form alone let a
+/// bare key through (review A F1): an Anthropic key or an OpenAI `sk-` key
+/// is all id characters and fits the length.
+pub fn provider_request_id(value: &str) -> Option<String> {
+    (!value.is_empty() && value.len() <= MAX_REQUEST_ID && id_chars(value) && !secret_shaped(value))
+        .then(|| value.to_string())
+}
+
+/// `provider_request_id`, and never a value that is, holds, or is held in
+/// one of `credentials`: the values of the request's own credential headers
+/// as the client sent them and as they were forwarded, and their words
+/// (review A F1: an upstream that echoes the key, such as a debug proxy or
+/// a local gateway). A credential piece under 8 bytes is matched only when
+/// equal, so a scheme word or a short test value does not drop every id.
+pub fn provider_request_id_beside(value: &str, credentials: &[&str]) -> Option<String> {
+    let id = provider_request_id(value)?;
+    // ASCII letter case folded on both sides (fix round 2, R2): an echo of
+    // the key in upper or lower case is still the key.
+    let folded = id.to_ascii_lowercase();
+    let mine = credentials.iter().any(|c| {
+        credential_pieces(c).any(|p| {
+            let p = p.to_ascii_lowercase();
+            p == folded
+                || (p.len() >= MIN_CREDENTIAL_PIECE && (folded.contains(&p) || p.contains(&folded)))
+        })
+    });
+    (!mine).then_some(id)
+}
+
+/// The shortest credential piece matched inside an id, or an id inside it.
+const MIN_CREDENTIAL_PIECE: usize = 8;
+
+/// Whether a request header's value is collected as a credential for
+/// `provider_request_id_beside` (case 114): every name
+/// `derm_core::redact::secret_like` takes (`authorization`, `x-api-key`,
+/// `api-key`, names holding `token`, `secret`, `password`, `credential` ...),
+/// `cookie`, and any name that holds `key`, `auth`, `token` or `secret` in
+/// any letter case, such as `X-Auth-Key`, Azure API Management's
+/// `Ocp-Apim-Subscription-Key` or `Helicone-Auth` (fix round 2, R2). A
+/// name that holds none of these words is not collected, so a gateway key
+/// sent under such a name is outside this filter. Collecting too much only
+/// drops an id, never records a secret.
+pub fn credential_header(name: &str) -> bool {
+    let n = name.to_ascii_lowercase();
+    derm_core::redact::secret_like(&n)
+        || n == "cookie"
+        || ["key", "auth", "token", "secret"]
+            .iter()
+            .any(|w| n.contains(w))
+}
+
+/// A credential header's value and its words: the whole value, the part
+/// after an auth scheme (`Bearer <key>`), and each word split on spaces,
+/// commas, semicolons and `=` (a cookie's values).
+fn credential_pieces(value: &str) -> impl Iterator<Item = &str> {
+    let value = value.trim();
+    std::iter::once(value)
+        .chain(value.split_once(' ').map(|(_, rest)| rest.trim()))
+        .chain(value.split(|c: char| c.is_whitespace() || matches!(c, ',' | ';' | '=')))
+        .filter(|p| !p.is_empty())
+}
+
+/// A known secret's shape, which no provider's request id has (Anthropic's
+/// are `req_` and base62, the errors page's `req_018EeWyXxfu5pfWkrYcMdjWG`;
+/// OpenAI's `req_` and hex): any value that begins `sk-` (Anthropic's
+/// `sk-ant-` keys and tokens, OpenAI's `sk-`, `sk-proj-`, `sk-svcacct-`,
+/// `sk-admin-`), in any letter case; a JWT or base64 JSON (`eyJ`, `{"`
+/// encoded); a Google API key (`AIza`); and every token shape derm's own
+/// redactor knows (`derm_core::redact::secret_word`: GitHub, GitLab and
+/// Slack prefixes, AWS key ids, derm's 64-hex tokens).
+fn secret_shaped(value: &str) -> bool {
+    let lower = value.to_ascii_lowercase();
+    lower.starts_with("sk-")
+        || value.starts_with("eyJ")
+        || value.starts_with("AIza")
+        || derm_core::redact::secret_word(value)
+}
+
+/// A stop reason as the record keeps it: the provider's word when it is one
+/// (`id_chars`, 1 to `MAX_STOP_WORD` bytes; every documented value is, such
+/// as `end_turn`, `tool_use`, `max_output_tokens`, `tool_calls`), else
+/// `other`, so an upstream's text never reaches the record; and `other`
+/// for a word in a known secret's shape (`secret_shaped`, fix round 2, I4),
+/// which no documented stop reason has.
+pub fn stop_word(text: &str) -> String {
+    if !text.is_empty() && text.len() <= MAX_STOP_WORD && id_chars(text) && !secret_shaped(text) {
+        text.to_string()
+    } else {
+        "other".to_string()
     }
 }
 
@@ -572,6 +710,233 @@ mod tests {
         let got =
             serde_json::to_value(rec.event("chat-fixture", "codex", 1_793_000_000_000)).unwrap();
         assert_eq!(got, read("openai-responses.expected.json")[0]);
+    }
+
+    /// T3: the request record keeps the cache split, the stop reason, the
+    /// provider's request id and the time to the first byte, each `null`
+    /// when unknown; `inputTokens` stays the sum for old readers.
+    #[test]
+    fn t3_a_request_record_carries_the_rest_of_the_usage_block() {
+        let rec = RequestRecord {
+            id: "tap-req-c-1".into(),
+            api: Some(Api::AnthropicMessages),
+            upstream: "api.anthropic.com".into(),
+            model: "claude-x".into(),
+            status: Some(200),
+            input_tokens: Some(1212),
+            output_tokens: Some(40),
+            cache_read_tokens: Some(900),
+            cache_write_tokens: Some(300),
+            stop_reason: Some("tool_use".into()),
+            provider_request_id: Some("req_018EeWyXxfu5pfWkrYcMdjWG".into()),
+            first_byte_ms: Some(812),
+            duration_ms: 2400,
+            ..Default::default()
+        };
+        let d = rec.event("c", "claude-code", 0).detail;
+        assert_eq!(d["inputTokens"], 1212);
+        assert_eq!(d["cacheReadTokens"], 900);
+        assert_eq!(d["cacheWriteTokens"], 300);
+        assert_eq!(d["stopReason"], "tool_use");
+        assert_eq!(d["providerRequestId"], "req_018EeWyXxfu5pfWkrYcMdjWG");
+        assert_eq!(d["firstByteMs"], 812);
+        let d = RequestRecord::default().event("c", "claude-code", 0).detail;
+        for k in [
+            "cacheReadTokens",
+            "cacheWriteTokens",
+            "stopReason",
+            "providerRequestId",
+            "firstByteMs",
+        ] {
+            assert_eq!(d.get(k), Some(&Value::Null), "{k}");
+        }
+    }
+
+    /// Case 114 and C-G5-7: a provider request id is kept only as an id;
+    /// a header value that is not one is never kept.
+    #[test]
+    fn t3_only_an_id_shaped_value_is_a_provider_request_id() {
+        for ok in [
+            "req_018EeWyXxfu5pfWkrYcMdjWG",
+            "req_9f2c4e1b6a7d4c3e8f0a1b2c3d4e5f60",
+            "0b4f5f0e-6c1d-4b8e-9a43-0f1e2d3c4b5a",
+        ] {
+            assert_eq!(provider_request_id(ok).as_deref(), Some(ok));
+        }
+        for bad in [
+            "",
+            "Bearer sk-ant-oat01-SECRET",
+            "req_1, req_2",
+            "req_1\r\nx",
+            "req_\u{e9}",
+            &"r".repeat(129),
+        ] {
+            assert_eq!(provider_request_id(bad), None, "{bad:?}");
+        }
+    }
+
+    /// Synthetic keys at the vendors' lengths (never a real key): the
+    /// prefix, then `fill` repeated to `len` bytes of base64url.
+    fn synthetic_key(prefix: &str, len: usize) -> String {
+        let fill = "Zq7_Xw3-Lp9mT2vB";
+        let mut k = prefix.to_string();
+        while k.len() < len {
+            k.push_str(fill);
+        }
+        k.truncate(len);
+        k
+    }
+
+    /// Review A F1 (case 114): a bare key passes the id's form, so the form
+    /// alone kept it. A value in a known secret shape is never an id.
+    #[test]
+    fn f1_a_bare_key_in_a_secret_shape_is_never_a_provider_request_id() {
+        for bad in [
+            // Anthropic API key and OAuth token, about 108 bytes.
+            synthetic_key("sk-ant-api03-", 108),
+            synthetic_key("sk-ant-oat01-", 108),
+            // OpenAI's legacy key (51 bytes) and newer prefixes.
+            synthetic_key("sk-", 51),
+            synthetic_key("sk-proj-", 120),
+            synthetic_key("sk-svcacct-", 120),
+            synthetic_key("sk-admin-", 90),
+            // Short ones too: a request id never starts `sk-`.
+            "sk-x".to_string(),
+            "SK-ANT-API03-ABC".to_string(),
+            // A JWT's head (`{"` in base64url) and a Google API key.
+            "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.c2ln".to_string(),
+            synthetic_key("AIza", 39),
+            // The shapes derm's own redactor knows (`derm_core::redact`).
+            synthetic_key("ghp_", 40),
+            "0123456789abcdef".repeat(4),
+        ] {
+            assert!(bad.len() <= MAX_REQUEST_ID && id_chars(&bad), "{bad}");
+            assert_eq!(provider_request_id(&bad), None, "{bad}");
+            assert_eq!(provider_request_id_beside(&bad, &[]), None, "{bad}");
+        }
+    }
+
+    /// Review A F1: a value equal to, or holding, or held in, a credential
+    /// the request carried is never kept, whatever its shape (a gateway's
+    /// key has no known prefix); an id that is not one is still kept.
+    #[test]
+    fn f1_the_requests_own_credential_is_never_a_provider_request_id() {
+        let key = synthetic_key("gw_live_", 64);
+        let bearer = format!("Bearer {key}");
+        let creds = [bearer.as_str(), "x-short"];
+        assert_eq!(provider_request_id(&key).as_deref(), Some(key.as_str()));
+        for bad in [
+            key.clone(),
+            format!("req_{key}"),
+            format!("{key}.1"),
+            key[..40].to_string(),
+            "x-short".to_string(),
+        ] {
+            assert_eq!(provider_request_id_beside(&bad, &creds), None, "{bad}");
+        }
+        for ok in [
+            "req_018EeWyXxfu5pfWkrYcMdjWG",
+            "req_9f2c4e1b6a7d4c3e8f0a1b2c3d4e5f60",
+        ] {
+            assert_eq!(provider_request_id_beside(ok, &creds).as_deref(), Some(ok));
+        }
+    }
+
+    /// Fix round 2, R2 (case 114, defence in depth): a request header whose
+    /// name says it holds a key, a token, a secret or an auth value is a
+    /// credential, not only the names `secret_like` lists: Azure API
+    /// Management's `Ocp-Apim-Subscription-Key`, `X-Auth-Key`, Helicone's
+    /// `Helicone-Auth`. Headers that carry no credential are not.
+    #[test]
+    fn r2_any_header_named_like_a_key_token_secret_or_auth_is_a_credential() {
+        for name in [
+            "authorization",
+            "Proxy-Authorization",
+            "x-api-key",
+            "api-key",
+            "X-Goog-Api-Key",
+            "X-Auth-Key",
+            "Ocp-Apim-Subscription-Key",
+            "Helicone-Auth",
+            "X-Auth-Token",
+            "x-client-secret",
+            "Cookie",
+        ] {
+            assert!(credential_header(name), "{name}");
+        }
+        for name in [
+            "content-type",
+            "accept",
+            "user-agent",
+            "anthropic-version",
+            "anthropic-beta",
+            "x-stainless-retry-count",
+            "originator",
+            "session_id",
+            "content-length",
+        ] {
+            assert!(!credential_header(name), "{name}");
+        }
+    }
+
+    /// Fix round 2, R2: the request's own credential echoed in another
+    /// letter case is still the credential, so it is never kept as an id.
+    #[test]
+    fn r2_the_requests_own_credential_in_another_letter_case_is_never_a_provider_request_id() {
+        let key = synthetic_key("gw_live_", 64);
+        let bearer = format!("Bearer {key}");
+        let creds = [bearer.as_str()];
+        for bad in [
+            key.to_ascii_uppercase(),
+            key.to_ascii_lowercase(),
+            format!("REQ_{}", key.to_ascii_uppercase()),
+            key[..40].to_ascii_uppercase(),
+        ] {
+            assert_eq!(provider_request_id_beside(&bad, &creds), None, "{bad}");
+        }
+        for ok in [
+            "req_018EeWyXxfu5pfWkrYcMdjWG",
+            "req_9f2c4e1b6a7d4c3e8f0a1b2c3d4e5f60",
+        ] {
+            assert_eq!(provider_request_id_beside(ok, &creds).as_deref(), Some(ok));
+        }
+    }
+
+    /// Fix round 2, I4 (review of fix round 1): a stop reason in a known
+    /// secret's shape is recorded as `other`, like any value that is not a
+    /// short word; every documented stop reason is still kept.
+    #[test]
+    fn i4_a_stop_reason_in_a_secret_shape_is_other() {
+        for bad in [
+            synthetic_key("sk-", 51),
+            synthetic_key("sk-ant-api03-", 60),
+            "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.c2ln".to_string(),
+            synthetic_key("AIza", 39),
+            synthetic_key("ghp_", 40),
+            "0123456789abcdef".repeat(4),
+        ] {
+            assert!(bad.len() <= MAX_STOP_WORD && id_chars(&bad), "{bad}");
+            assert_eq!(stop_word(&bad), "other", "{bad}");
+        }
+        for ok in [
+            "end_turn",
+            "max_tokens",
+            "stop_sequence",
+            "tool_use",
+            "pause_turn",
+            "refusal",
+            "stop",
+            "length",
+            "tool_calls",
+            "content_filter",
+            "function_call",
+            "completed",
+            "failed",
+            "cancelled",
+            "max_output_tokens",
+        ] {
+            assert_eq!(stop_word(ok), ok);
+        }
     }
 
     #[test]

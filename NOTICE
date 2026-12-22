@@ -83,3 +83,17 @@ A third-party schema, added by the S build (1 Dec 2026), for the test of derm's 
 LICENSES/MIT-Orca.txt is that repository's LICENSE at the same tag.
 
 Unicode data in a dependency: the `derm` binary holds Unicode's normalization and general-category tables through the crates unicode-normalization 0.1.26 and unicode-properties 0.1.5 ((MIT OR Apache-2.0) AND Unicode-3.0, https://github.com/unicode-rs). unicode-normalization also brings tinyvec 1.13.3 (Zlib OR Apache-2.0 OR MIT).
+
+Third-party test data, added by T3 (18 Dec 2026; G5 T3 fix round 1, review B finding B2):
+
+| Here | What | Source | Licence |
+|---|---|---|---|
+| contracts/fixtures/tap/anthropic-sdk.message-delta-fields.sse, anthropic-sdk.message-delta-omitted-usage.sse, anthropic-sdk.tool-use.sse | Three recorded-format Messages streams from the SDK's own tests, copied byte for byte (sha256 194442cb0bb34fa71ebfe7779221ed0761f6ca1714e626c01178e81dd3b79600, 163b57c8fbb83a2bd74c474b8afa130159a00c8fbce96d7d24e42c082f1fb76f, 53787cbf836155a1f5dffb60cde0cf0fa42e21db2dbed0aa76f51c76a70b02f6) | anthropics/anthropic-sdk-python at tag v2.22.0, tests/lib/streaming/fixtures/message_delta_fields_response.txt, message_delta_omitted_usage_response.txt, tool_use_response.txt | Apache-2.0, Copyright 2023 Anthropic, PBC. (that repository's LICENSE, line 189, at the same tag), LICENSES/Apache-2.0.txt |
+| crates/derm-tap/src/apis/tests.rs (the `response.failed` event in `t3_hand_shaped_stand_in_responses_stop_reason_from_incomplete_and_failed`, and the usage blocks in `t3_codex_responses_usage_keeps_cached_and_cache_write_apart`); crates/derm-tap/tests/server.rs (the usage block in `t3_a_responses_reply_takes_its_id_from_x_request_id`) | Test events and usage values from Codex's own tests, copied unchanged: `context_window_error_is_fatal`'s `response.failed` event, `parses_cache_write_token_usage`'s usage, `ev_completed`'s usage | openai/codex at tag rust-v0.163.0, codex-rs/codex-api/src/sse/responses.rs (lines 868-878, 1158-1159), codex-rs/core/tests/common/responses.rs (line 773 on) | Apache-2.0, Copyright 2025 OpenAI (that repository's LICENSE, line 189, at the same tag), LICENSES/Apache-2.0.txt |
+
+The NOTICE of openai/codex at rust-v0.163.0 reads, for the part that pertains
+to the events above: "OpenAI Codex / Copyright 2025 OpenAI". The rest of that
+NOTICE names Ratatui code, none of which is copied here. anthropic-sdk-python
+at v2.22.0 has no NOTICE file (404 at the tag, read 18 Dec 2026). The terms of
+both LICENSE files match LICENSES/Apache-2.0.txt word for word (compared with
+whitespace folded, 18 Dec 2026).
