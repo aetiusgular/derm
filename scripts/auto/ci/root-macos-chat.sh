@@ -1685,6 +1685,12 @@ EOF
 		# Line 2 (PA-4): the same turn while HOME's .zshenv ends every zsh
 		# that reads it. A gate run through such a zsh would exit 0 with no
 		# answer, and Claude Code would run the denied call.
+		# What a green deny does not show: that derm's ZDOTDIR is set. Claude
+		# Code 2.1.322 runs a hook by /bin/sh -c, which reads no .zshenv
+		# (PR-3, lane_3_g2b_design.md: V for a SessionStart hook, I for this
+		# PreToolUse one), so the denied call would stay denied without it.
+		# The allowed command does run in zsh, so that one should fail
+		# without ZDOTDIR (I); the PA-4 chat above checks its value.
 		lf_clean
 		b1z0="$(b1_zsh)"
 		printf 'exit 0\n' | lf_put "$LFH/.zshenv"
