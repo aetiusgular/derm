@@ -33,6 +33,7 @@ from test_lf_seam import Effects, Judge, LfModel, PolicyTurn, Script, Tail, Tool
 # Its Wiring has another name here, as this file has one of its own.
 from test_g2b_mac import Compare, Cut, Guard, Lists, Names, Run  # noqa: F401
 from test_g2b_mac import Wiring as G2bWiring  # noqa: F401
+from test_g2b_turns import Judged, Parts, Turns  # noqa: F401  (B3 and B4: the turns and their judge)
 
 HERE = Path(__file__).resolve().parent
 SCRIPT = HERE / "bridge-mac.sh"
