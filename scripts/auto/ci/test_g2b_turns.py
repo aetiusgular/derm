@@ -678,6 +678,19 @@ class Parts(Folder):
         self.assertIn('bin_sha256: "%s"' % judge_g2b.PIN, rs)
         self.assertEqual(judge_g2b.PIN, PIN)
 
+    def test_ci_rehearses_the_turns_between_the_checks_and_the_way_out(self):
+        ci = (ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")
+        run = ci[ci.index("- name: g2b-mac.sh from the bundle"):]
+        run = run[:run.index("\n      # ")]
+        at = [run.index(x) for x in ('g2b-mac.sh"\n', "rc=$?", 'g2b/turns.sh" rehearse || {', 'g2b-exit.sh" ||', "exit $rc")]
+        self.assertEqual(at, sorted(at))
+        self.assertRegex(run, r'turns\.sh" rehearse \|\| \{[^}]*rc=1; \}\n')
+        self.assertNotIn('turns.sh" real', ci)
+        # Every file turns.sh reads beside it is in the bundle.
+        stage = ci[ci.index("- name: g2b, its parts for the bundle"):ci.index('touch "$st.done"')]
+        for f in sorted(set(re.findall(r"\$G2B/(\w[\w.]*)", (G2B / "turns.sh").read_text(encoding="utf-8")))):
+            self.assertIn(f, stage)
+
     def test_the_sign_in_words(self):
         for name, words in turn_facts.SIGN_IN_WORDS:
             self.assertEqual(turn_facts.words_of(words + " and more"), name)
