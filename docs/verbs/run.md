@@ -26,8 +26,12 @@ On a Linux agent account (`--account`, or the account `agents.default` names) on
 Some agents take a project's settings over yours, so a repository can bring settings that switch off the agent's hooks, and derm's gate with them. In a chat of your own under `--boundary none` or `srt`, `derm run` stops that:
 
 - **It holds the gate on** where the agent offers a way: on the agent's line, with a variable, or with settings of that chat alone. That is Claude Code, Codex, Crush, Droid, oh-my-pi, OpenClaude, Pi and Qwen Code.
-- **It does not start the agent** where nothing holds the gate on, and names the file and the line. That is Command Code, Copilot CLI, Gemini CLI and goose, and a few cases in OpenClaude and Qwen Code.
-- **It ends a chat** whose project comes to switch the gate off while it runs, by `git pull` say, and says how to go on. `derm run` does not exit with 0 then. That is Command Code, Copilot CLI, Gemini CLI, OpenClaude and Qwen Code, which read a project's settings again.
+- **It does not start the agent** where nothing holds the gate on, and names the file and the line. That is Command Code, Copilot CLI, Gemini CLI and goose, and a few cases in Crush, OpenClaude and Qwen Code.
+- **It ends a chat** whose project comes to switch the gate off while it runs, by `git pull` say, and says how to go on. `derm run` does not exit with 0 then, and a call that waits for your answer does not run. That is Command Code, Copilot CLI, Gemini CLI and OpenClaude, which read a project's settings again, and Qwen Code. derm looks at the project's own settings five times a second. At the settings of other worktrees, and at OpenClaude's agents, commands and skills, it looks up to five seconds apart in a large project. A Copilot CLI chat that you send into another folder yourself, with `/cwd`, goes by the settings there, and derm does not end it.
+
+A project can also set variables: in its settings for OpenClaude and Qwen Code, in its config for Crush, and in a `.env` file for Crush, Gemini CLI and Qwen Code. derm's hook gets them too, and with some of them it does not run: those that the shell or the system's loader goes by, `SHELLOPTS` or `LD_DEBUG` say. derm does not start the agent with one of those. Where a project sets others, derm first runs its hook once with them, and does not start the agent if the hook gives another answer than without them.
+
+Your entry for derm in OpenClaude or Command Code may be from an earlier release. A project can then have the same one, and derm does not start the agent beside it. `derm connect <agent> --gate --write` renews yours.
 
 What you switched off yourself, in your own settings or on this line, stays off. `--ungated` leaves the project its say, for that one chat.
 
