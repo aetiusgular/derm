@@ -1,9 +1,9 @@
 #!/bin/bash
 # G2b stage 1, B3: the turns of the Mac run (plan g2b_stage1_eval_plan.md 2.2,
-# rows D1 to D5; E1 and E2 are written and stopped). One turn is one `derm run
-# claude-code --account <slug> --boundary none` with one fixed text, under a
-# fixed policy file of the person's. Each turn leaves one evidence file
-# (turn_facts.py), which judge_g2b.py judges; this script judges nothing.
+# rows D1 to D5, E1 and E2). One turn is one `derm run claude-code --account
+# <slug> --boundary none` with one fixed text, under a fixed policy file of the
+# person's. Each turn leaves one evidence file (turn_facts.py), which
+# judge_g2b.py judges; this script judges nothing.
 #
 #   sudo SUDO_USER=<the person> DERM_ROOT_MACOS_TEST=1 DERM_CI_DERM=.. DERM_CI_DAEMON=.. \
 #     DERM_G2B_EVIDENCE=<root's empty folder> .../g2b/turns.sh rehearse|real
@@ -17,9 +17,20 @@
 #   spends no turn of anybody's and is evidence of no line of the contract.
 # - real: the Mac runner's own user, SIP on, and a sign-in that part C made.
 #   Part C is not built, and nothing here signs in or out, so today it refuses.
-# - E1 waits for Tony's answer (T3: may a program change the test sign-in's
-#   expiry time). Until then it is stopped here, in both kinds, and that
-#   program is not written.
+#   It ends 0 once every turn there may be was made, which is no verdict: 3 is
+#   a run without E1 or E2, which cannot pass.
+# - E1 is a real run's alone. Just before it, store_expiry.py makes the test
+#   sign-in past its time (plan 2.3): as the account, between chats. At any
+#   answer of that program's but its two numbers, neither E1 nor E2 is made. Nor
+#   is E2 after a renewal that judge J3 calls Lost.
+# - The one line that says so ("STOPPED before E1") has all there is to know:
+#   which programs of the account's run, or what the sign-in's expiry time reads
+#   now, as a program that was stopped may have changed it and not said so.
+# - A rehearsal has no sign-in and makes no E1. It gives that program a made-up
+#   file at the store's own path, where there is none, looks at what became of
+#   it and takes it away, all before the next chat. Only a file with its own
+#   mark is taken away. A KILL just then leaves it, and g2b-exit.sh stops at it:
+#   that is CI's machine, which is thrown away.
 # - The cap is 10 turns a run, counted in the state file before each starts,
 #   so a stop or a second start of this script does not begin the count again.
 # - A spare only for a turn that judge_g2b.py calls not judged, 3 in all, and
@@ -28,8 +39,9 @@
 # What it writes outside the evidence folder: /private/tmp/derm-m15, the
 # person's ~/.derm/policy.json (refused when one is there; g2b-exit.sh removes
 # it after a KILL), the state file's part and turn lines, and, as the account,
-# files in its own project folders. Raw output holds the model's text: it is
-# in root's own folder and goes at each turn's end.
+# files in its own project folders and the 13 digits of E1's (in a rehearsal the
+# made-up file). Raw output holds the model's text: it is in root's own folder
+# and goes at each turn's end.
 # Written for /bin/bash 3.2.
 set -u
 export LC_ALL=C PATH=/usr/bin:/bin:/usr/sbin:/sbin
@@ -40,7 +52,7 @@ MAX_TURNS=10 MAX_SPARES=3 TURN_LIMIT=300
 # All turns together, in seconds: a rehearsal shares CI's step, whose own limit
 # would end it before g2b-exit.sh. Ten real turns of 300 s fit in an hour.
 PART_LIMIT=900 REAL_PART_LIMIT=3600
-OURS="" MADE_WORK="" ENDED=""
+OURS="" MADE_WORK="" ENDED="" MADE_UP="" ASKED="" LOST=""
 
 note() { echo "  note: $*"; }
 as() { # as g2b-mac.sh's
@@ -61,11 +73,86 @@ state_part() { # the state file's part, by a whole new file
 }
 turns_taken() { state_get turn | grep -c .; }
 spares_taken() { state_get turn | grep -vc ' 1$'; }
+made() { state_get turn | grep -q "^$1 "; }
+# A program of ours that reads or changes the account's sign-in, run as the
+# account. Apple's /usr/bin/python3 only finds the real Python, and may run
+# xcodebuild to do so, as its user, whose own agents launchd then starts: so
+# root asks it which one that is. From /, which every user may read.
+account_py() { (cd / && as "$A" "$(/usr/bin/python3 -I -c 'import sys; print(sys.executable)')" -I "$@" 2>/dev/null); }
 
-# E1 and E2 use the sign-in. Says why not, and is the only way to them.
-e_stop() { # $1 the turn
-	echo "  STOPPED before $1: it needs a sign-in that is past its time, and the program that would set that time waits for Tony's answer (T3); it is not written"
+# E1 and E2 use the sign-in. Says why one of them is not made, and no more.
+e_stop() { # $1 the turn, $2 why
+	echo "  STOPPED before $1: $2"
 	return 1
+}
+# What the sign-in's expiry time is now, in words, whoever changed it.
+time_now() {
+	local facts at='"expiresAt": ([0-9]{13})[}]$'
+	facts="$(account_py "$S/ci/store_facts.py" "$SIGNIN")"
+	if [[ "$facts" =~ $at ]]; then echo "the sign-in's expiry time reads ${BASH_REMATCH[1]} (ms)"; else echo "the sign-in's expiry time cannot be read"; fi
+}
+# The only way to store_expiry.py: a real run's sign-in, or a rehearsal's
+# made-up file, and never the other way round. Sets OLD and NEW (ms), or says
+# why E1 is not made, in that program's own words.
+expire() {
+	local said code now="" busy="is running, and that may be a chat: " numbers='^0 [0-9]{13} [0-9]{13}$'
+	OLD="" NEW=""
+	case "$MODE:$MADE_UP" in real: | rehearsal:?*) ;; *) e_stop E1 "a run of this kind ($MODE) has no such file"; return 1 ;; esac
+	# For own_end: a stop from here on says what the time reads.
+	ASKED=1
+	# What a chat leaves may take a moment to end. That answer comes before the
+	# program opens anything, so it can be asked again.
+	for _ in 1 2 3 4 5 6 7 8 9 10; do
+		said="$(account_py "$S/ci/store_expiry.py" "$SLUG" "$SIGNIN")"
+		code=$?
+		case "$said" in *"$busy"*) sleep 1 ;; *) break ;; esac
+	done
+	if ! [[ "$code $said" =~ $numbers ]]; then
+		case "$said" in *"$busy"*) ;; *) now="; $(time_now)" ;; esac
+		e_stop E1 "store_expiry.py: ${said:-no answer} (exit $code)$now"
+		ASKED=""
+		return 1
+	fi
+	OLD="${said% *}" NEW="${said#* }"
+	note "E1: the sign-in's expiry time was $OLD and is $NEW (ms)"
+	ASKED=""
+}
+# E1's part of a rehearsal. The account puts the made-up file there, by a name
+# that must be free, and takes it away; whether it is right is asked by cmp and
+# store_facts.py, so no sign-in's text is ever in this script's hands. No chat
+# may see it: Claude Code would send its made-up token to the vendor.
+rehearse_e1() {
+	local old text right="" left=""
+	echo "== E1's expiry time, on a made-up file"
+	old=$(($(now_ms) + 28800000))
+	# Its mark: from here on own_end looks for a file with it.
+	MADE_UP="made-up-$$-$RANDOM$RANDOM"
+	text='{"claudeAiOauth":{"accessToken":"'"$MADE_UP"'","refreshToken":"made-up","expiresAt":'"$old"',"refreshTokenExpiresAt":'"$((old + 2592000000))"',"scopes":["user:inference"],"subscriptionType":"max","subscriptionTypeSource":"sign_in","rateLimitTier":null}}'
+	if ! printf %s "$text" | (cd / && as "$A" /bin/sh -c 'umask 077; set -C; true >"$1" || exit 1; cat >>"$1" || { rm -f "$1"; exit 1; }' _ "$SIGNIN"); then
+		unmake || left="; a file is there, and it stays"
+		MADE_UP=""
+		echo "  FAIL: E1: no made-up file could be put at $SIGNIN$left"
+		return 1
+	fi
+	if expire; then
+		if [ "$OLD" = "$old" ] && [ "$NEW" -lt "$(now_ms)" ] && printf %s "${text/$old/$NEW}" | as "$A" /usr/bin/cmp -s - "$SIGNIN" &&
+			[ "$(account_py "$S/ci/store_facts.py" "$SIGNIN")" = '{"state": "there", "mode": "600", "links": 1, "own": true, "expiresAt": '"$NEW"'}' ]; then
+			right=1
+		else
+			echo "  FAIL: E1: the 13 digits of the made-up file are not all that changed, or they are not as store_expiry.py says"
+		fi
+	fi
+	unmake || { echo "  FAIL: E1: the made-up file is still at $SIGNIN"; return 1; }
+	[ -n "$right" ] || return 1
+	e_stop E1 "a rehearsal has no sign-in; the made-up one was changed as E1 asks, and is gone"
+	return 0
+}
+# Takes away what has the made-up file's mark, and nothing else. Whether there
+# is no file then.
+unmake() {
+	as "$A" /usr/bin/grep -qsF "$MADE_UP" "$SIGNIN" && as "$A" /bin/rm -f "$SIGNIN"
+	there "$SIGNIN" && return 1
+	MADE_UP=""
 }
 
 # What each turn is. Sets TEXT, POLICY, WORDS, PROJECT, STEPS (the stand-in
@@ -157,6 +244,8 @@ attempt() { # $1 the turn, $2 the attempt
 	if [ $((SECONDS - BEGAN)) -ge "$PART_LIMIT" ]; then echo "  STOPPED before $1, attempt $2: the time for all turns is over ($PART_LIMIT s)"; return 1; fi
 	project_is "$([ "$1" = E2 ] && echo 2 || echo 1)"
 	turn_is "$1" "$2" || return 1
+	# Only now, when nothing else can stop E1, and before it is counted.
+	[ "$1" != E1 ] || expire || return 1
 	# Before the turn: whatever stops it, it counts.
 	state_add turn "$1 $2" && printf '%s %s\n' "$1" "$2" >>"$EV/ledger" || { echo "  FAIL: the turn could not be written down, so it is not started"; return 1; }
 	RAW="$S/raw/$1-$2" CHAT="" TIMED=0
@@ -231,7 +320,7 @@ attempt() { # $1 the turn, $2 the attempt
 # The store's facts beside an E turn. Never in a rehearsal, which has none.
 store_now() { # $1 before or after
 	[ "$MODE" = real ] || return 0
-	as "$A" /usr/bin/python3 -I "$S/ci/store_facts.py" "$H/signin/claude-code/.credentials.json" >"$RAW/$1" 2>/dev/null
+	account_py "$S/ci/store_facts.py" "$SIGNIN" >"$RAW/$1"
 }
 
 # security's exit for Claude Code's item, as the account: 44, none there. Its
@@ -252,7 +341,13 @@ FAILED_TURN=""
 turn() { # $1 the turn: its attempts, and its last outcome in SAID
 	local n=1 out
 	SAID="not judged"
-	case "$1" in E1) e_stop E1 || return 1 ;; E2) [ "$MODE" = rehearsal ] || e_stop E2 || return 1 ;; esac
+	case "$1:$MODE" in
+	E1:rehearsal) rehearse_e1; return ;;
+	E2:real)
+		made E1 || { e_stop E2 "E1 was not made"; return 1; }
+		[ -z "$LOST" ] || { e_stop E2 "E1's renewal is Lost (J3), so there is no sign-in to use"; return 1; }
+		;;
+	esac
 	echo "== $1"
 	while :; do
 		attempt "$1" "$n" || return 1
@@ -260,6 +355,7 @@ turn() { # $1 the turn: its attempts, and its last outcome in SAID
 		printf '%s\n' "$out" | sed 's/^/  note: attempt '"$n"': /'
 		SAID="$(printf '%s\n' "$out" | sed -n "s/^turn $1: //p")"
 		[ "$SAID" = fail ] && FAILED_TURN="$FAILED_TURN $1"
+		[ "$SAID" = Lost ] && LOST=1
 		[ "$SAID" = "not judged" ] || return 0
 		[ -z "$FAILED_TURN" ] || { note "$1: no spare: a turn has failed"; return 0; }
 		[ "${1%[0-9]}" = D ] || { note "$1: no spare is spent on it"; return 0; }
@@ -274,6 +370,8 @@ own_end() { # its own things only, never an uninstall and never a sign-out
 	[ -z "$OURS" ] && return 0
 	why="$(stop_person "$P")" || echo "  LEFT: still running as $P: pids $why"
 	why="$(unplant "$P")" || echo "  LEFT: $why"
+	[ -z "$ASKED" ] || e_stop E1 "this script was stopped while store_expiry.py ran; $(time_now)"
+	[ -z "$MADE_UP" ] || unmake || echo "  LEFT: a file at $SIGNIN; only one with the made-up file's mark is taken away"
 	[ -n "$MADE_WORK" ] && rm -rf "$WORK"
 	[ -n "$ENDED" ] || echo "g2b-turns: stopped before its end: FAIL"
 	lock_drop
@@ -306,6 +404,7 @@ why="$(state_bad)" && refuse "$why"
 SLUG="$(state_get tried | head -n 1)"
 [ -n "$SLUG" ] && [ -n "$(state_get uid)" ] || refuse "the state file names no account that was installed"
 A="derm-$SLUG" H="/private/var/lib/derm/agents/$SLUG"
+SIGNIN="$H/signin/claude-code/.credentials.json"
 if [ "$MODE" = real ]; then
 	{ [ "$(state_get signin)" != no ] && signin_file >/dev/null; } || refuse "no sign-in was made: part C comes first, and it is not built"
 else
@@ -339,7 +438,7 @@ RUN="$PH/Library/Application Support/derm"
 BRIDGES="/private/var/lib/derm/bridges/$(id -u "$P")"
 install -d -m 0755 "$S/built" "$S/ci" && install -d -o root -g wheel -m 0700 "$S/raw" "$S/log" && install -d -o "$P" -m 0755 "$S/turns-1" "$S/turns-2" || exit 1
 # The person runs these, and the account the last one, so from copies.
-cp -R "$G2B/../standin" "$S/ci/standin" && cp "$G2B/../daemon_client.py" "$G2B/approver.py" "$G2B/store_facts.py" "$S/ci/" && chmod -R go=u-w "$S/ci" || exit 1
+cp -R "$G2B/../standin" "$S/ci/standin" && cp "$G2B/../daemon_client.py" "$G2B/approver.py" "$G2B/store_facts.py" "$G2B/store_expiry.py" "$S/ci/" && chmod -R go=u-w "$S/ci" || exit 1
 install -m 0755 "$DERM_CI_DERM" "$S/built/derm" && install -m 0755 "$DERM_CI_DAEMON" "$S/built/derm-daemon" || exit 1
 printf '{"version": 1, "run": "%s", "mode": "%s", "account": "%s"}\n' "$(state_get run)" "$MODE" "$SLUG" >"$EV/run.json" && : >"$EV/ledger" || exit 1
 
@@ -355,7 +454,7 @@ BEFORE="" FOUND1="" FOUND2=""
 for d in "$H"/projects/*/; do BEFORE="$BEFORE ${d%/}"; done
 STOPPED=""
 for t in D1 D2 D3 D4 D5 E1 E2; do
-	turn "$t" || { case "$t" in E*) ;; *) STOPPED=1; break ;; esac; }
+	turn "$t" || case "$MODE:$t" in real:E* | rehearsal:E2) ;; *) STOPPED=1; break ;; esac
 done
 echo "  note: $(turns_taken) turns started, $(spares_taken) of them spares"
 ENDED=1
@@ -364,5 +463,9 @@ if [ "$MODE" = rehearsal ]; then
 	/usr/bin/python3 -I "$G2B/judge_g2b.py" rehearsal "$EV"
 	exit
 fi
-echo "g2b-turns: the D turns are made; E1 and E2 are not, so this run cannot pass"
+if made E1 && { made E2 || [ -n "$LOST" ]; }; then
+	echo "g2b-turns: the turns are made; judge_g2b.py run judges them, with the run's other parts"
+	exit 0
+fi
+echo "g2b-turns: the D turns are made; E1 and E2 are not both made, so this run cannot pass"
 exit 3
