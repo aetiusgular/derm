@@ -725,6 +725,10 @@ class Judged(Folder):
                 e = [e for e in recorded("allow") if (e["source"], e["kind"]) == ("adapter", "approval")][0]
                 e["detail"]["toolUseId"] = "toolu_x"
                 self.turns[n].events.append(dict(e, chatId=self.turns[n].chat, at=self.turns[n].start + 3000))
+                self.row("J1", n, "not judged", "no decision record")
+                e = [e for e in recorded("allow") if (e["source"], e["kind"]) == ("otel", "approval")][0]
+                e["detail"]["attributes"]["tool_use_id"] = "toolu_x"
+                self.turns[n].events.append(dict(e, chatId=self.turns[n].chat, at=self.turns[n].start + 3000))
                 self.assertEqual(self.judge()[1], "PASS")
         self.fresh()
         self.lose().calls.append(("toolu_x", "Bash", {"command": "ls"}))
@@ -764,7 +768,18 @@ class Judged(Folder):
         t.calls.append(("toolu_ls", "Bash", {"command": "ls"}))
         self.row("J2", "D1", "fail", "toolu_ls")
         t.more("toolu_ls")
+        t.more("toolu_ls", source="otel")
         self.assertEqual(self.judge()[1], "PASS")
+
+    def test_j2_a_call_without_claude_codes_own_record_is_not_judged(self):
+        # 2.1.322 logs one decision for each call, accept for an allowed and
+        # reject for a denied one: V, root-macos (xcode-27) of CI run
+        # 51198600258, the notes "Claude Code's own record of it (otel)".
+        for n in ("D1", "D2", "D3", "D4", "D5"):
+            with self.subTest(n):
+                self.fresh()
+                self.turns[n].drop("otel")
+                self.row("J2", n, "not judged", "no decision record")
 
     def test_j2_the_card(self):
         def card(**k):
@@ -977,7 +992,8 @@ class Parts(Folder):
     def test_limited_told_to_stop_ends_the_program(self):
         for sig in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
             with self.subTest(sig):
-                p = subprocess.Popen(["/usr/bin/perl", str(G2B / "limited.pl"), "20", "2", "/bin/bash", "-c", "trap 'echo trap; exit 143' TERM; echo ready; sleep 15; echo after"],
+                p = subprocess.Popen(["/usr/bin/perl", str(G2B / "limited.pl"), "20", "2", "/bin/bash", "-c", # The child in front says it itself, so it is there to get the TERM.
+                                      "trap 'echo trap; exit 143' TERM; /bin/sh -c 'echo ready; exec sleep 15'; echo after"],
                                      stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
                 self.assertEqual(p.stdout.readline(), "ready\n")
                 start = time.monotonic()
@@ -985,6 +1001,30 @@ class Parts(Folder):
                 out = p.communicate(timeout=40)[0]
                 self.assertEqual((p.returncode, out), (124, "trap\n"))
                 self.assertLess(time.monotonic() - start, 10)
+
+    def test_limited_told_to_stop_as_it_starts_leaves_nothing_running(self):
+        # Review round 4: its handlers came after the fork, so a signal in
+        # between ended it and left the program. The gaps are held open here.
+        text = (G2B / "limited.pl").read_text(encoding="utf-8")
+        at = "my $pid = fork();\n"
+        self.assertEqual(text.count(at), 1)
+        nap = 'open(my $f, ">", "%s"); close $f; select undef, undef, undef, 0.6'
+        for who, held in (("before the fork", nap + ";\n" + at), ("this program, after it", at + "if ($pid) { " + nap + " }\n"), ("the child, before its exec", at + "if (!$pid) { " + nap + " }\n")):
+            with self.subTest(who):
+                there, mark = self.d / "there", str(self.d / "the-program")
+                there.unlink(missing_ok=True)
+                (self.d / "l.pl").write_text(text.replace(at, held % there), encoding="utf-8")
+                p = subprocess.Popen(["/usr/bin/perl", str(self.d / "l.pl"), "20", "2", sys.executable, "-c", "import time; time.sleep(30)", mark], stderr=subprocess.DEVNULL)
+                end = time.monotonic() + 20
+                while not there.exists() and time.monotonic() < end:
+                    time.sleep(0.01)
+                p.send_signal(signal.SIGTERM)
+                start = time.monotonic()
+                code = p.wait(timeout=30)
+                left = subprocess.run(["pgrep", "-f", mark + "$"], capture_output=True, text=True).stdout.split()
+                subprocess.run(["pkill", "-KILL", "-f", mark + "$"], check=False)
+                self.assertEqual((code, left), (124, []))
+                self.assertLess(time.monotonic() - start, 1.9, "it waited for the KILL")
 
     def test_limited_sends_term_and_then_kill_to_all_of_it(self):
         # TERM reaches the child in front, so the script's own trap runs.

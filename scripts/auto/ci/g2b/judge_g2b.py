@@ -230,6 +230,10 @@ def approvals(r, t, calls):
             r.fail(call in ids, "Claude Code's decision record for %s, which is no call of the turn" % call)
             r.fail(call not in seen, "Claude Code's decision record for %s is there twice" % call)
             seen.append(call)
+    # Claude Code 2.1.322 logs one decision a call, accept for an allowed and
+    # reject for a denied one (V: root-macos, xcode-27, of CI run 51198600258).
+    for call in ids:
+        r.need(call in seen, "%s: no decision record of Claude Code's" % call)
 
 
 def gate_shown(r, t, name):

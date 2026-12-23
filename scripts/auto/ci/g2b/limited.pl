@@ -19,18 +19,28 @@ unless (@cmd && $secs =~ /^[0-9]+$/ && $grace =~ /^[0-9]+$/) {
 	print STDERR "usage: limited.pl <seconds> <grace seconds> <program> [word]...\n";
 	exit 125;
 }
+# The handlers come before the fork, and the signals wait from before it until
+# each side is ready: one that lands in between ends neither this program
+# without the other nor the child's copy of a handler unheard.
+my $told = 0;
+$SIG{$_} = sub { $told = 1 } for qw(TERM INT HUP);
+my $held = POSIX::SigSet->new(POSIX::SIGTERM(), POSIX::SIGINT(), POSIX::SIGHUP());
+my $was = POSIX::SigSet->new();
+POSIX::sigprocmask(POSIX::SIG_BLOCK(), $held, $was);
+exit 124 if $told;    # nothing was started
 my $pid = fork();
 exit 125 unless defined $pid;
 if (!$pid) {
 	POSIX::setpgid(0, 0);
+	$SIG{$_} = 'DEFAULT' for qw(TERM INT HUP);
+	POSIX::sigprocmask(POSIX::SIG_SETMASK(), $was);
 	{ no warnings; exec { $cmd[0] } @cmd; }
 	print STDERR "limited.pl: $cmd[0]: $!\n";
 	POSIX::_exit(127);
 }
 # From both sides, so that it is done before either goes on.
 POSIX::setpgid($pid, $pid);
-my $told = 0;
-$SIG{$_} = sub { $told = 1 } for qw(TERM INT HUP);
+POSIX::sigprocmask(POSIX::SIG_SETMASK(), $was);
 my $status;
 my $wait = sub {    # until it has ended, or $_[0] seconds went by
 	my $end = time + $_[0];

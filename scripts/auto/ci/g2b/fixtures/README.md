@@ -13,6 +13,6 @@ Each allowed or denied call has two records of kind `approval`: derm's gate's (s
 
 Not from the real thing, and so shown by no test here:
 
-- **Claude Code.** A script in its place calls derm's hooks. Its log records are the receiver's own recorded payload (Claude Code 2.1.302), with the call's id and tool, and `source: "hook"`, as Claude Code's monitoring page gives for a decision by a hook. What 2.1.322 sends for a denied call is seen only by the rehearsal on macOS.
+- **Claude Code.** A script in its place calls derm's hooks. Its log records are the receiver's own recorded payload (Claude Code 2.1.302), with the call's id and tool, and `source: "hook"`, as Claude Code's monitoring page gives for a decision by a hook. 2.1.322 itself logs one decision a call, `accept` for an allowed and `reject` for a hook-denied one (V: CI run 51198600258, root-macos on xcode-27, job 158135618185); for a call a person said yes to, only the rehearsal's D3 will show it.
 - **A yes to a card.** On this box the daemon takes one only with the person's password (`approver/person.rs`). The tests change the recorded card by `daemon.rs`, `approval_event`, and `protocol.rs`, `Answer` and `AnsweredBy`.
 - **An account's chat.** The tests add `run.start`'s and `run.stop`'s `agentUser` by `run/user/macos/wire.rs`, `agent_user_record`, and a `tap.request` from `contracts/fixtures/tap/records.json`.
