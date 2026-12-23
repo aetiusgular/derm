@@ -16,7 +16,7 @@ It needs a terminal: a script, a scheduled run or an agent's tool gets "needs a 
 
 | Switch | Default | Written to |
 |---|---|---|
-| The policy: a preset, or keep yours | workspace-write when you have none; keep when you have one | `~/.derm/policy.json` |
+| The policy: a preset, or keep yours | open when you have none; keep when you have one | `~/.derm/policy.json`; for open also `~/.derm/mode.json`, and `~/.derm/asks.json` when you have none |
 | What `derm run` does when no boundary is available and no one can answer | leave it (it stops) | `boundary.preAnswer` |
 | The model tap | on | `tap.on` |
 | Content capture: prompts, arguments, results and the model's text, kept on this machine | off; or 1 to 7 days | `content` |
@@ -32,9 +32,12 @@ The settings keys are `contracts/settings.schema.json`. derm setup checks the wh
 
 | Preset | What it does |
 |---|---|
-| workspace-write (default) | Quiet inside, strict at the edges. Reads, edits and shell commands in the project run. Pushes, GitHub writes, deploys (vercel, netlify, fly), cloud CLIs (aws, gcloud, az), containers, kubectl, terraform, remote shells, package installs and control files ask. Docker's host access (`--privileged`, `-v`, `--mount` and the like) and derm's own controls (`derm setup`, `derm watch approve`, `derm connect --write`) are denied |
+| open (default) | Everything runs but a short list: opening or printing secrets, a new host after a secret was opened, destroying what git or a rebuild does not give back, derm itself, and files that run later. Those ask; in an agent that cannot show you an ask they are denied, with the command to run yourself. [What it asks about, and what it does not](../permissions.md#the-open-preset) |
+| workspace-write | Quiet inside, strict at the edges. Reads, edits and shell commands in the project run. Pushes, GitHub writes, deploys (vercel, netlify, fly), cloud CLIs (aws, gcloud, az), containers, kubectl, terraform, remote shells, package installs and control files ask. Docker's host access (`--privileged`, `-v`, `--mount` and the like) and derm's own controls (`derm setup`, `derm watch approve`, `derm connect --write`) are denied |
 | read-only | Reads run; writes, edits and shell commands ask, except the read commands it lists (`git status`, `git log`, `gh pr view` and others) |
 | strict | workspace-write, with a deny where the plan says strict: force pushes and history rewrites, production deploys, IAM changes, destructive GitHub commands, `kubectl apply` and `delete`, `terraform apply` and `destroy` |
+
+**Leaving open.** The open preset is its policy and `~/.derm/mode.json` together. Writing another preset removes `mode.json` first, and the `asks.json` that came with it. A policy you wrote yourself is never changed, and does not turn the open preset on.
 
 Each preset file (`crates/derm-cli/src/setup/presets/`) names the version of every CLI its rules were read at, and its gaps. The command rules (`"command": ["git", "push"]`) are `contracts/policy.md` section 7.
 
@@ -44,7 +47,7 @@ Each preset file (`crates/derm-cli/src/setup/presets/`) names the version of eve
 
 **What an sbx chat's record holds.** The gate's decisions from inside the VM (derm's kit: Claude Code, Codex, Pi, Copilot CLI, Droid, Cursor, Kiro; Pi's package also sends its prompts and model requests; Codex's gate there is derm's own, so it also keeps the chat's taint; for the last four the hook is registered in the agent's own config in the VM, which the agent's user can rewrite, and the kits were installed and their hooks run by hand on sbx 0.51.0 with no agent turn yet), Claude Code's or Codex's own telemetry (tool calls, model requests and costs, sent from the VM to the daemon's port), and sbx's policy log of the VM's network calls. The host's OS feed does not see inside the VM: no file the agent writes and no program it runs there is in it. What the feed does record is sbx's own client on your machine. `derm run` finds it once, refuses one that comes from a relative `PATH` entry or from the chat's folders, and starts it by its real path. That program's lock files, analytics queue and connections to Docker's services (ports 443 and 65535) under your home are counted as expected (`sbxClient`) and not flagged. Anything else it does is flagged, and so is any other program named `sbx`. The telemetry export does not depend on your own `OTEL_*` variables: they do not reach the VM. The agent has sudo in the VM and could cut the route to the daemon's port. derm notices: an sbx chat whose export was on, whose agent was seen to work (a gate record, or a call in sbx's policy log to a host that is not this machine) and from which no telemetry arrived is flagged `telemetry silent`, when it stops or after two minutes. The model tap is off under sbx. sbx up to 0.51.0 does not pass the agent's output on when its standard input is closed or `/dev/null` (run on Linux, 16 Nov 2026: `sbx run ... -- -p ... </dev/null` printed nothing of the reply, with or without derm; with a terminal or an open pipe it printed). Docker's 0.53.0 notes say it is fixed ("`sbx run` preserves agent output when stdin is `/dev/null` or a closed pipe"); not rerun there. On an older sbx, give `derm run --boundary sbx` an open standard input in a script, or read the reply from the chat's record.
 
-**Shell text.** Under every preset a shell command holding `$`, a backtick, `!`, braces, `~`, a backslash or a glob asks, since the gate cannot read what the shell will run (step 7b). In the VM that is a deny: the agent has to spell such commands out.
+**Shell text.** Under every preset but open a shell command holding `$`, a backtick, `!`, braces, `~`, a backslash or a glob asks, since the gate cannot read what the shell will run (step 7b). In the VM that is a deny: the agent has to spell such commands out.
 
 ## The launch route
 

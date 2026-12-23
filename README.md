@@ -22,14 +22,16 @@ What derm stops by default, grouped the way macOS groups app access ([permission
 
 | Permission | Default |
 |---|---|
-| Project folder | allowed; pushes, deploys and installs ask |
-| Other folders | file reads allowed; under the sandbox, writes refused |
-| Secrets (`~/.ssh`, `~/.aws`, `.env`) | ask; unreadable under the sandbox |
-| Files that run later (git hooks, CI, shell start-up files) | ask |
-| Network | under the sandbox, only the model's host and the hosts you add |
-| Running downloaded code (`curl ... \| sh`, new packages) | ask |
+| Project folder | allowed; a force push, deleting the whole project or its `.git`, and wiping data ask |
+| Other folders | allowed; deleting a system folder, your home or a folder directly in it asks; under the sandbox, writes refused |
+| Secrets (`~/.ssh`, `~/.aws`, `.env`) | opening or printing one asks; unreadable under the sandbox |
+| Files that run later (git hooks, CI, shell start-up files) | writing one asks |
+| Network | after the chat opened a secret, a new host asks; under the sandbox, only the model's host and the hosts you add |
+| Running downloaded code (`curl ... \| sh`, new packages) | allowed |
 | Computer use | off |
 | derm itself | ask, and the commands that change derm are denied |
+
+That is the `open` preset, which `derm init` writes when you have no policy. It does not ask about installs, pushes, deploys or what a script does, and a command written to hide what it does runs and is only recorded ([what it does not ask about](docs/permissions.md#what-it-does-not-ask-about)). In an agent that cannot show you its question an ask is a deny. `derm setup` has presets that ask about more.
 
 Without the sandbox derm sees each tool call, not every program the agent starts. The sandbox is what makes these hold for everything.
 

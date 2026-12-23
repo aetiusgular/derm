@@ -2,6 +2,19 @@
 
 What derm does not protect against today, and what to do meanwhile. Fixes are planned.
 
+## The open preset asks about a short list, and nothing else
+
+With the open preset, which `derm init` and `derm setup` write when you have no policy, every call runs except the ones on [its list](permissions.md#the-open-preset). It is there to stop a mistake: an agent that opens your keys, wipes a disk or rewrites a hook in the plain course of its work. It does not stop an agent, or a page the agent read, that sets out to get past it.
+
+- **A command written to hide what it does runs, and is only recorded.** derm reads a command's text. It decodes nothing and runs nothing, so text that is encoded, put together from pieces or padded says nothing to it.
+- **What a file holds is not read.** A script, a Makefile target, an `npm run` script, a file of SQL and an alias run as the command that starts them. One file is looked at: a script this chat wrote, when the chat runs it, for the name of derm's own folder.
+- **The lists are lists.** A secret under a name derm does not know, or printed by a tool derm does not know, does not ask: `set`, `export -p`, a password manager, a cloud's secret store. So with a tool that destroys and is not on the list.
+- **A container's files and another machine's are not yours to derm.** What a container is given is read for the secrets it opens and the data it wipes, not for the files it deletes. What `ssh` is given is read for those and for folders deleted whole, not for single files.
+- **After a secret was opened, only the chat's first call to a new host asks.** A host the chat reached before, or one you said yes to, can be sent anything.
+- **In most agents an ask is a deny**, since derm cannot tell that you would see the question ([who answers](permissions.md#who-answers-an-ask-there)).
+
+**What you can do.** For work with secrets you must not lose, or with text you do not trust, use `workspace-write` or `strict` (`derm setup`), a sandbox (`derm run <agent> --boundary srt`), or on Linux an agent account. `derm watch report` shows what ran, and each record names what would have asked in the other presets.
+
 ## Sign-in modes do not hold against a program running as you (SR-5)
 
 Sign-in modes (`derm signin mode`) do not hold against a program running as you; it can change what derm reads. It can also reach your sign-ins, an agent account's too, without derm. The mode asks you a question. It is not a lock.

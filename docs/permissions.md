@@ -7,7 +7,9 @@ Two setups decide how strong each permission is:
 - **Gate only** (`derm init`, the light tier). derm checks each tool call before it runs. It does not stop a program the agent starts from doing something the call did not show: a script the agent wrote can still read a file the gate would ask about.
 - **Gate and sandbox** (`derm setup`, then `derm run <agent> --boundary srt`). The operating system also refuses what the sandbox does not allow, whatever program asks. This is the setup that works like macOS.
 
-"Ask" means derm's approver shows you the question (`derm watch approve` or the Orca panel). With no answer there an ask is a deny, in every agent and on an agent account too ([what an ask becomes](install/agents.md#what-an-ask-becomes)).
+"Ask" means derm's approver shows you the question (`derm watch approve` or the Orca panel). With no answer there an ask is a deny, in every agent and on an agent account too ([what an ask becomes](install/agents.md#what-an-ask-becomes)). The open preset changes this for three agents ([who answers there](#who-answers-an-ask-there)).
+
+Your policy decides how much asks. `derm init` and `derm setup` write the **open** preset when you have no policy: everything runs but a short list ([The open preset](#the-open-preset)). The table that follows is for **workspace-write**, which asks about more.
 
 ## The eight permissions today
 
@@ -28,7 +30,7 @@ Destructive commands (`rm -rf ~`, `dd` to a disk, `kill -9 -1`) ask in every set
 
 srt's list is shorter than the gate's. derm gives srt these to hide from every program in the sandbox (`denyRead` in `crates/derm-cli/src/run/plan.rs`): `~/.ssh`, `~/.gnupg`, `~/.aws`, `~/.config/gh`, `~/.kube`, `~/.password-store`, `~/.local/share/keyrings`, `~/.docker/config.json`, `~/.netrc`, `~/.git-credentials`, `~/.derm` and derm's other folders, the other agents' sign-in files and the files your derm secrets are read from. The gate's list (`SECRET_PATHS`) is longer: `.env` files, `~/.config/gcloud`, `~/.azure`, `~/Library/Keychains` and others are on it and not on srt's. A call that names one of those asks. Whether a program the agent starts can read them under srt is marked below.
 
-The running agent's own sign-in is not hidden from its sandbox either: the agent has to read it. On macOS, Claude Code keeps its sign-in in your login keychain. A tool command under srt can read it with `security find-generic-password`, the command Claude Code itself uses, and derm's gate has no rule for that command.
+The running agent's own sign-in is not hidden from its sandbox either: the agent has to read it. On macOS, Claude Code keeps its sign-in in your login keychain. A tool command under srt can read it with `security find-generic-password`, the command Claude Code itself uses, and derm's gate has no rule for that command, but in the open preset, which asks when it prints the password (`-w` or `-g`).
 
 How sure each part is:
 
@@ -41,11 +43,55 @@ How sure each part is:
 
 This is the limit [Known security limits](security-limits.md) gives as SR-5: a program running as you can reach your sign-ins without derm. srt does not change that for the running agent's own sign-in.
 
+## The open preset
+
+Every call runs, except these, which ask:
+
+| What | Asks |
+|---|---|
+| **Secrets** | Opening a sign-in file, a password store, a shell history, a `.env` file, `credentials.json`, `secrets.yaml` or a private key (`~/.ssh/id_rsa`, `server.key`, `a.pem`). Printing a token (`gh auth token`), a keychain's password (`security find-generic-password -w`, `secret-tool lookup`), a cluster's secrets (`kubectl get secret`) or the environment (`env`, `printenv`). A command or a file's new text with a value in it that looks like a secret (`API_KEY=abc123`). A cloud metadata address |
+| **Network, after a secret was opened** | The first time the chat reaches a host after that, or when derm cannot read which host a command reaches. This machine never asks |
+| **Destroying** | Deleting a whole folder, or changing one, where that is the root, a system folder, your home, a folder directly in it, a disk, the project itself or a repository's `.git`. `rm -rf` in `/opt/<app>` or `/var/www/<site>` outside the project, or where derm cannot read what it would delete. Destroying what a server keeps (`gh repo delete`, `terraform destroy`, `kubectl delete`, `aws ... delete-*`, `docker system prune`). `git push --force`, but not `--force-with-lease`. Wiping data: `DROP TABLE`, `TRUNCATE`, `DELETE` with no `WHERE`, `FLUSHALL`, `docker compose down -v`, `prisma migrate reset`, `rails db:reset` and the like |
+| **derm itself** | Naming derm's own files, and running a verb of derm's that changes what it keeps. `derm setup`, `derm init` and the others the policy denies stay denied |
+| **Files that run later** | Writing a git hook or git's settings, a CI workflow, a shell start-up file, an agent's settings, hooks or plugins, or an editor's tasks |
+
+Your own rules in `policy.json` come first, as in every preset.
+
+These run, though they look close to that list:
+
+- Text that only mentions a file: `echo "see ~/.derm/policy.json" >> notes.md`, `git commit -m "fix .env loading"`, `grep -rn '.env' src`, a file's new text.
+- Reading `~/.ssh/config`, `~/.ssh/known_hosts` and public keys (`*.pub`). Changing one asks.
+- Making a new `.env` file and adding lines to one. Reading one asks, and so does replacing, editing or deleting one. A line whose value looks like a secret asks too, as it does in any file.
+- Your name and address in git (`git config user.email`).
+- Deleting inside the project (`rm -rf node_modules`), in a temp folder, and in folders deeper in your home.
+
+### What it does not ask about
+
+Anything not on the list runs, and derm records it. In plain words, with this preset derm does not ask before an agent:
+
+- installs a package, or downloads a script and runs it (`curl ... | sh`);
+- pushes, deploys, opens a pull request, or changes something in a cloud or a cluster without deleting it;
+- edits or deletes files in your project, changes no commit holds among them;
+- edits single files elsewhere in your home;
+- reaches any host, as long as the chat has opened no secret;
+- runs a script, a Makefile target, `npm run` or an alias. derm reads the command that starts it, not what is in the file;
+- prints a secret in a way the list does not name: `set` or `export -p`, a password manager (`op`, `pass`, `bw`), a cloud's own store (`aws secretsmanager`, `gcloud secrets`), a program that shows its own settings;
+- deletes files inside a container, or single files on another machine over `ssh`;
+- runs a command written to hide what it does. Such a command runs, and is only recorded.
+
+[Known security limits](security-limits.md#the-open-preset-asks-about-a-short-list-and-nothing-else) says what to do about that. For more questions, choose `workspace-write` or `strict` in `derm setup`.
+
+### Who answers an ask there
+
+derm's approver, if it is open. With none, `derm setup` and `derm init` let the agent's own prompt ask you (`~/.derm/asks.json`), where derm can tell that you see it: Claude Code in a terminal, with no `PermissionRequest` hook that could answer for you, and Pi and oh-my-pi in a terminal. In every other agent, and when nobody is there (`claude -p`, an app that drives the agent), an ask is a deny. The agent is told why, with the command for you to run yourself.
+
+The open preset is for chats that run as you. An agent account and derm's sbx VM do not have it: there the same policy is read as the other presets are, and asks about more.
+
 ## Where the code is
 
 | Permission | Gate | Sandbox (srt) |
 |---|---|---|
-| Project folder | the default preset, `crates/derm-cli/src/setup/presets/workspace-write.json` | write roots, `crates/derm-cli/src/run/plan.rs` |
+| Project folder | the presets, `crates/derm-cli/src/setup/presets/` | write roots, `crates/derm-cli/src/run/plan.rs` |
 | Other folders | the preset's `read` rule; shell text step 7b in `crates/derm-core/src/policy.rs` (`allow_steps`) | `denyRead` and `allowWrite`, `run/plan.rs` |
 | Secrets | `SECRET_PATHS`, step 7d, `crates/derm-core/src/policy.rs`; an agent account's sign-in store, by the path a file tool names, the other spellings it opens when that path is missing, and where its links lead (also in `derm acp`), `crates/derm-cli/src/gate/account_store.rs` | `denyRead`, `run/plan.rs` |
 | Files that run later | `RUNS_LATER_PATHS` and `CONTROL_PATHS`, steps 7a and 7d; an agent account's Pi chat folders, `gate/account_store.rs` | srt's own read-only list |
@@ -54,7 +100,7 @@ This is the limit [Known security limits](security-limits.md) gives as SR-5: a p
 | Computer use | `computerUse.on` in `~/.derm/settings.json`, off by default (`crates/derm-cli/src/setup/mod.rs`) | `derm cu` ([docs](verbs/cu.md)) |
 | derm itself | `CONTROL_PATHS`, step 7a; the preset's `derm` command rules | `~/.derm` in `denyRead` |
 
-The matcher's steps are in [`contracts/policy.md`](../contracts/policy.md), section 4.
+The matcher's steps are in [`contracts/policy.md`](../contracts/policy.md), section 4. The open preset has steps of its own, section 10: `crates/derm-core/src/open/`, `crates/derm-cli/src/gate/open.rs` and `gate/taint/open.rs`.
 
 ## The name in each answer
 

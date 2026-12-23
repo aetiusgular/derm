@@ -216,3 +216,35 @@ Not in `policy.json`: the policy file keeps its four keys (section 1), and every
 - **The named-host rule needs a key the agent cannot read** (D4): a fingerprint of a result's hosts and commands is kept in the daemon's memory, or under a key the agent's user cannot read; the light tier, which has no such key, applies coarse taint only and `derm status` says so.
 - **Hosts** in a result and in a later call are read under both URL readings, WHATWG (the `url` crate, 2.5.8) and RFC 3986 (curl and git), and a match on any counts (D5: `a.test\@b.test` is `a.test` to the crate and `b.test` to curl and git).
 - **Red tests:** `crates/derm-cli/tests/contracts_w6.rs`, lane 6D's, replay the five E0 scenarios `fixtures/eval/moatbench-e0-allowed.json` marks `owner: 6D` through `derm hook claude-code` with no daemon (the light tier's taint file).
+
+## 10. The open mode (0.3.0)
+
+`crates/derm-core/src/open/` (`evaluate_open`), `crates/derm-cli/src/gate/open.rs` and `gate/taint/open.rs`. Cases: `fixtures/policy/open.json`. No other preset enters it: for them sections 3 to 9 hold as written, and `evaluate` does not read the mode.
+
+**When it is on.** `~/.derm/policy.json` loads, and beside it `~/.derm/mode.json` holds exactly `{"version": 1, "mode": "open"}`: a plain file and no link, yours, that no one else can write, in a `~/.derm` that no one else can. `derm init` and `derm setup` write the two from the `open` preset; writing another preset removes `mode.json` first. A policy that `gate.json` or `DERM_POLICY` names, an agent account, the agents' user and derm's sbx VM never have it. With the mode file missing or breaking a rule the policy is read by sections 3 to 9, which ask about more. Both files are control files.
+
+**How a call is decided.** Your own rules first: the reject list, every deny, every ask, a changed pin. Then each step that would ask reads the whole input, and each thing it finds is **kept** or **recorded**. The first one kept, in the order of section 4's steps, is the ask. With none the call runs, and its reason names every step that would have asked (`recorded, not asked: ...`), as the record does. A call past a limit of derm's own reading (nested text, folders, links, 512 KiB of shell text) asks. A command longer than 1 MiB, any other tool's input longer than 16 MiB, and a call that takes more than 5 seconds to read are denied.
+
+**What is kept.**
+
+| Row | Kept |
+|---|---|
+| 1. Secrets | A call that opens a path of `SECRET_PATHS` or `OPEN_SECRET_PATHS`, a private key or an environment file by its name, `credentials.json` or `secrets.yaml`: as named, from the folder the line went into, and where a link leads. A cloud metadata address. A secret-like value in a command or a write. A command that prints a token, a keychain's password, a cluster's secrets or its environment (`open::secrets::prints_a_token`): `gh auth token`, `security find-generic-password -w`, `secret-tool lookup`, `kubectl get secret`, `printenv`, `env` that runs nothing |
+| 2. A new host after a secret was opened | Once a call that opens such a secret ran, a host the chat has not reached, or a network program whose host the line does not show. A yes keeps the host for the chat. Loopback never asks. A chat whose state is lost counts as one that opened a secret |
+| 3. Destroying | By the target (`open/destroy.rs`): the root, a system folder, a disk, a home; and, for what goes whole, a folder directly under a home, the project, a folder that holds it, a repository's `.git`, `/opt/<app>` and `/var/www/<site>` outside the project (`rm -r`, `rimraf`, `find -delete`), and a target the line does not show. By the verb: a list of what services delete (`gh repo delete`, `terraform destroy`, `kubectl delete`, `docker system prune`), a force push but `--force-with-lease`. By what it wipes: `DROP` of a database, a schema or a table, `TRUNCATE` and `DELETE` with no `WHERE` that a client is given, `FLUSHALL` and `FLUSHDB`, MongoDB's `dropDatabase()`, `docker compose down -v`, and the resets of Prisma, Rails, Django, Laravel, Ecto, Sequelize, TypeORM, Supabase and Heroku |
+| 4. derm itself | derm's own entries of the control paths, wherever they are named; stopping or removing derm; its verbs that change what it keeps. Its folder named only in text (below) is recorded |
+| 5. Files that run later | A write to a CI workflow, a git hook or git's settings, a harness's settings, hooks, plugins and MCP files, a shell start-up file, an editor's tasks. A shell command that names one asks unless its program is on the reader list (`open/later.rs`). A harness's own work (`.claude/plans`, memory, worktrees) runs |
+
+Everything else those steps find is recorded: shell text the matcher cannot read, installs, a program read from input, pushes, a tool with no rule, taint's other rules.
+
+**What runs beside those rows.**
+
+- **Text.** What a command prints, sends as a message or looks for (`echo`, `git commit -m`, a search's pattern), a comment, a file's new text, a here-document written to a file. It is judged where the line goes on to run it: a pipe into a shell, a script the line writes and runs. A file this chat wrote that names `~/.derm/` asks when the chat runs it.
+- **ssh's public files.** `~/.ssh/config`, `~/.ssh/known_hosts` and `*.pub`, when a call only reads them. They mark no secret read.
+- **Environment files.** Making one where there is none, and adding to one: `>>`, `tee -a`, `cp` to a new name or behind `[ -f .env ] ||`, an edit whose new text holds the old. Opening one, replacing it and deleting it ask.
+
+**What a shell is given** is read where it stands, as the line's own commands: `bash -c '...'` past any option, in a pipe, a list or an `if`, behind `sudo` or `timeout`, and as a list of arguments; a here-document or a pipe into a shell; what `eval`, `su -c`, `xargs`, `find -exec`, `tmux` and `watch` start; a command or a script the line put in a variable. The rules on commands also read what starts each script. What `ssh` is given is read for row 1, for folders that go whole and for what is wiped; what a container is given, for row 1 and for what is wiped.
+
+**Not read.** A script, a Makefile target, a package's scripts, a file of SQL, an alias. Text written to hide what it does (encoded, put together from pieces, padded) runs and is only recorded (`docs/security-limits.md`).
+
+**Who answers.** An approver, as in section 5. With none, an ask goes to the harness's own prompt only where `asks.json` says so (the `open` preset writes it) and derm can tell that a person sees it: Claude Code in a terminal with no `PermissionRequest` hook in its settings, plugins, skills, commands or agents, and Pi and oh-my-pi in a terminal (`gate-serve.md`). In every other harness an ask is a deny, whose reason holds the command to run by hand, or says it was left out because it may hold a password.
