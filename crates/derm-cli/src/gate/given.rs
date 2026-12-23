@@ -76,8 +76,6 @@ const MAX_BYTES: u64 = 16 * 1024;
 /// ask waits up to 90 of them (`gate::core::HOOK_ASK_CAP_SECONDS`).
 const LOOKS_FOR: Duration = Duration::from_secs(10);
 
-const TOO_LONG: &str = "derm's gate could not find out in 10 seconds whether a chat started it (this machine hardly answers, or very many programs are between the agent and what started it), so it refuses";
-
 /// What `derm run` writes for one chat.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ChatFile {
@@ -223,16 +221,31 @@ fn in_time(
     limit: Duration,
     look: impl FnOnce() -> BTreeMap<String, String> + Send + 'static,
 ) -> BTreeMap<String, String> {
+    use std::sync::mpsc::RecvTimeoutError;
     let (say, hear) = std::sync::mpsc::channel();
     let looking = std::thread::Builder::new()
         .name("derm-gate-chat".into())
         .spawn(move || {
             let _ = say.send(look());
         });
-    looking
-        .ok()
-        .and_then(|_| hear.recv_timeout(limit).ok())
-        .unwrap_or_else(|| BTreeMap::from([(REFUSED.to_string(), TOO_LONG.to_string())]))
+    let why = match looking.map(|_| hear.recv_timeout(limit)) {
+        Ok(Ok(found)) => return found,
+        Ok(Err(RecvTimeoutError::Timeout)) => format!(
+            "it looked for {} seconds: this machine hardly answers, or very many programs are between the agent and what started it",
+            limit.as_secs()
+        ),
+        // It ended without an answer: it panicked.
+        Ok(Err(RecvTimeoutError::Disconnected)) => "a bug in derm ended the search".into(),
+        Err(e) => format!(
+            "it could start no thread to look: {e}; your user may have as many processes as the system allows"
+        ),
+    };
+    // A hook looks again at the next call. A gate that answers many calls looks
+    // only when it starts.
+    BTreeMap::from([(
+        REFUSED.to_string(),
+        format!("derm's gate could not find out whether a chat started it ({why}), so it refuses: try again, and restart the agent if that does not help"),
+    )])
 }
 
 /// Why no call is allowed in a hook that has no chat file: its variables say
@@ -417,7 +430,7 @@ fn above(home: &Path, chain: &[u32]) -> Option<ChatFile> {
 /// The token in the start environment of the process the nearest derm above
 /// started, where the system shows it (not on Windows).
 fn token_of_the_run_above(chain: &[u32]) -> Option<String> {
-    let me = std::fs::canonicalize(std::env::current_exe().ok()?).ok()?;
+    let me = without_links(std::env::current_exe().ok()?)?;
     let below = chain
         .windows(2)
         .find_map(|w| is_derm(&peer::program(w[1])?, &me).then_some(w[0]))?;
@@ -429,7 +442,17 @@ fn token_of_the_run_above(chain: &[u32]) -> Option<String> {
 fn is_derm(x: &Path, me: &Path) -> bool {
     let name = x.file_name().map(|n| n.to_string_lossy().into_owned());
     name.is_some_and(|n| n.trim_end_matches(" (deleted)") == "derm")
-        || std::fs::canonicalize(x).is_ok_and(|x| x == me)
+        || without_links(x.to_path_buf()).is_some_and(|x| x == me)
+}
+
+/// The path of a running program with no link in it. Linux gives it that way
+/// (`/proc/<pid>/exe`), and there nothing looks at the file: a file system that
+/// has stopped answering keeps the thread that looks, and with it the process.
+fn without_links(program: PathBuf) -> Option<PathBuf> {
+    if cfg!(target_os = "linux") {
+        return Some(program);
+    }
+    std::fs::canonicalize(program).ok()
 }
 
 fn read_named(home: &Path, chat: &str) -> Option<ChatFile> {
