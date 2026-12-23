@@ -243,6 +243,28 @@ no pf token: the install stops and names the undo
 no pf token: no account made
 after the install with no pf token: the one undo command leaves nothing
 #
+# root-macos.sh, "the last account's undo: the deny files and the SSH file
+# before derm's own program (G2a line 2, M1-5)": locks on the system's deny
+# files, installs and undos; CI only. The Mac's own undo is g2b-exit.sh's.
+another attribute, flag, access list, mode, owner, group, size or text, or a file it cannot read: the compare shows it
+the flag compressed and com.apple.provenance: the compare notes each and finds no difference
+/usr/lib/cron/cron.deny locked (uchg): the undo stops, names it and the command that runs it again
+/usr/lib/cron/cron.deny locked: all that a second run needs is there
+/usr/lib/cron/cron.deny locked: the account and the other files went in that run
+/usr/lib/cron/cron.deny unlocked: the second run finishes
+/usr/lib/cron/cron.deny unlocked, after the second run: the inventory is the one before the install
+/private/etc/ssh/sshd_config.d/100-derm.conf locked (schg): the undo stops, names it and the command that runs it again
+/private/etc/ssh/sshd_config.d/100-derm.conf locked: all that a second run needs is there
+/private/etc/ssh/sshd_config.d/100-derm.conf locked: the account and the other files went in that run
+/private/etc/ssh/sshd_config.d/100-derm.conf unlocked: the second run finishes
+/private/etc/ssh/sshd_config.d/100-derm.conf unlocked, after the second run: the inventory is the one before the install
+round 1 of 2: an install, then its undo: exit 0
+round 1 of 2: the inventory is the one before the install
+round 2 of 2: an install, then its undo: exit 0
+round 2 of 2: the inventory is the one before the install
+derm's folders gone, two lines and the SSH file left: the undo prints three commands
+those commands, run: the inventory is the one before the install
+#
 # root-macos.sh, "derm's root helper and run-as (p3c's root-macos blocks;
 # contract C5)": root tests on an account the test makes itself; rust-macos
 # and root-macos run them.

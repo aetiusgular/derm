@@ -19,21 +19,36 @@
 #      copy and the registry stay, so running this again finishes (M1-1);
 #      the home (lstat first: a link, or a
 #      parent that is not root's alone, is never removed), the account's
-#      cron and at lines; with other accounts left, the pf anchor is
-#      rewritten without its uid and loaded again, and nothing shared goes.
-#      With the last account, also: the group (skipped when gone); the home
-#      ACL entry; the LaunchDaemon and its plist; the pf anchor, its -E
-#      token and the token file; the sudoers file; derm's root folders, this
-#      copy among them, and with them the chats' ZDOTDIR and its
-#      zdotdir/.zprofile (G2b decision 43). Every removal is followed by a check that the path
-#      is gone.
+#      crontab and at jobs, then its cron and at lines. With other accounts
+#      left, the pf anchor is rewritten without its uid and loaded again, and
+#      nothing shared goes.
+#      With the last account, after its lines and in this order (G2a line 2,
+#      M1-5): C9's SSH file; the group (skipped when gone); the home ACL
+#      entry; the LaunchDaemon and its plist; the pf anchor, its -E token and
+#      the token file; the sudoers file; then derm's root folders, the
+#      registry's next to last, and last the one that holds derm's own program
+#      and this copy, and with them the chats' ZDOTDIR and its
+#      zdotdir/.zprofile (G2b decision 43). macOS names a program that asks for
+#      a protected place by its path and refuses one whose file is gone, so
+#      what derm itself writes comes before its program goes. Every removal is
+#      followed by a check that the path is gone.
 #      The account's entry then leaves the registry (C1); with the last
 #      account the registry goes with /private/etc/derm.
-#   2. C9's SSH file, removed (refused if it is a link) and checked gone,
-#      only when that was the last account (derm's /private/etc/derm gone).
+#      A thing that cannot go (a locked file, or macOS's refusal) is named and
+#      keeps derm's root folders, so the same command, printed, finishes.
+#   2. C9's SSH file once more, only when that was the last account (derm's
+#      /private/etc/derm gone): refused if it is a link, removed if an older
+#      derm's root copy left it, and checked gone.
+# With derm's root copy or its records gone, there is no undo to run: this
+# changes nothing and prints what is left with the command that removes each.
+# An undo older than that order left a Mac like that when macOS refused it.
 
 set -eu
 umask 022
+# As install.sh: macOS's sudo keeps the person's PATH (rules case 380), and
+# nothing root runs here is taken from it.
+PATH=/usr/bin:/bin:/usr/sbin:/sbin
+export PATH
 
 SLUG=""
 DRY=0
@@ -44,7 +59,12 @@ ROOT_HELPER=$ROOT_LIB/bin/derm-macos-account
 ROOT_UNDO=$ROOT_LIB/agent-user/uninstall.sh
 ETC_DERM=/private/etc/derm
 SUMS=$ETC_DERM/install.sha256
+REGISTRY=$ETC_DERM/agents.json
+VAR_LIB=/private/var/lib/derm
+VAR_DB=/private/var/db/derm
 SSHD_DROPIN=/private/etc/ssh/sshd_config.d/100-derm.conf
+CRON_DENY=/usr/lib/cron/cron.deny
+AT_DENY=/usr/lib/cron/at.deny
 
 die() { echo "uninstall.sh: $*" >&2; exit 1; }
 say() { echo "== $*"; }
@@ -54,13 +74,14 @@ run() {
 	printf '\n'
 	if [ "$DRY" = 0 ]; then "$@"; fi
 }
+there() { [ -e "$1" ] || [ -L "$1" ]; }
 
 while [ $# -gt 0 ]; do
 	case "$1" in
 		--account) SLUG="${2:-}"; shift 2 ;;
 		--dry-run) DRY=1; shift ;;
 		--yes) YES=1; shift ;;
-		-h|--help) sed -n '2,32p' "$0"; exit 0 ;;
+		-h|--help) sed -n '2,/^$/p' "$0"; exit 0 ;;
 		*) die "unknown argument: $1" ;;
 	esac
 done
@@ -101,6 +122,66 @@ root_folders() {
 	done
 }
 
+# What an undo that cannot run again left, each thing with the command that
+# removes it, one a line. It only reads and prints; it ends this script. The
+# group goes after the last account, so while it is there an account may be:
+# then no command here takes one of its walls away.
+way_out() {
+	group="$(dscl . -read /Groups/derm-agents PrimaryGroupID 2>&1)" || true
+	case "$group" in
+	*eDSRecordNotFound*) ;;
+	*)
+		echo "The group derm-agents is there or could not be read, so an agent account may be there, and"
+		echo "nothing here takes one of its walls away. Run derm's install.sh for derm-$SLUG again: it puts"
+		echo "derm's root copy back, or says what stands in the way. Then: sudo $ROOT_UNDO --account $SLUG"
+		exit 1
+		;;
+	esac
+	left=0
+	for f in "$CRON_DENY" "$AT_DENY"; do
+		[ -f "$f" ] || continue
+		if ! cat "$f" >/dev/null; then
+			left=1
+			echo "$f could not be read (above): it may still name derm-$SLUG."
+			continue
+		fi
+		for name in $(grep -Ex 'derm-[a-z0-9-]{1,15}' "$f" | sort -u); do
+			# A user of this Mac: not a line derm left.
+			if id -u "$name" >/dev/null 2>&1; then continue; fi
+			left=1
+			echo "$f names $name, an account that is gone:"
+			echo "   sudo sed -i '' '/^$name\$/d' $f"
+		done
+	done
+	if there "$SSHD_DROPIN"; then
+		left=1
+		echo "$SSHD_DROPIN, derm's SSH rule, is there:"
+		echo "   sudo rm $SSHD_DROPIN"
+	fi
+	for f in "$VAR_LIB" "$VAR_DB" "$ETC_DERM" "$ROOT_LIB"; do
+		there "$f" || continue
+		left=1
+		echo "$f, a folder of derm's own, is there:"
+		echo "   sudo rm -fr $f"
+	done
+	if [ "$left" = 0 ]; then
+		echo "Nothing of derm's agent accounts is left on this Mac."
+		exit 0
+	fi
+	echo "If one says \"Operation not permitted\": the file is locked (ls -lO shows uchg or schg; chflags"
+	echo "nouchg,noschg takes it off), or this terminal has no Full Disk Access (System Settings,"
+	echo "Privacy & Security)."
+	exit 1
+}
+
+if [ "$DRY" = 0 ]; then
+	for f in "$ROOT_DERM" "$ROOT_UNDO" "$SUMS"; do
+		there "$f" && continue
+		echo "uninstall.sh: $f is not there, so there is no undo to run; nothing changed."
+		way_out
+	done
+fi
+
 say "0. this copy and derm's root copy, with the root helper, against $SUMS"
 if [ "$DRY" = 0 ]; then
 	root_folders "$ROOT_LIB/bin"
@@ -125,14 +206,20 @@ if [ "$DRY" = 0 ] && [ "$YES" = 0 ]; then
 	[ "$answer" = y ] || [ "$answer" = Y ] || die "stopped; nothing changed"
 fi
 
-say "1. the account derm-$SLUG, and with the last account derm's root files, by derm's root copy"
-run "$ROOT_DERM" agents macos-uninstall --account "$SLUG" ||
-	die "the root copy's 'agents macos-uninstall' did not finish (above); run this again"
+say "1. the account derm-$SLUG, and with the last account the SSH file and derm's root files, by derm's root copy"
+run "$ROOT_DERM" agents macos-uninstall --account "$SLUG" || {
+	echo "uninstall.sh: the root copy's 'agents macos-uninstall' did not finish (above)" >&2
+	if there "$ROOT_DERM" && there "$ROOT_UNDO" && there "$SUMS" && there "$REGISTRY"; then
+		die "derm's root copy and its records are there, so once that is mended this finishes: sudo $ROOT_UNDO --account $SLUG"
+	fi
+	echo "derm's root copy or its records are gone, so it cannot run again. What is left:"
+	way_out
+}
 
 say "2. SSH (contract C9): $SSHD_DROPIN, only when that was the last account"
 if [ "$DRY" = 1 ]; then
-	echo "   (on a real run: removed only when $ETC_DERM is gone)"
-elif [ -e "$ETC_DERM" ] || [ -L "$ETC_DERM" ]; then
+	echo "   (on a real run: gone with step 1; looked at again only when $ETC_DERM is gone)"
+elif there "$ETC_DERM"; then
 	echo "   kept: other agent accounts are left ($ETC_DERM is there)"
 elif [ -L "$SSHD_DROPIN" ]; then
 	die "$SSHD_DROPIN is a link: not removed (remove what it is by hand)"
@@ -140,6 +227,6 @@ elif [ -e "$SSHD_DROPIN" ]; then
 	run /bin/rm -f "$SSHD_DROPIN"
 	run /bin/test ! -e "$SSHD_DROPIN"
 else
-	echo "   already gone"
+	echo "   gone"
 fi
 say "done"

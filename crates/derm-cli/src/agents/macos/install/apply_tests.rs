@@ -56,6 +56,12 @@ pub(crate) struct Stub {
     /// `None` for them, as `SystemHost::lstat`'s `.ok()?` does;
     /// [`Host::lstat_checked`] and [`Host::list_dir`] answer the error.
     pub(crate) denied: BTreeMap<String, String>,
+    /// G2a line 2 (M1-5): every command and every write of derm's own, in
+    /// one list, in the order they were made.
+    pub(crate) acts: Vec<String>,
+    /// Paths nothing can change, each with the system's words: a write to
+    /// one and an `rm` of one fail, and nothing goes.
+    pub(crate) refused: BTreeMap<String, String>,
 }
 
 /// The token the stand-in's LaunchDaemon gets.
@@ -236,6 +242,12 @@ impl Stub {
             };
         }
         if argv[0] == "/bin/rm" {
+            if let Some(e) = self.refused.get(&argv[2]) {
+                return Ran {
+                    code: 1,
+                    out: format!("rm: {}: {e}\n", argv[2]),
+                };
+            }
             // A reply set for this `rm` is its failure: nothing goes.
             if let Some(r) = self.replies.get(&joined) {
                 return Ran {
@@ -412,6 +424,7 @@ impl Stub {
 impl Host for Stub {
     fn run(&mut self, argv: &[String], stdin: Option<&str>) -> Ran {
         self.calls.push(format!("root: {}", argv.join(" ")));
+        self.acts.push(argv.join(" "));
         if let Some(i) = stdin {
             self.stdins.push(i.into());
         }
@@ -479,6 +492,10 @@ impl Host for Stub {
         Ok(Box::new(Held(self.held.clone())))
     }
     fn write(&mut self, path: &str, text: &str, mode: u32) -> Result<(), String> {
+        self.acts.push(format!("write {path}"));
+        if let Some(e) = self.refused.get(path) {
+            return Err(format!("{path}: {e}"));
+        }
         self.writes.push((path.into(), self.held.get() > 0));
         self.files.insert(path.into(), text.into());
         self.stat.insert(path.into(), file(0, mode));
@@ -1907,6 +1924,70 @@ mod system_host {
         let _ = std::fs::remove_dir_all(&d);
     }
 
+    /// G2a line 2: a deny file is the system's own, so derm's rewrite keeps
+    /// the owner, the group and the mode it had. A file not there yet is
+    /// made root's 0644, and a link is never written through.
+    #[test]
+    fn g2a_2_a_rewrite_keeps_the_files_owner_group_and_mode() {
+        use std::os::unix::fs::MetadataExt;
+        let d = tmp("g2a2-rewrite");
+        let f = d.join("cron.deny");
+        std::fs::write(&f, "Guest\nderm-max\n").unwrap();
+        // Only root can give a file away, so only as root are the owner and
+        // the group ones the new file would not have by itself.
+        // SAFETY: geteuid takes no arguments and cannot fail.
+        if unsafe { libc::geteuid() } == 0 {
+            std::os::unix::fs::chown(&f, Some(1), Some(3)).unwrap();
+        }
+        std::fs::set_permissions(&f, std::fs::Permissions::from_mode(0o640)).unwrap();
+        let had = std::fs::metadata(&f).unwrap();
+        let mut h = SystemHost { session: NoSession };
+        h.rewrite(f.to_str().unwrap(), "Guest\n").unwrap();
+        assert_eq!(std::fs::read_to_string(&f).unwrap(), "Guest\n");
+        let has = std::fs::metadata(&f).unwrap();
+        assert_eq!(
+            (has.uid(), has.gid(), has.mode() & 0o7777),
+            (had.uid(), had.gid(), 0o640)
+        );
+        let new = d.join("at.deny");
+        h.rewrite(new.to_str().unwrap(), "derm-max\n").unwrap();
+        assert_eq!(
+            std::fs::metadata(&new).unwrap().permissions().mode() & 0o7777,
+            0o644
+        );
+        let l = d.join("link");
+        std::os::unix::fs::symlink(&f, &l).unwrap();
+        assert!(h.rewrite(l.to_str().unwrap(), "x").is_err());
+        assert_eq!(std::fs::read_to_string(&f).unwrap(), "Guest\n");
+        assert_eq!(std::fs::read_dir(&d).unwrap().count(), 3, "a file is left");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// G2a line 2: an undo killed between its new file and the rename leaves
+    /// `<path>.derm-tmp`; the next run writes over it, or it would stop every
+    /// later one. Anything else of that name is not derm's: refused, named
+    /// and left.
+    #[test]
+    fn g2a_2_a_new_file_a_killed_run_left_does_not_stop_the_next() {
+        let d = tmp("g2a2-stale");
+        let (f, new) = (d.join("at.deny"), d.join("at.deny.derm-tmp"));
+        std::fs::write(&f, "derm-max\n").unwrap();
+        std::fs::write(&new, "derm-m").unwrap();
+        let mut h = SystemHost { session: NoSession };
+        h.write(f.to_str().unwrap(), "", 0o644).unwrap();
+        assert_eq!(std::fs::read_to_string(&f).unwrap(), "");
+        assert!(!new.exists());
+        let other = d.join("other");
+        std::fs::write(&other, "kept").unwrap();
+        std::os::unix::fs::symlink(&other, &new).unwrap();
+        let e = h.write(f.to_str().unwrap(), "x", 0o644).unwrap_err();
+        assert!(e.contains("at.deny.derm-tmp"), "{e}");
+        assert_eq!(std::fs::read_to_string(&other).unwrap(), "kept");
+        assert_eq!(std::fs::read_to_string(&f).unwrap(), "");
+        assert!(std::fs::symlink_metadata(&new).is_ok());
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
     #[test]
     fn without_lane_b1s_session_drop_nothing_runs_as_the_account() {
         let mut h = SystemHost { session: NoSession };
@@ -2457,4 +2538,732 @@ fn m12_3_a_restarted_daemon_leaves_one_reference() {
     let mut h = install_host();
     run_install(&mut h, &install_spec(None)).unwrap();
     assert!(!h.calls.iter().any(|c| c.contains("pfctl -X")));
+}
+
+// ---- G2a line 2 (M1-5): the order of the last account's undo. Red first.
+//
+// The cause, by run on a Mac with SIP on and by read: the undo removed derm's
+// own program and then wrote the deny files itself. macOS names a program
+// that asks for a protected place by its path, and the kernel gives that path
+// only while it leads to something (`proc_pidpathinfo_internal` looks it up
+// again and returns the error: xnu-12377.121.6 `bsd/kern/proc_info.c:1437`).
+// With the file gone `tccd` read "No such file or directory" and refused the
+// write. The undo stopped there, before the SSH file, with its script gone.
+
+const ROOT_DERM: &str = "/usr/local/lib/derm/bin/derm";
+/// What a second run of the undo needs: derm's root copy, the undo, what the
+/// undo checks both by, the registry and the person's record.
+const SECOND_RUN: [&str; 5] = [
+    ROOT_DERM,
+    "/usr/local/lib/derm/agent-user/uninstall.sh",
+    "/private/etc/derm/install.sha256",
+    "/private/etc/derm/agents.json",
+    "/private/etc/derm/person",
+];
+const SUDOERS: &str = "/private/etc/sudoers.d/derm-tony";
+const TAB: &str = "/usr/lib/cron/tabs/derm-max";
+const JOB: &str = "/usr/lib/cron/jobs/a00001";
+
+/// `h` with everything else an undo may find: derm's own files, the SSH
+/// file, and a crontab and an `at` job of derm-max's.
+fn with_the_rest(mut h: Stub) -> Stub {
+    for p in SECOND_RUN {
+        h.put(p, file(0, 0o644));
+    }
+    for d in ["/private/etc/ssh", "/private/etc/ssh/sshd_config.d"] {
+        h.put(d, dir(0, 0o755));
+    }
+    for p in [SSHD_DROPIN, CRON_DENY, AT_DENY] {
+        h.put(p, file(0, 0o644));
+    }
+    h.put(TAB, file(0, 0o600));
+    h.put("/usr/lib/cron/jobs", dir(1, 0o755));
+    h.put(JOB, file(601, 0o700));
+    h
+}
+
+/// Every command that changes something and every write of derm's own, in
+/// the order they were made (the reads, `dscl . -read` and `test`, left out).
+fn changes(h: &Stub) -> Vec<String> {
+    h.acts
+        .iter()
+        .filter(|a| !a.starts_with("/usr/bin/dscl ") && !a.starts_with("/bin/test "))
+        .cloned()
+        .collect()
+}
+
+/// What the last account's undo changes, in order.
+fn last_undo() -> Vec<String> {
+    let acl = "group:derm-agents deny list,search,readattr,readextattr,readsecurity";
+    vec![
+        // The account. While it is there, nothing below goes (M1-1).
+        "/bin/launchctl bootout user/601".into(),
+        "/usr/sbin/sysadminctl -deleteUser derm-max -secure".into(),
+        format!("/bin/rm -rf {HOME}"),
+        // What macOS may refuse: derm's own writes, by a program that is
+        // still there, and the SSH file.
+        format!("/bin/rm -f {TAB}"),
+        format!("/bin/rm -f {JOB}"),
+        format!("write {CRON_DENY}"),
+        format!("write {AT_DENY}"),
+        format!("/bin/rm -f {SSHD_DROPIN}"),
+        // What the accounts shared; the sudoers rule before the folder it
+        // names.
+        "/usr/sbin/dseditgroup -o delete derm-agents".into(),
+        format!("/bin/chmod -a {acl} /Users/tony"),
+        format!("/bin/launchctl bootout system/{PF_DAEMON_LABEL}"),
+        format!("/bin/rm -f {PF_DAEMON_PLIST}"),
+        format!("/sbin/pfctl -a {PF_ANCHOR} -F all"),
+        "/sbin/pfctl -X 8313395401379684833".into(),
+        format!("/bin/rm -f {PF_TOKEN_FILE}"),
+        format!("/bin/rm -f {SUDOERS}"),
+        // derm's folders: the registry's next to last, its program's last.
+        "/bin/rm -rf /private/var/lib/derm".into(),
+        "/bin/rm -rf /private/var/db/derm".into(),
+        "/bin/rm -rf /private/etc/derm".into(),
+        "/bin/rm -rf /usr/local/lib/derm".into(),
+    ]
+}
+
+/// Nothing an install made is left, and the person's own lines are.
+fn nothing_left(h: &Stub) {
+    for p in [
+        HOME,
+        TAB,
+        JOB,
+        SSHD_DROPIN,
+        PF_DAEMON_PLIST,
+        PF_TOKEN_FILE,
+        SUDOERS,
+    ]
+    .into_iter()
+    .chain(ROOTS)
+    {
+        assert!(h.lstat(p).is_none(), "{p} left");
+    }
+    assert!(!h.groups.contains("derm-agents"));
+    assert_eq!(h.files[CRON_DENY], "# the person's\nbob\n");
+    assert_eq!(h.files[AT_DENY], "");
+}
+
+#[test]
+fn g2a_2_the_last_undo_ends_with_derms_own_program() {
+    let accts = [("derm-max", 601, HOME)];
+    let mut h = with_the_rest(installed());
+    let done = run_uninstall(&mut h, &spec(&accts));
+    assert_eq!(done.failures, Vec::<String>::new(), "{done:?}");
+    assert_eq!(changes(&h), last_undo());
+    nothing_left(&h);
+}
+
+/// Each thing that is not there is passed over, and the order of the rest
+/// is the same.
+#[test]
+fn g2a_2_the_last_undos_order_holds_with_each_file_absent() {
+    let accts = [("derm-max", 601, HOME)];
+    let cases: [&[&str]; 11] = [
+        &[TAB],
+        &[JOB],
+        &[CRON_DENY],
+        &[AT_DENY],
+        &[SSHD_DROPIN],
+        &[PF_DAEMON_PLIST],
+        &[PF_TOKEN_FILE],
+        &[SUDOERS],
+        &[HOME],
+        &["/private/var/lib/derm", HOME],
+        &["/private/var/db/derm", PF_TOKEN_FILE],
+    ];
+    for absent in cases {
+        let mut h = with_the_rest(installed());
+        for p in absent {
+            let under = format!("{p}/");
+            h.stat.retain(|k, _| k != p && !k.starts_with(&under));
+            h.files.retain(|k, _| k != p && !k.starts_with(&under));
+        }
+        let done = run_uninstall(&mut h, &spec(&accts));
+        assert_eq!(done.failures, Vec::<String>::new(), "{absent:?}: {done:?}");
+        let want: Vec<String> = last_undo()
+            .into_iter()
+            .filter(|s| !absent.iter().any(|p| s.ends_with(&format!(" {p}"))))
+            .collect();
+        assert_eq!(changes(&h), want, "{absent:?}");
+        for p in absent {
+            assert!(h.lstat(p).is_none(), "{p} made by the undo");
+        }
+    }
+}
+
+/// With another account left nothing shared goes, the SSH file with it, and
+/// derm's own program stays.
+#[test]
+fn g2a_2_the_undo_of_one_of_two_accounts_keeps_the_ssh_file_and_the_order() {
+    let accts = [("derm-max", 601, HOME), ("derm-ada", 602, ADA)];
+    let mut h = with_the_rest(installed_two());
+    let done = run_uninstall_account(&mut h, &spec_two(&accts), "derm-max", 601);
+    assert_eq!(done.failures, Vec::<String>::new(), "{done:?}");
+    assert_eq!(
+        changes(&h),
+        [
+            "/bin/launchctl bootout user/601".to_string(),
+            "/usr/sbin/sysadminctl -deleteUser derm-max -secure".into(),
+            format!("/bin/rm -rf {HOME}"),
+            format!("write {PF_ANCHOR_FILE}"),
+            format!("/sbin/pfctl -a {PF_ANCHOR} -f {PF_ANCHOR_FILE}"),
+            format!("/bin/rm -f {TAB}"),
+            format!("/bin/rm -f {JOB}"),
+            format!("write {CRON_DENY}"),
+            format!("write {AT_DENY}"),
+        ]
+    );
+    for p in SECOND_RUN.into_iter().chain([SSHD_DROPIN, SUDOERS]) {
+        assert!(h.lstat(p).is_some(), "{p} gone with one account of two");
+    }
+}
+
+/// M1-1's rule for the SSH file: it keeps an account that is still there
+/// out of SSH, so it stays with the other walls.
+#[test]
+fn g2a_2_an_account_that_is_still_there_keeps_the_ssh_file() {
+    let accts = [("derm-max", 601, HOME)];
+    let mut h = with_the_rest(installed());
+    h.reply("/usr/sbin/sysadminctl -deleteUser derm-max -secure", 0, "");
+    let done = run_uninstall(&mut h, &spec(&accts));
+    assert!(!done.failures.is_empty(), "{done:?}");
+    for p in SECOND_RUN.into_iter().chain([SSHD_DROPIN, SUDOERS, TAB]) {
+        assert!(h.lstat(p).is_some(), "{p} gone, the account still there");
+    }
+    assert!(h.files[CRON_DENY].contains("derm-max"));
+    assert!(h.files[AT_DENY].contains("derm-max"));
+}
+
+/// macOS with SIP on, as that run met it: once derm's own program is gone,
+/// every write derm itself makes is refused. Apple's tools (`/bin/rm`) have
+/// paths of their own and go on; a program of derm's that is gone does not
+/// start.
+pub(crate) struct NamedByPath(pub(crate) Stub);
+
+impl Host for NamedByPath {
+    fn run(&mut self, argv: &[String], stdin: Option<&str>) -> Ran {
+        if argv[0].starts_with(ROOT_LIB) && self.0.lstat(&argv[0]).is_none() {
+            return Ran {
+                code: -1,
+                out: format!("{}: No such file or directory (os error 2)", argv[0]),
+            };
+        }
+        self.0.run(argv, stdin)
+    }
+    fn run_as_account(&mut self, uid: u32, argv: &[String], stdin: Option<&str>) -> Ran {
+        self.0.run_as_account(uid, argv, stdin)
+    }
+    fn lstat(&self, path: &str) -> Option<Stat> {
+        self.0.lstat(path)
+    }
+    fn lstat_checked(&self, path: &str) -> Result<Option<Stat>, String> {
+        self.0.lstat_checked(path)
+    }
+    fn read(&self, path: &str) -> Option<String> {
+        self.0.read(path)
+    }
+    fn write(&mut self, path: &str, text: &str, mode: u32) -> Result<(), String> {
+        if self.0.lstat(ROOT_DERM).is_none() {
+            return Err(format!(
+                "{path}.derm-tmp: Operation not permitted (os error 1)"
+            ));
+        }
+        self.0.write(path, text, mode)
+    }
+    fn lock(&mut self, path: &str) -> Result<Box<dyn std::any::Any>, String> {
+        self.0.lock(path)
+    }
+    fn list_dir(&self, path: &str) -> Result<Option<Vec<String>>, String> {
+        self.0.list_dir(path)
+    }
+}
+
+#[test]
+fn g2a_2_on_a_mac_that_names_programs_by_path_the_last_undo_finishes() {
+    let accts = [("derm-max", 601, HOME)];
+    let mut h = NamedByPath(with_the_rest(installed()));
+    let done = run_uninstall(&mut h, &spec(&accts));
+    assert_eq!(done.failures, Vec::<String>::new(), "{done:?}");
+    nothing_left(&h.0);
+}
+
+/// A deny file or the SSH file that cannot change (a lock, or macOS's
+/// refusal): it is named, nothing the second run needs is lost, all else
+/// goes, and the second run finishes.
+#[test]
+fn g2a_2_a_file_that_cannot_change_keeps_all_a_second_run_needs() {
+    let accts = [("derm-max", 601, HOME)];
+    let three = [CRON_DENY, AT_DENY, SSHD_DROPIN];
+    for locked in three {
+        let mut h = with_the_rest(installed());
+        h.refused
+            .insert(locked.into(), "Operation not permitted".into());
+        let done = run_uninstall(&mut h, &spec(&accts));
+        assert!(
+            done.failures.iter().any(|f| f.contains(locked)),
+            "{locked}: {done:?}"
+        );
+        for p in SECOND_RUN {
+            assert!(
+                h.lstat(p).is_some(),
+                "{locked} locked: {p} is gone: {done:?}"
+            );
+        }
+        // The rest of what macOS may refuse went, and what is left is there.
+        for other in three.into_iter().filter(|o| *o != locked) {
+            match other {
+                SSHD_DROPIN => assert!(h.lstat(other).is_none(), "{locked}: {other}"),
+                _ => assert!(!h.files[other].contains("derm-max"), "{locked}: {other}"),
+            }
+        }
+        assert!(h.lstat(locked).is_some());
+        h.refused.clear();
+        let done = run_uninstall(&mut h, &spec(&accts));
+        assert_eq!(done.failures, Vec::<String>::new(), "{locked}: {done:?}");
+        nothing_left(&h);
+    }
+}
+
+/// derm's own folders: one that cannot go keeps those the second run needs.
+#[test]
+fn g2a_2_a_folder_that_cannot_go_keeps_the_registry_and_the_program() {
+    let accts = [("derm-max", 601, HOME)];
+    for (locked, kept) in [
+        ("/private/var/lib/derm", &SECOND_RUN[..]),
+        ("/private/var/db/derm", &SECOND_RUN[..]),
+        ("/private/etc/derm", &SECOND_RUN[..2]),
+    ] {
+        let mut h = with_the_rest(installed());
+        h.refused
+            .insert(locked.into(), "Operation not permitted".into());
+        let done = run_uninstall(&mut h, &spec(&accts));
+        assert!(done.failures.iter().any(|f| f.contains(locked)));
+        for p in kept {
+            assert!(h.lstat(p).is_some(), "{locked} locked: {p} is gone");
+        }
+        h.refused.clear();
+        let done = run_uninstall(&mut h, &spec(&accts));
+        assert_eq!(done.failures, Vec::<String>::new(), "{locked}: {done:?}");
+        nothing_left(&h);
+    }
+}
+
+/// A link at the SSH file's place, a folder or another owner's file is not
+/// derm's to remove: named, left as it is, and the undo can run again.
+#[test]
+fn g2a_2_an_ssh_file_that_is_not_derms_is_named_and_left() {
+    let accts = [("derm-max", 601, HOME)];
+    for st in [link(), dir(0, 0o755), file(501, 0o644)] {
+        let mut h = with_the_rest(installed());
+        h.put(SSHD_DROPIN, st);
+        let done = run_uninstall(&mut h, &spec(&accts));
+        assert!(
+            done.failures.iter().any(|f| f.contains(SSHD_DROPIN)),
+            "{st:?}: {done:?}"
+        );
+        assert_eq!(h.lstat(SSHD_DROPIN), Some(st));
+        for p in SECOND_RUN {
+            assert!(h.lstat(p).is_some(), "{st:?}: {p} is gone");
+        }
+    }
+    // One whose folder others can change: not removed either.
+    let mut h = with_the_rest(installed());
+    h.put("/private/etc/ssh/sshd_config.d", dir(0, 0o777));
+    let done = run_uninstall(&mut h, &spec(&accts));
+    assert!(done.failures.iter().any(|f| f.contains(SSHD_DROPIN)));
+    assert!(h.lstat(SSHD_DROPIN).is_some());
+}
+
+/// Only "not found" means a deny file is not there. A link, another owner's
+/// file and one that cannot be read may still hold the line: named, left as
+/// it is, and the undo can run again.
+#[test]
+fn g2a_2_a_deny_file_derm_cannot_read_is_not_taken_for_absent() {
+    let accts = [("derm-max", 601, HOME)];
+    for deny in [CRON_DENY, AT_DENY] {
+        for st in [link(), dir(0, 0o755), file(501, 0o644), file(0, 0o644)] {
+            let mut h = with_the_rest(installed());
+            h.put(deny, st);
+            // The real host reads neither a link nor a file macOS keeps.
+            h.files.remove(deny);
+            let done = run_uninstall(&mut h, &spec(&accts));
+            assert!(
+                done.failures.iter().any(|f| f.contains(deny)),
+                "{deny} {st:?}: {done:?}"
+            );
+            assert!(!h.acts.contains(&format!("write {deny}")), "{deny} {st:?}");
+            for p in SECOND_RUN {
+                assert!(h.lstat(p).is_some(), "{deny} {st:?}: {p} is gone");
+            }
+        }
+        // An error that is not "not found".
+        let mut h = with_the_rest(installed());
+        h.denied
+            .insert(deny.into(), "Operation not permitted (os error 1)".into());
+        let done = run_uninstall(&mut h, &spec(&accts));
+        assert!(done.failures.iter().any(|f| f.contains(deny)), "{done:?}");
+        assert!(h.lstat(ROOT_DERM).is_some());
+    }
+}
+
+/// The install, too: a deny file that is there and cannot be read (macOS
+/// refuses it, or it is not text) is never written over with derm's line
+/// alone, which would lose the person's.
+#[test]
+fn g2a_2_an_install_never_writes_over_a_deny_file_it_cannot_read() {
+    for deny in [CRON_DENY, AT_DENY] {
+        let mut h = Stub::mac();
+        h.put(deny, file(0, 0o644));
+        let e = write_deny_lines(&mut h, &["derm-max"]).expect_err("refused");
+        assert!(e.contains(deny), "{e}");
+        assert!(!h.acts.contains(&format!("write {deny}")), "{:?}", h.acts);
+    }
+}
+
+/// A deny file that is someone else's is not derm's to write, even where root
+/// can read it: the undo names it and leaves it, with all that a second run
+/// needs, and the install refuses.
+#[test]
+fn g2a_2_another_owners_deny_file_is_left_as_it_is() {
+    let accts = [("derm-max", 601, HOME)];
+    for deny in [CRON_DENY, AT_DENY] {
+        let theirs = "Guest\nderm-max\n";
+        let mut h = with_the_rest(installed());
+        h.put(deny, file(501, 0o644));
+        h.files.insert(deny.into(), theirs.into());
+        let done = run_uninstall(&mut h, &spec(&accts));
+        assert!(
+            done.failures.iter().any(|f| f.contains(deny)),
+            "{deny}: {done:?}"
+        );
+        assert_eq!(h.files[deny], theirs, "{deny}");
+        for p in SECOND_RUN {
+            assert!(h.lstat(p).is_some(), "{deny}: {p} is gone");
+        }
+        let mut h = Stub::mac();
+        h.put(deny, file(501, 0o644));
+        h.files.insert(deny.into(), "Guest\n".into());
+        let e = write_deny_lines(&mut h, &["derm-max"]).expect_err("refused");
+        assert!(e.contains(deny), "{e}");
+        assert_eq!(h.files[deny], "Guest\n", "{deny}");
+    }
+}
+
+/// A line an undo of the old order left for an account that is gone: the
+/// last undo names it with the command that takes it out, and leaves it (the
+/// undo takes out only its own accounts' lines, contract C2 (2)).
+#[test]
+fn g2a_2_a_line_an_older_undo_left_is_named_with_its_command() {
+    let accts = [("derm-max", 601, HOME)];
+    let old = |h: &mut Stub| {
+        h.files
+            .insert(CRON_DENY.into(), "Guest\nderm-old\nderm-max\n".into());
+    };
+    let said = |notes: &[String]| -> Option<String> {
+        notes.iter().find(|n| n.contains("derm-old")).cloned()
+    };
+    let mut h = with_the_rest(installed());
+    old(&mut h);
+    let done = run_uninstall(&mut h, &spec(&accts));
+    assert_eq!(done.failures, Vec::<String>::new(), "{done:?}");
+    let note = said(&done.notes).unwrap_or_else(|| panic!("{done:?}"));
+    assert!(
+        note.contains("sudo sed -i '' '/^derm-old$/d' /usr/lib/cron/cron.deny"),
+        "{note}"
+    );
+    assert_eq!(h.files[CRON_DENY], "Guest\nderm-old\n");
+    // A user of that name is on this Mac: the line is no leftover.
+    let mut h = with_the_rest(installed());
+    old(&mut h);
+    h.users.insert("derm-old".into(), (777, "Someone".into()));
+    let done = run_uninstall(&mut h, &spec(&accts));
+    assert_eq!(said(&done.notes), None, "{done:?}");
+    // Another account is left: its line is its wall, and nothing is said.
+    let two = [("derm-max", 601, HOME), ("derm-old", 602, ADA)];
+    let mut h = with_the_rest(installed_two());
+    old(&mut h);
+    let done = run_uninstall_account(&mut h, &spec_two(&two), "derm-max", 601);
+    assert_eq!(said(&done.notes), None, "{done:?}");
+}
+
+/// `uninstall.sh` as a real run on a Mac, in a folder of the test's own: a
+/// copy whose fixed paths start at that folder, with stand-ins for what reads
+/// the system (`uname`, `id`, `stat`, `dscl`, `shasum`).
+#[cfg(unix)]
+struct UndoScript {
+    top: std::path::PathBuf,
+}
+
+#[cfg(unix)]
+impl UndoScript {
+    /// No user and no group of derm's, as after an undo's account steps.
+    fn new(name: &str) -> Self {
+        let top = std::fs::canonicalize(std::env::temp_dir())
+            .unwrap()
+            .join(format!("derm-g2a2-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&top);
+        let s = UndoScript { top };
+        for d in [
+            "/usr/local/lib",
+            "/usr/lib/cron",
+            "/private/etc/ssh/sshd_config.d",
+            "/stub",
+        ] {
+            std::fs::create_dir_all(s.at(d)).unwrap();
+        }
+        for (tool, body) in [
+            ("uname", "echo Darwin"),
+            // `id -u` is root; `id -u <name>` finds nobody.
+            ("id", "[ $# -gt 1 ] && exit 1\necho 0"),
+            ("stat", "echo '0 755'"),
+            (
+                "dscl",
+                "echo '<dscl_cmd> DS Error: -14136 (eDSRecordNotFound)' >&2\nexit 56",
+            ),
+            ("shasum", "echo sums"),
+        ] {
+            s.program(&format!("/stub/{tool}"), body);
+        }
+        s
+    }
+    fn at(&self, p: &str) -> std::path::PathBuf {
+        self.top.join(p.trim_start_matches('/'))
+    }
+    /// `p` as the script prints it.
+    fn shown(&self, p: &str) -> String {
+        self.at(p).display().to_string()
+    }
+    fn put(&self, p: &str, text: &str) {
+        std::fs::create_dir_all(self.at(p).parent().unwrap()).unwrap();
+        std::fs::write(self.at(p), text).unwrap();
+    }
+    fn program(&self, p: &str, body: &str) {
+        use std::os::unix::fs::PermissionsExt;
+        self.put(p, &format!("#!/bin/sh\n{body}\n"));
+        std::fs::set_permissions(self.at(p), std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    /// What an install leaves, with `undo` for derm's root copy's part.
+    fn install(&self, undo: &str) {
+        self.program(ROOT_DERM, undo);
+        self.program("/usr/local/lib/derm/bin/derm-macos-account", "exit 0");
+        self.put("/usr/local/lib/derm/agent-user/uninstall.sh", "the undo\n");
+        self.put("/private/etc/derm/install.sha256", "sums\n");
+        self.put("/private/etc/derm/agents.json", "{}\n");
+        self.leftovers();
+    }
+    /// What the undo of the old order left once derm's program was gone.
+    fn leftovers(&self) {
+        self.put(CRON_DENY, "Guest\nderm-max\n");
+        self.put(AT_DENY, "derm-max\n");
+        self.put(SSHD_DROPIN, "DenyGroups derm-agents\n");
+    }
+    /// The exit code, and what it printed (stdout, then stderr).
+    fn run(&self) -> (Option<i32>, String) {
+        let text = std::fs::read_to_string(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../../packaging/macos/agent-user/uninstall.sh"),
+        )
+        .unwrap()
+        .replace("PATH=/usr/bin:", "PATH=@TOP@/stub:/usr/bin:")
+        .replace("=/usr/local/lib/derm", "=@TOP@/usr/local/lib/derm")
+        .replace("=/usr/lib/cron", "=@TOP@/usr/lib/cron")
+        .replace("=/private/", "=@TOP@/private/")
+        .replace("/usr/bin/shasum", "@TOP@/stub/shasum")
+        .replace("@TOP@", &self.top.display().to_string());
+        self.put("/run/uninstall.sh", &text);
+        let out = std::process::Command::new("/bin/sh")
+            .arg(self.at("/run/uninstall.sh"))
+            .args(["--account", "max", "--yes"])
+            .env_clear()
+            .env("PATH", format!("{}:/usr/bin:/bin", self.shown("/stub")))
+            .stdin(std::process::Stdio::null())
+            .output()
+            .unwrap();
+        (
+            out.status.code(),
+            format!(
+                "{}{}",
+                String::from_utf8_lossy(&out.stdout),
+                String::from_utf8_lossy(&out.stderr)
+            ),
+        )
+    }
+    /// The way out: each thing left, with the command that removes it.
+    fn way_out(&self, said: &str) {
+        for (file, command) in [
+            (CRON_DENY, "sudo sed -i '' '/^derm-max$/d' "),
+            (AT_DENY, "sudo sed -i '' '/^derm-max$/d' "),
+            (SSHD_DROPIN, "sudo rm "),
+        ] {
+            let line = format!("{command}{}", self.shown(file));
+            assert!(
+                said.lines().any(|l| l.trim() == line),
+                "no line {line:?} in:\n{said}"
+            );
+        }
+    }
+}
+
+#[cfg(unix)]
+impl Drop for UndoScript {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.top);
+    }
+}
+
+/// An undo that stops with its root copy still there names the exact command
+/// that runs it again.
+#[cfg(unix)]
+#[test]
+fn g2a_2_a_stopped_undo_prints_the_command_that_finishes_it() {
+    let s = UndoScript::new("stopped");
+    s.install("echo 'derm agents: at.deny: refused' >&2\nexit 1");
+    let (code, said) = s.run();
+    assert_eq!(code, Some(1), "{said}");
+    let again = format!(
+        "sudo {} --account max",
+        s.shown("/usr/local/lib/derm/agent-user/uninstall.sh")
+    );
+    assert!(said.contains(&again), "no {again:?} in:\n{said}");
+    assert!(s.at(SSHD_DROPIN).exists(), "{said}");
+}
+
+/// A Mac an older derm's undo left: its root copy and registry gone, the
+/// deny lines and the SSH file still there. The undo, run from derm's
+/// package, changes nothing and prints what is left and how each goes.
+#[cfg(unix)]
+#[test]
+fn g2a_2_a_mac_an_older_undo_left_gets_a_way_out() {
+    let s = UndoScript::new("older");
+    s.leftovers();
+    let (code, said) = s.run();
+    assert_eq!(code, Some(1), "{said}");
+    s.way_out(&said);
+    // It only prints.
+    let read = |p: &str| std::fs::read_to_string(s.at(p)).unwrap();
+    assert_eq!(read(CRON_DENY), "Guest\nderm-max\n");
+    assert_eq!(read(AT_DENY), "derm-max\n");
+    assert!(s.at(SSHD_DROPIN).exists());
+    // One of them left: that one, and nothing that is not there.
+    s.put(CRON_DENY, "Guest\n");
+    std::fs::remove_file(s.at(AT_DENY)).unwrap();
+    let (code, said) = s.run();
+    assert_eq!(code, Some(1), "{said}");
+    assert!(said.contains(&format!("sudo rm {}", s.shown(SSHD_DROPIN))));
+    assert!(!said.contains("sudo sed"), "{said}");
+    // Nothing left: said so.
+    std::fs::remove_file(s.at(SSHD_DROPIN)).unwrap();
+    let (code, said) = s.run();
+    assert_eq!(code, Some(0), "{said}");
+    assert!(!said.contains("sudo "), "{said}");
+}
+
+/// The same way out when it is this run that ends like that: a root copy of
+/// an older derm that removes its own folders and is then refused.
+#[cfg(unix)]
+#[test]
+fn g2a_2_an_undo_whose_root_copy_is_gone_prints_the_way_out() {
+    let s = UndoScript::new("gone");
+    s.install(&format!(
+        "/bin/rm -rf {} {}\necho 'derm agents: cron.deny: Operation not permitted' >&2\nexit 1",
+        s.shown("/usr/local/lib/derm"),
+        s.shown("/private/etc/derm")
+    ));
+    let (code, said) = s.run();
+    assert_eq!(code, Some(1), "{said}");
+    s.way_out(&said);
+    assert!(
+        !said.contains("uninstall.sh --account max"),
+        "names a program that is gone:\n{said}"
+    );
+}
+
+/// An undo killed between its last two folders leaves derm's program and the
+/// undo without the registry and the sums: run again, it changes nothing and
+/// prints the one command left.
+#[cfg(unix)]
+#[test]
+fn g2a_2_derms_own_folder_alone_gets_its_command() {
+    let s = UndoScript::new("alone");
+    s.program(ROOT_DERM, "echo ran >&2\nexit 1");
+    s.put("/usr/local/lib/derm/agent-user/uninstall.sh", "the undo\n");
+    let (code, said) = s.run();
+    assert_eq!(code, Some(1), "{said}");
+    let line = format!("sudo rm -fr {}", s.shown("/usr/local/lib/derm"));
+    let commands: Vec<&str> = said
+        .lines()
+        .map(str::trim)
+        .filter(|l| l.starts_with("sudo "))
+        .collect();
+    assert_eq!(commands, [line.as_str()], "{said}");
+    assert!(s.at(ROOT_DERM).exists());
+}
+
+/// While the group is there an account may be, and its walls with it: no
+/// command takes one away, and derm's root copy has to come back first.
+#[cfg(unix)]
+#[test]
+fn g2a_2_the_way_out_takes_no_wall_from_an_account_that_may_be_there() {
+    let s = UndoScript::new("group");
+    s.leftovers();
+    s.program("/stub/dscl", "echo 'PrimaryGroupID: 601'");
+    let (code, said) = s.run();
+    assert_eq!(code, Some(1), "{said}");
+    assert!(
+        said.contains("derm-agents") && said.contains("install.sh"),
+        "{said}"
+    );
+    assert!(!said.contains("sudo sed") && !said.contains("sudo rm"));
+}
+
+/// As the installer (item 4 review L4, R2-L2): macOS's sudo keeps the
+/// person's `PATH` (rules case 380), so the undo, as root, runs nothing from
+/// it. None of the programs planted first on `PATH` runs, and the run ends at
+/// the system check.
+#[cfg(unix)]
+#[test]
+fn g2a_2_the_undo_runs_nothing_from_the_persons_path() {
+    // SAFETY: geteuid takes no arguments and cannot fail.
+    if cfg!(target_os = "macos") && unsafe { libc::geteuid() } == 0 {
+        return; // as root on macOS this would be a real undo
+    }
+    let s = UndoScript::new("path");
+    let ran = s.shown("/ran");
+    for (tool, says) in [
+        ("uname", "Darwin"),
+        ("id", "0"),
+        ("stat", "0 755"),
+        ("dscl", ""),
+        ("cat", ""),
+        ("grep", ""),
+        ("sed", ""),
+        ("sort", ""),
+    ] {
+        s.program(
+            &format!("/planted/{tool}"),
+            &format!("echo {tool} >>'{ran}'\necho {says}"),
+        );
+    }
+    let out = std::process::Command::new("/bin/sh")
+        .arg(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../../packaging/macos/agent-user/uninstall.sh"),
+        )
+        .args(["--account", "max", "--yes"])
+        .env_clear()
+        .env("PATH", format!("{}:/usr/bin:/bin", s.shown("/planted")))
+        .stdin(std::process::Stdio::null())
+        .output()
+        .unwrap();
+    let planted = std::fs::read_to_string(&ran).unwrap_or_default();
+    assert_eq!(planted, "", "a planted program ran: {planted}");
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(1), "{err}");
+    assert!(
+        err.contains("this uninstaller is for macOS") || err.contains("run as root"),
+        "{err}"
+    );
 }
