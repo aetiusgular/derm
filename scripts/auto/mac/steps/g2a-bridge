@@ -1,0 +1,490 @@
+#!/bin/sh
+# Step "g2a-bridge", as root (sudo, no arguments): G2a line 6, the daemon
+# bridge, on this Mac with SIP on (goal G2a, acceptance line 6; Tony's
+# option (a), 18 Dec 2026). Status doc: g2a_bridge_step.md.
+#
+# What it runs is fixed by root's pin alone, which Tony's block writes
+# (/usr/local/etc/derm-auto/g2a-bridge.pin): one artifact of a macOS CI run
+# of opone111/derm, by its id, its size and its sha256, and the commit that
+# built it. A request names only the step; it carries no path, binary,
+# commit or sha (mac-run takes one name; sudoers gives this program no
+# argument).
+#
+# The work, in a root process of its own (so a dropped SSH session cannot
+# stop it halfway through an install), with its result in one file,
+# /private/var/db/derm-g2a-bridge.txt (root, 0644), which the runner step
+# "g2a-bridge-result" prints:
+#   1. checks before anything is fetched: root's pin, SIP enabled, no test
+#      switch file (/private/etc/derm/test-bridge-walls-off: this step never
+#      writes it, and stops if it is there), no derm installed, no run going;
+#   2. the inventory before (the runner's, and derm's places);
+#   3. the artifact, fetched over HTTPS with root's read token if Tony put
+#      one there (GitHub answers 401 with none), checked against the pin's
+#      size and sha256 before anything in it is read;
+#   4. the kernel facts the bridge's placement rests on (bridge-facts, from
+#      the artifact; lane_2_g2a_code.md N3); if either gives less, no test
+#      runs (the bridge would refuse every hook);
+#   5. tests 6 to 12 (the artifact's scripts/auto/ci/bridge-mac.sh, base
+#      round only), with derm-runner as the person; that script installs
+#      two derm accounts and removes them in every case;
+#   6. the inventory after, compared with the one before. The tests'
+#      verdict and the inventory are said apart; PASS needs both. What
+#      derm's own undo leaves (M1-5, G2a line 2) is named as LEFT and never
+#      touched: cleaning it up is Tony's, by hand.
+# Nothing secret leaves: pass, FAIL and note lines, names, sums and exit
+# codes only.
+#
+# Two ways to start it, told apart by the kernel's audit user alone (id -A):
+#   - by mac-run over SSH: sshd made the session, its audit user is
+#     derm-runner's (OpenSSH audit-bsm.c, bsm_audit_session_setup), and the
+#     step runs in it, as it always has;
+#   - by hand, with sudo, from a Terminal at the Mac (Tony's option D, 22 Dec
+#     2026: macOS lets root make and delete accounts there, and not over SSH,
+#     g2a_m0700_research.md). The audit user is then the person at the Mac,
+#     and derm's root copy refuses derm-runner's name (root_cmd.rs person()).
+#     So the work gets a new audit session of derm-runner's, by the call sshd
+#     makes, and before anything starts the step checks what mac-run would
+#     (the free-space floor) and that Full Disk Access is there in the new
+#     session. derm's own check is not changed.
+# Either way the work stops before any fetch without Full Disk Access.
+
+# Constants. scripts/auto/mac/test_mac_runner.py rewrites these lines, and
+# only these, in a copy of its own.
+LIB=/usr/local/lib/derm-auto
+PIN=/usr/local/etc/derm-auto/g2a-bridge.pin
+RESULT=/private/var/db/derm-g2a-bridge.txt
+LOCK=/private/var/db/derm-g2a-bridge.lock
+WORKTOP=/private/var/root
+TMPTOP=/private/tmp
+SWITCH=/private/etc/derm/test-bridge-walls-off
+TOKEN=/usr/local/etc/derm-auto/g2a-bridge.read-token
+AT=/private/var/at
+DERM_SSHD=/private/etc/ssh/sshd_config.d/100-derm.conf
+DERM_DIRS="/usr/local/lib/derm /private/etc/derm /private/var/lib/derm"
+PERSON=derm-runner
+AUDIT_PERL=/usr/bin/perl
+TCC_DB="/Library/Application Support/com.apple.TCC/TCC.db"
+TM_PLIST=/Library/Preferences/com.apple.TimeMachine.plist
+SPACE=/Users
+API=https://api.github.com
+ROOT_UID=0
+WAIT=780
+TEST_LIMIT=3000
+GRACE=300
+PATH=/usr/bin:/bin:/usr/sbin:/sbin
+export PATH LC_ALL=C
+umask 022
+
+say() { printf 'g2a-bridge: %s\n' "$*"; }
+refuse() {
+	say "refused: $*; nothing fetched, installed or changed"
+	[ -n "${OUT:-}" ] && why="refused: $*"
+	exit 64
+}
+
+[ "$(id -u)" = "$ROOT_UID" ] || refuse "run as root (through mac-run's sudo rule)"
+. "$LIB/lib/inventory.sh" || refuse "the runner's lib is missing"
+
+# The pin, exactly five lines in this order; root's alone.
+read_pin() {
+	bad=$(root_only "$PIN") || refuse "$bad is not root's alone"
+	[ -f "$PIN" ] || refuse "no pin at $PIN (Tony's block writes it)"
+	[ "$(grep -c '' "$PIN")" = 5 ] || refuse "the pin is not five lines"
+	pin_repo=$(sed -n '1s/^repo \([A-Za-z0-9_.-][A-Za-z0-9_.-]*\/[A-Za-z0-9_.-][A-Za-z0-9_.-]*\)$/\1/p' "$PIN")
+	pin_commit=$(sed -n '2s/^commit \([0-9a-f]\{40\}\)$/\1/p' "$PIN")
+	pin_artifact=$(sed -n '3s/^artifact \([1-9][0-9]\{0,19\}\)$/\1/p' "$PIN")
+	pin_bytes=$(sed -n '4s/^bytes \([1-9][0-9]\{0,11\}\)$/\1/p' "$PIN")
+	pin_sha=$(sed -n '5s/^sha256 \([0-9a-f]\{64\}\)$/\1/p' "$PIN")
+	for v in repo commit artifact bytes sha; do
+		eval "[ -n \"\$pin_$v\" ]" || refuse "the pin's $v line is not its shape"
+	done
+	case $pin_repo in *..*) refuse "the pin's repo line is not its shape" ;; esac
+}
+
+# Root's read token, if Tony put one there: GitHub answers 401 to an
+# artifact fetch with no credential, even for a public repository (CI run
+# 50319835872, bridge-artifact: V). Tony's own fine-grained token, read
+# access to Actions of this repository alone; root's alone, 0600 or 0400,
+# one word on one line. It goes to curl only as a header from a file in the
+# step's 0700 work folder; it is never an argument and never printed.
+read_token() {
+	tok=""
+	{ [ -e "$TOKEN" ] || [ -L "$TOKEN" ]; } || return 0
+	bad=$(root_only "$TOKEN") || refuse "$bad is not root's alone"
+	case $(stat -f %Lp "$TOKEN") in 600 | 400) ;; *) refuse "$TOKEN is readable by others (its mode must be 0600)" ;; esac
+	[ "$(grep -c '' "$TOKEN")" = 1 ] || refuse "the read token is not one word on one line"
+	tok=$(sed -n '1{/^[A-Za-z0-9_]\{1,255\}$/p;}' "$TOKEN")
+	[ -n "$tok" ] || refuse "the read token is not one word on one line"
+}
+
+# SIP on, by csrutil's own first line (CI's images say "...: disabled.",
+# lane_2_e5b_research.md:103; anything but enabled refuses).
+sip_on() {
+	csrutil status 2>/dev/null | sed -n 1p | grep -qxE 'System Integrity Protection status: enabled\.?'
+}
+
+# The audit user of this process, or nothing: Apple's id -A prints it as a
+# signed number, and -1 (nobody's sign-in) is not taken.
+audit_user() { id -A 2>/dev/null | sed -n 's/^auid=\([0-9][0-9]*\)$/\1/p' | sed -n 1p; }
+
+# Whether this process has Full Disk Access: "fda=yes", "fda=no" or
+# "fda=unknown", and what each open said. macOS has no call for it; Apple's
+# advice is to try. Two files of the system's that only it opens, each opened
+# and closed, never read:
+#   - the system's privacy database. If it opens, that is a yes, and nothing
+#     else is: macOS 27's release notes say "Apps can no longer access the
+#     local TCC database directly". On 27.0 that is the person's own database,
+#     which moved; the system's still opens with the grant (reported, not
+#     shown on 27.2.1). So a refusal there is not a no;
+#   - Time Machine's settings. If they are refused, that is a no.
+# Anything else is unknown: the step then stops with that word.
+FDA_CHECK='
+	my @said = map { my $f; open($f, "<", $_) ? do { close $f; "opened" } : $! + 0 == 1 || $! + 0 == 13 ? "refused" : "error " . ($! + 0) } @ARGV;
+	my $fda = $said[0] eq "opened" ? "yes" : $said[1] eq "refused" ? "no" : "unknown";
+	print "fda=$fda (TCC.db $said[0], com.apple.TimeMachine.plist $said[1])\n"'
+full_disk() { /usr/bin/perl -e "$FDA_CHECK" "$TCC_DB" "$TM_PLIST" 2>/dev/null; }
+
+# open_session <command> [args]: runs the command in a new audit session, and
+# a process session, of its own. The audit user is derm-runner's and can be
+# nobody else's: the name is in the program, not an argument. setaudit_addr
+# (358; xnu bsd/kern/syscalls.master) takes root and nothing less. A session's
+# audit user cannot be changed once set, so this asks for a new session
+# (AU_ASSIGN_ASID, -1), which ends with its last process; this shell's own
+# stays as it is. The struct is xnu's auditinfo_addr (bsd/bsm/audit.h): auid,
+# the two masks (this process's own, read by getaudit_addr, 357), a terminal
+# id with no address (AU_IPv4, 4), the session, and no session flag, so it
+# claims no sign-in, screen or console. When the kernel refuses, the command
+# still runs and finds the old audit user: each caller here checks it.
+open_session() {
+	exec "$AUDIT_PERL" -e '
+		use POSIX ();
+		my $uid = getpwnam("derm-runner");
+		my $now = "\0" x 48;
+		if (!$uid) { print STDERR "no user derm-runner\n" }
+		elsif (syscall(357, $now, 48) != 0) { print STDERR "getaudit_addr: $!\n" }
+		else {
+			my @mask = unpack("x4 L2", $now);
+			my $new = pack("L L2 l L L4 l Q", $uid, @mask, 0, 4, 0, 0, 0, 0, -1, 0);
+			syscall(358, $new, 48) == 0 or print STDERR "setaudit_addr: $!\n";
+		}
+		POSIX::setsid(); $SIG{HUP} = "IGNORE"; exec @ARGV or exit 127' "$@"
+}
+
+# By hand only: mac-run's floor (its own words and file), then a look from
+# inside a new session, before a lock, a fetch or an install.
+by_hand() {
+	bad=$(root_only "$LIB/floor-gb") || refuse "$bad is not root's alone"
+	floor=$(sed -n '1{/^[0-9][0-9]*$/p;}' "$LIB/floor-gb" 2>/dev/null)
+	[ -n "$floor" ] || refuse "$LIB/floor-gb holds no whole number of GB"
+	free_kb=$(df -Pk "$SPACE" 2>/dev/null | awk 'NR == 2 {print $4}')
+	case $free_kb in '' | *[!0-9]*) refuse "the free space on $SPACE could not be read" ;; esac
+	free_gb=$((free_kb / 1048576))
+	[ "$free_kb" -ge $((floor * 1048576)) ] || refuse "$free_gb GB free on $SPACE, below the floor of $floor GB"
+	say "started by hand (audit user $au), $free_gb GB free (floor $floor); the work runs in an audit session of $PERSON's"
+	seen=$(open_session /bin/sh -c 'id -A | grep "^auid="; exec /usr/bin/perl -e "$1" "$2" "$3"' sh "$FDA_CHECK" "$TCC_DB" "$TM_PLIST" 2>&1)
+	printf '%s\n' "$seen" | grep -qx "auid=$pu" || refuse "no audit session of $PERSON's: $(printf '%s' "$seen" | tr '\n' ' ')"
+	why_fda=$(printf '%s\n' "$seen" | sed -n 's/^fda=[a-z]* //p')
+	case $seen in
+	*"fda=yes "*) say "Full Disk Access in the new session: yes $why_fda" ;;
+	*"fda=no "*)
+		say "Full Disk Access in the new session: no $why_fda"
+		refuse "no Full Disk Access, so macOS would not let derm make or delete its accounts (System Settings, Privacy & Security, Full Disk Access: Terminal on, then open Terminal again)"
+		;;
+	*)
+		say "Full Disk Access in the new session: unknown $why_fda"
+		refuse "Full Disk Access is unknown: this check could not tell, which does not mean it is off; send these lines to the driver"
+		;;
+	esac
+}
+
+# Like lib/inventory.sh's lim, for the tests alone (review L1): at the
+# limit the tests' process group gets TERM first, so bridge-mac.sh's EXIT
+# trap runs derm's own undo (both accounts' uninstall.sh), and KILL only
+# if it still runs GRACE seconds later. Exit 124 on a timeout.
+lim_grace() {
+	/usr/bin/perl -e '
+		use POSIX ":sys_wait_h";
+		$t = shift; $g = shift; $p = fork; die "fork: $!" unless defined $p;
+		if (!$p) { setpgrp(0, 0); exec @ARGV or exit 127 }
+		$SIG{TERM} = sub { kill "TERM", -$p; exit 143 };
+		$end = time + $t; $stage = 0;
+		while (1) {
+			$r = waitpid($p, WNOHANG);
+			last if $r == $p || $r < 0;
+			if ($stage == 0 && time >= $end) {
+				print STDERR "TIMED OUT after ${t}s: TERM sent to the tests, so their own undo runs; KILL after ${g}s more\n";
+				kill "TERM", -$p; $stage = 1; $end = time + $g;
+			} elsif ($stage == 1 && time >= $end) {
+				print STDERR "still running ${g}s after TERM: KILL sent\n";
+				kill "KILL", -$p; $stage = 2;
+			}
+			select(undef, undef, undef, 0.2);
+		}
+		exit 124 if $stage;
+		exit($? & 127 ? 128 + ($? & 127) : $? >> 8)' "$@"
+}
+
+# derm's places beside the runner's inventory: what an install and its undo
+# touch (install.sh steps 1 to 4: root copies, sshd, cron and at deny lines,
+# pf and its LaunchDaemon, sudoers; the bridges' base).
+derm_inventory() {
+	inventory
+	printf '== derm places\n'
+	for d in $DERM_DIRS "$DERM_SSHD" "$SWITCH"; do
+		if [ -e "$d" ] || [ -L "$d" ]; then printf '%s present\n' "$d"; else printf '%s absent\n' "$d"; fi
+	done
+	printf '== cron and at\n'
+	for f in "$AT/cron.deny" "$AT/at.deny"; do
+		if [ -f "$f" ]; then printf '%s %s %s\n' "$f" "$(ls -lO "$f" | awk '{print $1, $3, $4, $5}')" "$(shasum -a 256 "$f" | awk '{print $1}')"
+		else printf '%s absent\n' "$f"; fi
+	done
+	ls -1 "$AT/tabs" "$AT/jobs" 2>&1 | sed 's/^/listing: /'
+	printf '== pf\n'
+	[ -f /private/etc/pf.conf ] && printf '/private/etc/pf.conf %s\n' "$(shasum -a 256 /private/etc/pf.conf | awk '{print $1}')"
+	ls -1 /private/etc/pf.anchors 2>&1 | sed 's/^/pf.anchors: /'
+	lim 30 pfctl -s info 2>/dev/null </dev/null | sed -n 's/^\(Status: [A-Za-z]*\).*/\1/p'
+	lim 30 pfctl -s Anchors 2>/dev/null </dev/null | sed 's/^ */anchor: /'
+}
+
+if [ "$#" = 0 ]; then
+	# 1. The checks, here, so a refusal is the step's own answer.
+	read_pin
+	read_token
+	tok=""
+	sip_on || refuse "SIP is not enabled (csrutil status: $(csrutil status 2>&1 | sed -n 1p)); line 6 counts only with SIP on"
+	{ [ -e "$SWITCH" ] || [ -L "$SWITCH" ]; } && refuse "the test build's switch file $SWITCH is there; this step never runs with it (lane_2_g2a_code.md N2)"
+	for d in $DERM_DIRS; do
+		{ [ -e "$d" ] || [ -L "$d" ]; } && refuse "$d is there: derm is installed on this Mac, and this step starts from none"
+	done
+	pu=$(id -u "$PERSON" 2>/dev/null) || refuse "no user $PERSON"
+	# Who started it: the kernel's word, no variable a caller could set.
+	au=$(audit_user)
+	case $au in
+	"$pu") hand=no ;;
+	'' | 0 | 4294967295) refuse "the audit user (${au:-unread}) is nobody's sign-in: start it with sudo from your own Terminal at the Mac, or through mac-run" ;;
+	*) hand=yes && by_hand ;;
+	esac
+	if ! mkdir "$LOCK" 2>/dev/null; then
+		p=$(cat "$LOCK/pid" 2>/dev/null)
+		case $p in '' | *[!0-9]*) p="" ;; esac
+		if [ -n "$p" ] && kill -0 "$p" 2>/dev/null; then
+			refuse "a run is going (process $p); ask for g2a-bridge-result"
+		fi
+		rm -f "$LOCK/pid" && rmdir "$LOCK" && mkdir "$LOCK" || refuse "$LOCK is left and cannot be cleared"
+		say "a run that stopped without its end left $LOCK; cleared"
+	fi
+	# 2. The work in its own session, from a copy outside the runner's folder.
+	t=$(mktemp "$TMPTOP/derm-g2a-bridge.XXXXXX") || { rmdir "$LOCK"; refuse "mktemp"; }
+	cat "$0" >"$t" && chmod 0700 "$t"
+	rm -f "$RESULT" "$RESULT.part"
+	if [ "$hand" = yes ]; then
+		open_session /bin/sh "$t" --finish </dev/null >/dev/null 2>&1 &
+	else
+		/usr/bin/perl -e 'use POSIX (); POSIX::setsid(); $SIG{HUP} = "IGNORE"; exec @ARGV or exit 127' \
+			/bin/sh "$t" --finish </dev/null >/dev/null 2>&1 &
+	fi
+	printf '%s\n' "$!" >"$LOCK/pid"
+	say "started (process $!): pin commit $pin_commit, artifact $pin_artifact"
+	say "its result goes to $RESULT; this step waits up to $WAIT s for it, and g2a-bridge-result reads it later"
+	[ "$hand" = no ] || say "leave this Terminal open until the end; Ctrl-C stops the waiting, not the work"
+	n=0
+	while [ "$n" -lt "$WAIT" ]; do
+		[ -f "$RESULT" ] && break
+		sleep 5
+		n=$((n + 5))
+	done
+	if [ -f "$RESULT" ]; then
+		cat "$RESULT"
+		tail -n 1 "$RESULT" | grep -q '^g2a-bridge: end: PASS' && exit 0
+		exit 1
+	fi
+	say "still running after $WAIT s; ask for g2a-bridge-result"
+	exit 3
+fi
+
+# --finish is the copy's own word, from the start above: the program in the
+# runner's folder takes none (sudoers gives it none either).
+case $0 in "$TMPTOP"/derm-g2a-bridge.*) ;; *) refuse "no argument is taken" ;; esac
+[ "$#" = 1 ] && [ "$1" = --finish ] || refuse "no argument is taken"
+
+# --finish: the work. Every line goes to the result's part file; the result
+# appears whole, by rename, at the end.
+OUT=$RESULT.part
+: >"$OUT" && chmod 0644 "$OUT"
+log() { printf '%s\n' "$*" >>"$OUT"; }
+W=""
+verdict=FAIL why=""
+finish() {
+	[ -n "$W" ] && [ -d "$W" ] && rm -rf "${W:?}"
+	log "g2a-bridge: end: $verdict${why:+ ($why)}"
+	chmod 0644 "$OUT"
+	mv -f "$OUT" "$RESULT"
+	rm -f "$LOCK/pid"
+	rmdir "$LOCK" 2>/dev/null
+	rm -f "$0"
+}
+trap finish EXIT
+trap 'why="stopped by a signal"; exit 1' HUP INT TERM
+
+log "derm g2a-bridge, $(date -u '+%Y-%m-%dT%H:%M:%SZ'), $(sw_vers -productVersion 2>/dev/null) $(sw_vers -buildVersion 2>/dev/null) $(uname -m)"
+# derm's root copy asks the same (root_cmd.rs person()); here, before a fetch.
+au=$(audit_user) pu=$(id -u "$PERSON" 2>/dev/null)
+log "audit user: ${au:-unread} ($PERSON is ${pu:-unread})"
+seen=$(full_disk)
+case $seen in "fda=yes "*) fda=yes ;; "fda=no "*) fda=no ;; *) fda=unknown ;; esac
+log "Full Disk Access: $fda"
+log "Full Disk Access, by: ${seen#fda=* }"
+[ -n "$pu" ] && [ "$au" = "$pu" ] || { why="the audit user is ${au:-unread}, not $PERSON's ${pu:-unread}"; exit 1; }
+# However it was started: a run that cannot delete its accounts must not make
+# them (m-20261219-0700 left derm-cim15 that way).
+case $fda in
+yes) ;;
+no) why="no Full Disk Access, so derm could not remove its accounts" && exit 1 ;;
+*) why="Full Disk Access is unknown, so derm might not be able to remove its accounts" && exit 1 ;;
+esac
+read_pin
+read_token
+log "pin: repo $pin_repo, commit $pin_commit, artifact $pin_artifact, $pin_bytes bytes, sha256 $pin_sha"
+log "SIP: $(csrutil status 2>&1 | sed -n 1p)"
+sip_on || { why="SIP is not enabled"; exit 1; }
+{ [ -e "$SWITCH" ] || [ -L "$SWITCH" ]; } && { why="the switch file is there"; exit 1; }
+before=$(derm_inventory)
+log "inventory before: sha256 $(printf '%s\n' "$before" | shasum -a 256 | awk '{print $1}')"
+PH=$(dscl_read "/Users/$PERSON" NFSHomeDirectory)
+listing() { sudo -n -u "$PERSON" /usr/bin/find "$PH" -maxdepth 4 -mindepth 1 2>/dev/null | sort; }
+home_before=$(listing)
+# For M1-5 below: what derm's undo may leave, and whether it was there
+# before (read only).
+sshd_before=no
+{ [ -e "$DERM_SSHD" ] || [ -L "$DERM_SSHD" ]; } && sshd_before=yes
+deny_before=$(cat "$AT/cron.deny" "$AT/at.deny" 2>/dev/null)
+
+# 3. The artifact: root's read token if there is one, HTTPS only, at most
+# the pinned size.
+W=$(mktemp -d "$WORKTOP/derm-g2a-bridge.XXXXXX") || { why="mktemp"; exit 1; }
+chmod 0700 "$W"
+url="$API/repos/$pin_repo/actions/artifacts/$pin_artifact/zip"
+# The header file (curl -H @file): since curl 7.58.0 a custom
+# Authorization header goes to the first host alone unless
+# --location-trusted, not to the storage host GitHub redirects to (V:
+# curl.se/docs/CVE-2018-1000007.html; the storage URL is signed and needs
+# none). curl's version line goes in the record (review L3).
+log "fetch: $(/usr/bin/env -i PATH="$PATH" curl --version 2>&1 | sed -n 1p | cut -c1-200)"
+if [ -n "$tok" ]; then
+	(umask 077 && printf 'Authorization: Bearer %s\n' "$tok" >"$W/h")
+	tok=""
+	log "fetch: with root's read token"
+	code=$(lim 900 /usr/bin/env -i PATH="$PATH" curl -q --proto =https --proto-redir =https --location --max-redirs 3 \
+		--silent --show-error --max-filesize "$pin_bytes" --header @"$W/h" --output "$W/a.zip" --write-out '%{http_code}' \
+		"$url" 2>"$W/curl.err")
+	rc=$?
+	rm -f "$W/h"
+else
+	log "fetch: with no credential (GitHub answered 401 to that in CI run 50319835872; root's read token goes in $TOKEN)"
+	code=$(lim 900 /usr/bin/env -i PATH="$PATH" curl -q --proto =https --proto-redir =https --location --max-redirs 3 \
+		--silent --show-error --max-filesize "$pin_bytes" --output "$W/a.zip" --write-out '%{http_code}' "$url" 2>"$W/curl.err")
+	rc=$?
+fi
+log "fetch: $url: exit $rc, http $code$( [ -s "$W/curl.err" ] && printf ', curl said: %s' "$(head -c 300 "$W/curl.err" | tr '\n' ' ')")"
+[ "$rc" = 0 ] && [ "$code" = 200 ] || { why="the artifact could not be fetched"; exit 1; }
+got_bytes=$(wc -c <"$W/a.zip" | tr -d ' ')
+got_sha=$(shasum -a 256 "$W/a.zip" | awk '{print $1}')
+log "fetched: $got_bytes bytes, sha256 $got_sha"
+[ "$got_bytes" = "$pin_bytes" ] && [ "$got_sha" = "$pin_sha" ] || { why="the artifact is not its pin"; exit 1; }
+mkdir -m 0700 "$W/z" "$W/b" || { why="mkdir"; exit 1; }
+lim 300 unzip -q "$W/a.zip" -d "$W/z" >>"$OUT" 2>&1 || { why="unzip"; exit 1; }
+[ "$(find "$W/z" -mindepth 1)" = "$W/z/bridge-mac.tar" ] || { why="the artifact holds other than bridge-mac.tar"; exit 1; }
+lim 300 tar -xf "$W/z/bridge-mac.tar" -C "$W/b" --no-same-owner >>"$OUT" 2>&1 || { why="tar"; exit 1; }
+chown -R root:wheel "$W/b"
+B=$W/b
+[ "$(sed -n 's/^commit \([0-9a-f]\{40\}\)$/\1/p' "$B/MANIFEST" 2>/dev/null)" = "$pin_commit" ] || { why="the artifact's MANIFEST does not name the pin's commit"; exit 1; }
+for f in bin/derm bin/derm-daemon bin/bridge-facts scripts/auto/ci/bridge-mac.sh; do
+	[ -f "$B/$f" ] && [ ! -L "$B/$f" ] || { why="the artifact has no $f"; exit 1; }
+done
+log "artifact: commit $pin_commit; $(sed -n 's/^built \(.*\)$/built \1/p' "$B/MANIFEST" | head -n 1)"
+
+# 4. The kernel facts, as the person against another user's process.
+log "== N3: the kernel facts the bridge's placement rests on"
+lim 60 "$B/bin/bridge-facts" "$PERSON" nobody </dev/null 2>&1 | head -n 40 >"$W/facts"
+frc=$(sed -n 's/^facts: exit \([0-9]*\)$/\1/p' "$W/facts" | tail -n 1)
+cat "$W/facts" >>"$OUT"
+if [ "$frc" != 0 ]; then
+	why="the kernel facts are not as the bridge needs (N3); no test ran, as the bridge would refuse every hook"
+	exit 1
+fi
+
+# 5. Tests 6 to 12. The script undoes its own install in every case.
+log "== tests 6 to 12 (bridge-mac.sh, base round; no switch file)"
+lim_grace "$TEST_LIMIT" "$GRACE" /usr/bin/env -i PATH="$PATH" LC_ALL=C SUDO_USER="$PERSON" DERM_ROOT_MACOS_TEST=1 \
+	DERM_CI_DERM="$B/bin/derm" DERM_CI_DAEMON="$B/bin/derm-daemon" \
+	/bin/bash "$B/scripts/auto/ci/bridge-mac.sh" </dev/null >"$W/tests" 2>"$W/tests.lim"
+trc=$?
+grep -E '^(  (pass|FAIL|note|LEFT): |== |bridge-mac: )' "$W/tests" | cut -c1-400 >>"$OUT"
+grep -E '^(TIMED OUT after|still running )' "$W/tests.lim" | cut -c1-200 >>"$OUT"
+log "tests: exit $trc"
+counts=$(sed -n 's/^bridge-mac: \([0-9]*\) passed, \([0-9]*\) failed$/\1 \2/p' "$W/tests" | tail -n 1)
+{ [ -e "$SWITCH" ] || [ -L "$SWITCH" ]; } && log "LEFT: the switch file $SWITCH is there after the tests"
+
+# M1-5 (auto_M1.md items 10 and 87; G2a line 2, not fixed): on this Mac the
+# last undo left 100-derm.conf and the account's cron and at deny lines.
+# They stay off the runner (G2a line 2 v2; review F1): the step only reads
+# them, names each one that was not there before as LEFT, and leaves the
+# cleanup to Tony, by hand, as on 6 Dec. The inventory compare then fails.
+m15=no
+if [ "$sshd_before" = no ] && { [ -e "$DERM_SSHD" ] || [ -L "$DERM_SSHD" ]; }; then
+	log "LEFT (M1-5, by derm's own undo; the step does not touch it): $DERM_SSHD"
+	m15=yes
+fi
+for f in cron.deny at.deny; do
+	for a in derm-cim15 derm-cim15b; do
+		[ -f "$AT/$f" ] || continue
+		printf '%s\n' "$deny_before" | grep -qx "$a" && continue
+		grep -qx "$a" "$AT/$f" || continue
+		log "LEFT (M1-5, by derm's own undo; the step does not touch it): $a in $AT/$f"
+		m15=yes
+	done
+done
+[ "$m15" = yes ] && log "M1-5: Tony takes these out by hand, as on 6 Dec (auto_M1.md item 87): the file $DERM_SSHD, and the accounts' lines in $AT/cron.deny and $AT/at.deny"
+
+# 6. The person's derm state, then the inventory after.
+for d in "$PH/Library/Application Support/derm" "$PH/.derm" "$PH/.config/derm"; do
+	printf '%s\n' "$home_before" | grep -qxF "$d" && continue
+	[ -e "$d" ] && sudo -n -u "$PERSON" /bin/rm -rf "$d"
+done
+# The person's home is the runner's own (its undo removes it whole): a
+# change there is a note, not the verdict, since macOS itself writes a
+# user's Library (I); the inventory below is the verdict.
+home_after=$(listing)
+if [ "$home_before" != "$home_after" ]; then
+	printf '%s\n' "$home_before" >"$W/h.a"
+	printf '%s\n' "$home_after" >"$W/h.b"
+	diff "$W/h.a" "$W/h.b" | sed -n 's/^\([<>]\) /note: the person'"'"'s home \1 /p' | head -n 40 >>"$OUT"
+fi
+after=$(derm_inventory)
+same=no
+if [ "$before" = "$after" ]; then
+	same=yes
+else
+	printf '%s\n' "$before" >"$W/i.a"
+	printf '%s\n' "$after" >"$W/i.b"
+	diff "$W/i.a" "$W/i.b" | sed 's/^/diff /' | head -n 80 >>"$OUT"
+fi
+np=${counts% *} nf=${counts#* }
+[ -n "$counts" ] || np="?" nf="?"
+# Review F1: the tests' verdict and the inventory, apart; PASS needs both.
+if [ "$trc" = 0 ] && [ "$nf" = 0 ] && [ "$np" -gt 0 ] 2>/dev/null; then
+	tests="tests 6 to 12: PASS, $np passed, 0 failed, exit 0"
+else
+	tests="tests 6 to 12: FAIL, $np passed, $nf failed, exit $trc"
+fi
+log "$tests"
+if [ "$same" = yes ]; then
+	inv="inventory: equal"
+	log "inventory: equal to the one before"
+else
+	inv="inventory: NOT equal"
+	log "inventory: NOT equal to the one before (the diff lines above; LEFT lines name what derm's undo left)"
+fi
+why="$tests; $inv"
+case $tests in *": PASS, "*) [ "$same" = yes ] && verdict=PASS ;; esac
+exit 0
