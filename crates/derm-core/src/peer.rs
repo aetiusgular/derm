@@ -25,6 +25,7 @@
 //! command name the kernel keeps. On macOS it reads the path too (seen on
 //! 26.7.3 and 27.0.1, contract C12).
 
+use std::collections::HashSet;
 use std::os::fd::AsRawFd;
 use std::os::unix::net::UnixStream;
 use std::path::PathBuf;
@@ -119,22 +120,31 @@ pub fn environ_lookup(block: &[u8], name: &str) -> Option<String> {
         })
 }
 
-/// Ancestors of `pid`, nearest first, without `pid` itself, up to 256.
+/// Ancestors of `pid`, nearest first, without `pid` itself, up to the first
+/// process (pid 1, or one with no parent in this PID namespace).
+///
+/// However many there are: a line cut at some number reads as a process that
+/// no `derm run` started. Each costs one small read, 2 to 10 microseconds on
+/// Linux 6.18, where a line of 3,000 took 17 to 41 ms.
+///
+/// The line ends before the top where a parent cannot be read: the process has
+/// ended, or the system hides it (`/proc` mounted `hidepid`). Who finds no
+/// `derm run` then goes on as outside a chat, since a person on such a system
+/// would otherwise be refused every command of their own.
 pub fn ancestors(pid: u32) -> Vec<u32> {
     line_above(pid, &parent)
 }
 
-/// [`ancestors`], by any reader of a process's parent.
+/// [`ancestors`], by any reader of a process's parent. Each pid is passed
+/// once: one that is reused during the walk could lead back to where it was.
 fn line_above(pid: u32, parent: &dyn Fn(u32) -> Option<u32>) -> Vec<u32> {
+    let mut passed = HashSet::from([pid]);
     let mut out = Vec::new();
     let mut cur = pid;
-    while out.len() < 256 {
+    while cur != 1 {
         match parent(cur) {
-            Some(p) if p != 0 && p != cur && !out.contains(&p) => {
+            Some(p) if p != 0 && passed.insert(p) => {
                 out.push(p);
-                if p == 1 {
-                    break;
-                }
                 cur = p;
             }
             _ => break,
@@ -233,12 +243,19 @@ mod os {
         std::fs::read(format!("/proc/{pid}/environ")).ok()
     }
 
+    /// `/proc/<pid>/stat`. The program name in it may be any bytes: a name is
+    /// cut at 15, inside a character too (`TASK_COMM_LEN`). What is no text is
+    /// replaced; the fields after the name are ASCII.
+    fn stat(pid: u32) -> Option<String> {
+        let stat = std::fs::read(format!("/proc/{pid}/stat")).ok()?;
+        Some(String::from_utf8_lossy(&stat).into_owned())
+    }
+
     /// Field 4 of `/proc/<pid>/stat`. The second field is the program name
     /// in parentheses and may itself hold spaces and parentheses, so the
     /// fields are read after the last `)` (proc(5)).
     pub fn parent(pid: u32) -> Option<u32> {
-        let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
-        parse_ppid(&stat)
+        parse_ppid(&stat(pid)?)
     }
 
     pub fn parse_ppid(stat: &str) -> Option<u32> {
@@ -255,8 +272,7 @@ mod os {
     }
 
     pub fn start_time(pid: u32) -> Option<u64> {
-        let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
-        parse_start_time(&stat)
+        parse_start_time(&stat(pid)?)
     }
 
     pub fn token(_fd: i32) -> Option<(u32, u32)> {

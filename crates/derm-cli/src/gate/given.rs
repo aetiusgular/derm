@@ -535,7 +535,9 @@ fn started_as_this_user(in_a_domain: bool, names: &[&str]) -> BTreeMap<String, S
 
 #[cfg(target_os = "linux")]
 fn owner_of(pid: u32) -> Option<u32> {
-    let status = std::fs::read_to_string(format!("/proc/{pid}/status")).ok()?;
+    // Read as bytes: the program's name in it need not be text.
+    let status = std::fs::read(format!("/proc/{pid}/status")).ok()?;
+    let status = String::from_utf8_lossy(&status);
     let line = status.lines().find_map(|l| l.strip_prefix("Uid:"))?;
     let mut ids = line.split_whitespace().map(|n| n.parse::<u32>().ok());
     let (real, effective) = (ids.next()??, ids.next()??);

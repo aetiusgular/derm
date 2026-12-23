@@ -33,6 +33,7 @@
 //! Never as root. Below ABI 6 (no scopes, on the person's yes) the chat can
 //! signal the watchdog; the start line says so.
 
+use std::collections::HashMap;
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::time::Duration;
 
@@ -235,16 +236,29 @@ pub(crate) fn stop(t: &Target, sweep: bool, interval: Duration) {
     }
 }
 
-/// Every process whose ancestors include `pid`, from `/proc`.
+/// Every process below `pid`, from `/proc`. Each process's parent is read
+/// once, so a deep tree takes no longer than a flat one of the same size.
 fn descendants(pid: libc::pid_t) -> Vec<libc::pid_t> {
     let Ok(rd) = std::fs::read_dir("/proc") else {
         return Vec::new();
     };
     let target = pid as u32;
-    rd.filter_map(|e| e.ok()?.file_name().to_str()?.parse::<u32>().ok())
-        .filter(|p| *p != target && derm_core::peer::ancestors(*p).contains(&target))
-        .map(|p| p as libc::pid_t)
-        .collect()
+    let pids = rd.filter_map(|e| e.ok()?.file_name().to_str()?.parse::<u32>().ok());
+    let mut children: HashMap<u32, Vec<u32>> = HashMap::new();
+    for p in pids.filter(|p| *p != target) {
+        if let Some(parent) = derm_core::peer::parent(p) {
+            children.entry(parent).or_default().push(p);
+        }
+    }
+    let mut below = Vec::new();
+    let mut next = vec![target];
+    while let Some(p) = next.pop() {
+        // Taken out: a pid reused during the read is passed once.
+        let of_p = children.remove(&p).unwrap_or_default();
+        below.extend(of_p.iter().map(|c| *c as libc::pid_t));
+        next.extend(of_p);
+    }
+    below
 }
 
 #[cfg(test)]
