@@ -213,6 +213,14 @@ pub fn main(args: &[String]) -> u8 {
     reply.exit
 }
 
+/// The reply of `f` for one call of `agent`.
+fn in_time(_agent: &str, _clock: (), f: impl FnOnce() -> Reply) -> Reply {
+    f()
+}
+
+#[cfg(test)]
+fn a_short_time() {}
+
 /// The reply for one call, with stdin passed in (for tests).
 pub fn answer(agent: &str, event: &str, stdin: &mut dyn std::io::Read) -> Reply {
     if agent.is_empty() {
@@ -387,6 +395,57 @@ mod tests {
     }
 
     use super::*;
+
+    /// The gate of `DERM_TEST_AGENT` at work on a call that does not end, in a
+    /// process of its own.
+    #[test]
+    #[ignore = "started by the test after it"]
+    fn a_call_that_does_not_end() {
+        let agent = std::env::var("DERM_TEST_AGENT").unwrap();
+        let end = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        let r = in_time(&agent, a_short_time(), || {
+            while std::time::Instant::now() < end {
+                std::hint::spin_loop();
+            }
+            Reply {
+                stdout: String::new(),
+                stderr: String::new(),
+                exit: 77,
+            }
+        });
+        std::process::exit(i32::from(r.exit));
+    }
+
+    /// An agent waits for its hook for some time, and several then let the
+    /// call run. derm answers before that, with the no each agent reads.
+    #[test]
+    fn a_call_that_takes_too_long_gets_the_agents_own_no() {
+        let me = std::env::current_exe().unwrap();
+        for (agent, _, _) in AGENTS {
+            let out = std::process::Command::new(&me)
+                .args(["--exact", "hook::tests::a_call_that_does_not_end"])
+                .args(["--ignored", "--nocapture"])
+                .env("DERM_TEST_AGENT", agent)
+                .output()
+                .unwrap();
+            let want = fail_closed(
+                agent,
+                "derm's gate did not get through this call in time, so it blocks the call",
+            );
+            let said = |b: &[u8]| String::from_utf8_lossy(b).into_owned();
+            assert_eq!(out.status.code(), Some(i32::from(want.exit)), "{agent}");
+            assert!(
+                said(&out.stdout).contains(&want.stdout),
+                "{agent}: {}",
+                said(&out.stdout)
+            );
+            assert!(
+                said(&out.stderr).contains(&want.stderr),
+                "{agent}: {}",
+                said(&out.stderr)
+            );
+        }
+    }
 
     #[test]
     fn an_unknown_agent_or_event_is_a_deny() {
