@@ -18,36 +18,27 @@ use serde_json::Value;
 
 use super::args::{Args, Boundary};
 use super::plan::Plan;
-use crate::watch::register::{read, strip_jsonc};
+use crate::watch::register::{read, strip_jsonc, Registered};
 use crate::watch::status::Env;
 
 pub(crate) mod codex;
 pub(crate) mod pi;
 
-/// What takes derm's gate away: a line of a project's file, and what to do about it.
+/// What takes derm's gate away, or may, and what to do about it.
 pub struct Taken {
     why: String,
     fix: &'static str,
 }
 
-/// What the project in `env`'s folder brings that takes derm's gate out of the agent
-/// `id`, where your own settings have it on.
-fn taken(id: &str, env: &Env) -> Option<Taken> {
-    match id {
-        "pi" => pi::taken(env),
-        _ => None,
-    }
-}
-
-/// Why derm does not start the agent of `a` in `cwd`: the project takes derm's gate away,
-/// and nothing on the agent's line holds it on. `derm acp` (`acp`) takes no `--ungated`.
+/// Why derm does not start the agent of `a` in `cwd`: it cannot read the settings of your
+/// own that say whether derm's gate is on. `derm acp` (`acp`) takes no `--ungated`.
 pub fn refusal(a: &Args, cwd: &Path, acp: bool) -> Result<(), String> {
     let mut env = Env::real();
     env.cwd = Some(cwd.to_path_buf());
     let taken = match a.harness.id {
         "codex" => unread_config_of_codex(a, &env),
         "pi" => pi::unread(&env),
-        id => taken(id, &env),
+        _ => None,
     };
     let Some(Taken { why, fix }) = taken else {
         return Ok(());
@@ -99,20 +90,23 @@ fn unread_config_of_codex(a: &Args, env: &Env) -> Option<Taken> {
 }
 
 /// What the files of the project in `env`'s folder do to derm's gate in the agent `id`,
-/// if you start it there without `derm run`.
-pub fn here(id: &str, env: &Env) -> Option<String> {
+/// if you start it there without `derm run`: `None` where they leave it alone.
+pub fn here(id: &str, env: &Env) -> Option<Registered> {
     let (home, cwd) = (env.home.as_deref()?, env.cwd.as_deref()?);
     match id {
         "claude-code" => {
-            use super::claude_gate::{check_settings_files, ChatOf};
-            let config = env.var("CLAUDE_CONFIG_DIR");
-            check_settings_files(home, config, cwd, ChatOf::You).err()
+            use super::claude_gate::{check_plain, Stop};
+            match check_plain(home, env.var("CLAUDE_CONFIG_DIR"), cwd).err()? {
+                Stop::Off(why) => Some(Registered::No(why)),
+                Stop::Unread(why) => Some(Registered::Unknown(why)),
+            }
         }
         "codex" => {
             let codex_home = super::own_driven::codex_home(env.var("CODEX_HOME"), home);
-            codex::off_in_project(cwd, &codex_home)
+            codex::here(cwd, &codex_home)
         }
-        _ => taken(id, env).map(|t| format!("{}: {}", t.why, t.fix)),
+        "pi" => pi::here(env),
+        _ => None,
     }
 }
 

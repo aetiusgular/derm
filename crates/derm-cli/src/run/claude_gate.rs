@@ -317,17 +317,18 @@ pub(crate) fn hooks_off_env(v: &Value) -> Option<&'static str> {
 /// Claude Code's managed settings files in `dir`, in its order:
 /// `managed-settings.json`, then `managed-settings.d/*.json` by name,
 /// skipping dot files.
-fn managed_files(dir: &std::path::Path) -> Result<Vec<std::path::PathBuf>, String> {
+fn managed_files(dir: &std::path::Path) -> Result<Vec<std::path::PathBuf>, Stop> {
     let drop_ins = dir.join("managed-settings.d");
+    let unread = |e: std::io::Error| unreadable(&format!("{}: {e}", drop_ins.display()));
     let mut more = Vec::new();
     match std::fs::read_dir(&drop_ins) {
         Ok(entries) => {
             for e in entries {
-                more.push(e.map_err(|e| unreadable(&drop_ins, &e))?.path());
+                more.push(e.map_err(unread)?.path());
             }
         }
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-        Err(e) => return Err(unreadable(&drop_ins, &e)),
+        Err(e) => return Err(unread(e)),
     }
     more.retain(|p| {
         p.extension().is_some_and(|x| x == "json")
@@ -341,31 +342,41 @@ fn managed_files(dir: &std::path::Path) -> Result<Vec<std::path::PathBuf>, Strin
     Ok(more)
 }
 
-fn unreadable(path: &std::path::Path, why: &dyn std::fmt::Display) -> String {
-    format!(
-        "{} is there and derm cannot read it ({why}), so derm cannot tell whether it turns hooks off; fix it or move it",
-        path.display()
-    )
+/// What a settings file of Claude Code's does to derm's gate, and what to do about it.
+#[derive(Debug, PartialEq)]
+pub enum Stop {
+    /// It leaves derm's gate out.
+    Off(String),
+    /// derm cannot read it, and cannot tell.
+    Unread(String),
+}
+
+impl Stop {
+    fn text(self) -> String {
+        match self {
+            Stop::Off(why) | Stop::Unread(why) => why,
+        }
+    }
+}
+
+/// `why` names the file.
+fn unreadable(why: &str) -> Stop {
+    Stop::Unread(format!(
+        "{why}, so derm cannot tell whether it turns hooks off; fix it or move it"
+    ))
 }
 
 /// A settings file's JSON, or `None` when there is no such file. One that
 /// is there and that derm cannot read is an error, since Claude Code may
 /// still read it: it took the `env` of a file with a byte that is not UTF-8
 /// (C41 review, F-4; run against 2.1.339).
-fn settings_file(f: &std::path::Path) -> Result<Option<Value>, String> {
-    let text = match std::fs::read_to_string(f) {
-        Ok(t) => t,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-        Err(e) => return Err(unreadable(f, &e)),
+fn settings_file(f: &std::path::Path) -> Result<Option<Value>, Stop> {
+    let Some(text) = crate::watch::register::read(f).map_err(|why| unreadable(&why))? else {
+        return Ok(None);
     };
     serde_json::from_str(text.trim_start_matches('\u{feff}'))
         .map(Some)
-        .map_err(|_| {
-            format!(
-                "{} is not JSON derm can read, so derm cannot tell whether it turns hooks off (disableAllHooks); fix it or move it",
-                f.display()
-            )
-        })
+        .map_err(|_| unreadable(&format!("{} is not JSON derm can read", f.display())))
 }
 
 /// What the managed files say together about derm's hooks (C41, run against
@@ -436,7 +447,7 @@ impl Managed {
         // On an account no plugin stands in (review, F-2): the person's is
         // not read there, and one in the account's home is a copy its chats
         // can write.
-        if of != ChatOf::You {
+        if !matches!(of, ChatOf::You | ChatOf::Plain) {
             return Err(format!(
                 "{file} sets {key}, so Claude Code leaves out the hooks derm run adds, and derm's gate would not run. On an agent account nothing can take its place, so Claude Code does not start there while that is set"
             ));
@@ -550,6 +561,8 @@ pub fn check_settings_files(
 pub enum ChatOf {
     /// The person's chat, and their home.
     You,
+    /// The same, started without `derm run`.
+    Plain,
     /// An agent account's chat, and the person's home, which it does not
     /// read (C41 review, F-7).
     #[cfg_attr(windows, allow(dead_code))]
@@ -577,6 +590,27 @@ pub(crate) fn check_settings_files_for(
     cwd: &std::path::Path,
     of: ChatOf,
 ) -> Result<(), String> {
+    settings_stop(managed_dir, home, config_dir, cwd, of).map_err(Stop::text)
+}
+
+/// What the settings files do to derm's gate in a Claude Code that you start in `cwd`
+/// yourself, without `derm run`.
+pub(crate) fn check_plain(
+    home: &std::path::Path,
+    config_dir: Option<&str>,
+    cwd: &std::path::Path,
+) -> Result<(), Stop> {
+    let managed = crate::connect::gate::managed_settings_dir();
+    settings_stop(&managed, home, config_dir, cwd, ChatOf::Plain)
+}
+
+fn settings_stop(
+    managed_dir: &std::path::Path,
+    home: &std::path::Path,
+    config_dir: Option<&str>,
+    cwd: &std::path::Path,
+    of: ChatOf,
+) -> Result<(), Stop> {
     let user = config_dir
         .filter(|d| std::path::Path::new(d).is_absolute())
         .map(std::path::PathBuf::from)
@@ -615,10 +649,10 @@ pub(crate) fn check_settings_files_for(
             continue;
         };
         if v.get("disableAllHooks") == Some(&Value::Bool(true)) {
-            return Err(format!(
+            return Err(Stop::Off(format!(
                 "{} sets disableAllHooks, which turns every hook off, derm's gate included; derm run does not start a chat it says is gated with no gate",
                 f.display()
-            ));
+            )));
         }
         // P6 (lane PE): Claude Code 2.1.322 decides `crossSessionInbound`
         // from managed settings first, then the flag (derm's block), then
@@ -627,24 +661,27 @@ pub(crate) fn check_settings_files_for(
         // managed `accept` outranks derm's `refuse` and lets another
         // session's message in. A managed `hold` parks every message for the
         // person's review and delivers none on its own; it is left as the
-        // person's (or their admin's) choice.
-        if i < lead && v.get("crossSessionInbound") == Some(&Value::from("accept")) {
-            return Err(format!(
+        // person's (or their admin's) choice. It says nothing of the gate.
+        if of != ChatOf::Plain
+            && i < lead
+            && v.get("crossSessionInbound") == Some(&Value::from("accept"))
+        {
+            return Err(Stop::Off(format!(
                 "{} sets crossSessionInbound to accept, which outranks derm's refuse, so another Claude Code session could message this chat; derm's project chats take messages only through derm_message (P6). Set it to refuse or hold, or remove it",
                 f.display()
-            ));
+            )));
         }
         if let Some(name) = hooks_off_env(&v) {
-            return Err(format!(
+            return Err(Stop::Off(format!(
                 "{} sets {name} in its env, which starts Claude Code with no hooks, so derm's gate would not run; remove it from that file's env",
                 f.display()
-            ));
+            )));
         }
         if i < lead {
             policy.read(&f, &v);
         }
     }
-    policy.check(&user, cwd, of)
+    policy.check(&user, cwd, of).map_err(Stop::Off)
 }
 
 /// derm's hook entries for Claude Code, in exec form: `derm hook claude-code
@@ -1251,8 +1288,9 @@ pub fn register(
         }
     }
     let mut policy = Managed::default();
-    for f in managed_files(&crate::connect::gate::managed_settings_dir())? {
-        if let Some(v) = settings_file(&f)? {
+    let managed = managed_files(&crate::connect::gate::managed_settings_dir());
+    for f in managed.map_err(Stop::text)? {
+        if let Some(v) = settings_file(&f).map_err(Stop::text)? {
             policy.read(&f, &v);
         }
     }

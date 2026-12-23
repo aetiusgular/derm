@@ -15,7 +15,7 @@ use serde_json::Value;
 
 use super::{Settings, Taken};
 use crate::run::plan::Plan;
-use crate::watch::register::{check, tilde, Registered};
+use crate::watch::register::{tilde, Registered};
 use crate::watch::status::Env;
 
 const DERM_PI: &str = "@aetiusgular/derm-pi";
@@ -105,24 +105,72 @@ fn names_some(cwd: &Path) -> Option<PathBuf> {
     names.then_some(file)
 }
 
-pub(super) fn taken(env: &Env) -> Option<Taken> {
-    if let Registered::No(_) = check("pi", env) {
+/// What the settings of the project in `env`'s folder do to derm's gate in a Pi that you
+/// start there yourself, once you trust the project.
+///
+/// Pi goes by the project's entry for a package, and not by yours, where both name the
+/// same folder or the same name at npm (`dedupePackages`). Of two entries that lead to
+/// one file it goes by the project's as well, a switched-off one too (`toResolvedPaths`).
+/// Another copy of derm-pi leaves yours alone.
+pub(super) fn here(env: &Env) -> Option<Registered> {
+    let (home, dir) = (env.home.as_deref()?, env.cwd.as_deref()?.join(".pi"));
+    let own = settings(env).ok()??;
+    let real = |p: &Path| std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
+    let file = dir.join("settings.json");
+    if real(&file) == real(&own.file) {
         return None;
     }
-    let dir = env.cwd.as_deref()?.join(".pi");
-    let settings = match Settings::read(dir.join("settings.json")) {
+    let and = "in a Pi that you start here yourself once you trust the project, and derm run pi holds it on";
+    let project = match Settings::read(file) {
         Ok(settings) => settings?,
-        Err(unread) => return Some(unread),
+        Err(unread) => return Some(Registered::Unknown(format!("{} {and}", unread.why))),
     };
-    let entry = entry(&settings.json, &dir, env.home.as_deref()?)?.said;
-    let source = entry.as_str().or_else(|| entry.get("source")?.as_str())?;
-    Some(Taken {
-        why: format!(
-            "{} names derm-pi, and Pi goes by that entry and not by yours, so derm's gate may not run in this project",
-            settings.at(source)
-        ),
-        fix: "take the entry out",
-    })
+    let unknown = |word: &str, what: &str| {
+        let at = project.at(word);
+        Some(Registered::Unknown(format!(
+            "{at} {what}, and derm cannot tell if that leaves derm's gate out {and}"
+        )))
+    };
+    let yours = entry(&own.json, own.file.parent()?, home)?;
+    let lists = |key: &str| project.json.get(key).and_then(Value::as_array);
+    for said in lists("packages").into_iter().flatten() {
+        let one = serde_json::json!({ "packages": [said] });
+        let source = said.as_str().or_else(|| said.get("source")?.as_str());
+        let Some(source) = source else { continue };
+        let Some(derms) = entry(&one, &dir, home) else {
+            // A package from npm holds no link to a file of yours.
+            if !source.starts_with("npm:") && takes_some(said) {
+                return unknown(source, "takes some files of a package");
+            }
+            continue;
+        };
+        let same = match (derms.npm, yours.npm) {
+            (true, true) => true,
+            _ => real(&derms.folder) == real(&yours.folder),
+        };
+        if !same {
+            continue;
+        }
+        match derms.loads("gate.ts") {
+            Some(false) => {
+                return Some(Registered::No(format!(
+                    "{} names derm-pi without its gate, and Pi goes by that entry and not by yours: derm's gate does not run {and}",
+                    project.at(source)
+                )))
+            }
+            Some(true) if !derms.npm => {}
+            Some(true) => return unknown(source, "has Pi run the project's copy of derm-pi"),
+            None => return unknown(source, "takes some files of derm-pi"),
+        }
+    }
+    let out = lists("extensions")?.iter().filter_map(Value::as_str);
+    let out = out.clone().find(|e| e.starts_with(['-', '!']))?;
+    unknown(out, "leaves some extensions out")
+}
+
+/// Whether an entry for a package says which of its extensions Pi takes.
+fn takes_some(entry: &Value) -> bool {
+    entry.get("extensions").is_some() || entry.get("autoload") == Some(&Value::Bool(false))
 }
 
 /// An entry for derm-pi among the `packages` of a settings file of Pi's.
@@ -131,6 +179,7 @@ pub(crate) struct Entry<'a> {
     /// The entry in words.
     pub shown: String,
     folder: PathBuf,
+    npm: bool,
 }
 
 /// derm-pi's entry among the `packages` of a settings file of Pi's, whose relative
@@ -147,6 +196,7 @@ pub(crate) fn entry<'a>(settings: &'a Value, base: &Path, home: &Path) -> Option
                 said,
                 shown: source.to_string(),
                 folder: base.join("npm/node_modules").join(DERM_PI),
+                npm: true,
             });
         }
         let path = match source.strip_prefix("file://") {
@@ -161,6 +211,7 @@ pub(crate) fn entry<'a>(settings: &'a Value, base: &Path, home: &Path) -> Option
             said,
             shown: format!("{} (from {source})", folder.display()),
             folder,
+            npm: false,
         })
     })
 }

@@ -88,7 +88,7 @@ pub fn check(id: &str, env: &Env) -> Registered {
 pub fn check_here(id: &str, env: &Env) -> Registered {
     match check(id, env) {
         own @ (Registered::No(_) | Registered::NotBuilt) => own,
-        own => crate::run::project_files::here(id, env).map_or(own, Registered::No),
+        own => crate::run::project_files::here(id, env).unwrap_or(own),
     }
 }
 

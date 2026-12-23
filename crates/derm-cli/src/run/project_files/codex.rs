@@ -25,7 +25,7 @@ use toml_edit::{DocumentMut, Item};
 
 use crate::run::codex_store::doc_of;
 use crate::run::plan::Plan;
-use crate::watch::register::CODEX_HOOK_KEYS;
+use crate::watch::register::{Registered, CODEX_HOOK_KEYS};
 
 /// derm's plugin, by its name in Codex's config.
 const PLUGIN: &str = "derm@derm";
@@ -187,34 +187,94 @@ fn typed(words: &[String]) -> Vec<DocumentMut> {
     said
 }
 
-/// What the config of the project in `cwd` switches off of derm's gate, for a Codex
-/// that you start there yourself.
-pub fn off_in_project(cwd: &Path, codex_home: &Path) -> Option<String> {
+/// What the project in `cwd` does to derm's gate in a Codex that you start there
+/// yourself, once you trust the project.
+pub fn here(cwd: &Path, codex_home: &Path) -> Option<Registered> {
     let by_plugin = !in_hooks_json(codex_home);
-    layer_dirs(cwd).iter().find_map(|dir| {
-        let folder = dir.join(".codex");
-        if folder == codex_home {
-            return None;
-        }
-        let file = folder.join("config.toml");
-        let doc = doc_of(&file).ok()??;
-        let off = |name: &str| is_on(doc.get("features")?, name).filter(|on| !on);
-        let what = if off("hooks").or_else(|| off("codex_hooks")).is_some() {
-            "Codex's hooks"
-        } else if !by_plugin {
-            return None;
-        } else if off("plugins").is_some() {
-            "Codex's plugins"
-        } else if listed(&doc) == Some(Some(false)) {
-            "derm's plugin"
-        } else {
-            return None;
+    let layers = layer_dirs(cwd).into_iter().map(|dir| dir.join(".codex"));
+    let layers: Vec<PathBuf> = layers.filter(|dir| dir != codex_home).collect();
+    let mut found = Vec::new();
+    for dir in &layers {
+        let config = match doc_of(&dir.join("config.toml")) {
+            Ok(doc) => doc.unwrap_or_default(),
+            Err(why) => {
+                found.push(Registered::Unknown(format!(
+                    "{why}, and derm cannot tell if it switches its gate off in a Codex that you start here yourself; derm run codex holds it on"
+                )));
+                continue;
+            }
         };
-        Some(format!(
-            "{} switches {what} off, and Codex takes it over your own config once you trust the project: a Codex that you start here yourself runs without derm's gate, and derm run codex holds it on",
-            file.display()
-        ))
-    })
+        let off = |name: &str| config.get("features").and_then(|f| is_on(f, name)) == Some(false);
+        let what = if off("hooks") || off("codex_hooks") {
+            Some("Codex's hooks")
+        } else if !by_plugin {
+            None
+        } else if off("plugins") {
+            Some("Codex's plugins")
+        } else if listed(&config) == Some(Some(false)) {
+            Some("derm's plugin")
+        } else {
+            None
+        };
+        found.extend(what.map(|what| {
+            Registered::No(format!(
+                "{} switches {what} off, and Codex takes it over your own config once you trust the project: a Codex that you start here yourself runs without derm's gate, and derm run codex holds it on",
+                dir.join("config.toml").display()
+            ))
+        }));
+        if by_plugin {
+            found.extend(roles(dir, &config).iter().find_map(|file| role(file)));
+        }
+    }
+    // The worst of them.
+    let worst = |r: &Registered| match r {
+        Registered::No(_) => 0,
+        Registered::Unknown(_) => 1,
+        _ => 2,
+    };
+    found.into_iter().min_by_key(worst)
+}
+
+/// What the role in `file` does to derm's gate in a sub-agent.
+fn role(file: &Path) -> Option<Registered> {
+    match doc_of(file) {
+        Ok(doc) => (is_on(doc?.get("features")?, "plugins") == Some(false)).then(|| {
+            Registered::YesNote(format!(
+                "{} is a role for sub-agents that switches Codex's plugins off: once you trust the project, a sub-agent of a Codex that you start here yourself runs without derm's gate in that role, and derm run codex holds it on",
+                file.display()
+            ))
+        }),
+        Err(why) => Some(Registered::Unknown(format!(
+            "{why}, and derm cannot tell if this role for sub-agents switches its gate off in a Codex that you start here yourself; derm run codex holds it on"
+        ))),
+    }
+}
+
+/// The files of the roles that the project's `.codex` in `dir` brings: those in its
+/// `agents`, at any depth, and those that its config names (`agent-roles/src/loader.rs`,
+/// `discovery.rs`). At most a thousand entries are looked at.
+fn roles(dir: &Path, config: &DocumentMut) -> Vec<PathBuf> {
+    let named = config.get("agents").and_then(|a| a.as_table_like());
+    let named = named.into_iter().flat_map(|agents| agents.iter());
+    let named = named.filter_map(|(_, role)| role.as_table_like()?.get("config_file")?.as_str());
+    let mut files: Vec<PathBuf> = named.map(|file| dir.join(file)).collect();
+    let mut dirs = vec![dir.join("agents")];
+    let mut left = 1000;
+    while let Some(entries) = dirs.pop().map(std::fs::read_dir) {
+        for entry in entries.into_iter().flatten().flatten() {
+            left -= 1;
+            if left == 0 {
+                return files;
+            }
+            let path = entry.path();
+            if path.is_dir() {
+                dirs.push(path);
+            } else if path.extension().is_some_and(|x| x == "toml") {
+                files.push(path);
+            }
+        }
+    }
+    files
 }
 
 /// The folders whose `.codex/config.toml` Codex reads as project layers for
