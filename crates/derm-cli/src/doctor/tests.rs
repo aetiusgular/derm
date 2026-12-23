@@ -988,6 +988,137 @@ fn a_launcher_that_cannot_start_is_the_agents_own_outcome() {
     std::fs::remove_dir_all(&cc).unwrap();
 }
 
+/// The `when the gate fails` line of a report, and what it says to look at.
+#[cfg(unix)]
+fn when_it_fails(h: &Home) -> (String, String) {
+    let r = doctor(
+        &find_row("codex").unwrap(),
+        &env(h),
+        &probes(),
+        false,
+        false,
+    );
+    let text = render(&r);
+    let line = text
+        .lines()
+        .find_map(|l| l.trim_start().strip_prefix("when the gate fails: "))
+        .unwrap_or_else(|| panic!("{text}"));
+    (line.to_string(), r["problems"].to_string())
+}
+
+/// derm's Codex plugin in a home, as Codex keeps it: this release's, or an
+/// earlier one's, whose hook says nothing of a failure.
+#[cfg(unix)]
+fn codex_plugin(h: &Home, earlier: bool) {
+    let copy = h
+        .root
+        .join("home/.codex/plugins/cache/derm/derm")
+        .join("0.2.1");
+    copy_dir(&repo().join("packages/derm-codex-plugin"), &copy);
+    if earlier {
+        let hooks = copy.join("hooks/hooks.json");
+        let mut v: Value = serde_json::from_str(&std::fs::read_to_string(&hooks).unwrap()).unwrap();
+        let hook = v
+            .pointer_mut("/hooks/PreToolUse/0/hooks/0")
+            .and_then(Value::as_object_mut)
+            .unwrap();
+        assert_eq!(hook.remove("onFailure"), Some(json!("block")));
+        std::fs::write(&hooks, v.to_string()).unwrap();
+    }
+}
+
+/// Codex blocks a call when derm's hook fails only when that hook sets
+/// `onFailure` and the version reads it (0.173.0 and later). doctor said
+/// "blocks" of every Codex, from derm's own table; it says what the
+/// installed plugin and the installed version do.
+#[cfg(unix)]
+#[test]
+fn doctor_says_what_the_installed_codex_does_when_the_gate_fails() {
+    for (version, earlier, blocks) in [
+        ("codex-cli 0.180.0", false, true),
+        ("codex-cli 0.173.0", false, true),
+        ("codex-cli 1.0.0", false, true),
+        ("codex-cli 0.172.0", false, false),
+        ("codex-cli 0.167.2", false, false),
+        ("codex-cli 0.173.0-alpha.3", false, false),
+        ("codex-cli dev", false, false),
+        ("codex-cli 0.180.0", true, false),
+        ("codex-cli 0.167.2", true, false),
+    ] {
+        let h = home("codex-fails");
+        program(&h, "codex", &format!("echo '{version}'"));
+        codex_plugin(&h, earlier);
+        let (line, problems) = when_it_fails(&h);
+        let at = format!("{version}, an earlier plugin: {earlier}: {line}");
+        assert_eq!(line.starts_with("blocks"), blocks, "{at}");
+        assert_eq!(line.starts_with("FAILS OPEN"), !blocks, "{at}");
+        // The way to a call that is blocked is named: the version, or the
+        // plugin of this release.
+        assert!(line.contains("0.173.0"), "{at}");
+        assert_eq!(
+            problems.contains("codex plugin add derm@derm"),
+            earlier && version.contains("0.180.0"),
+            "{at}: {problems}"
+        );
+    }
+    // No Codex on PATH, and no plugin of derm's.
+    let h = home("codex-fails-none");
+    codex_plugin(&h, false);
+    let (line, _) = when_it_fails(&h);
+    assert!(line.starts_with("FAILS OPEN"), "{line}");
+    let h = home("codex-fails-bare");
+    program(&h, "codex", "echo 'codex-cli 0.180.0'");
+    let (line, _) = when_it_fails(&h);
+    assert!(line.starts_with("FAILS OPEN"), "{line}");
+}
+
+/// derm's hook in Codex's own hooks.json (the Windows row) sets no
+/// `onFailure`, so doctor does not say that a failure blocks the call there.
+#[cfg(unix)]
+#[test]
+fn doctor_does_not_say_blocks_of_derms_hook_in_codexs_hooks_json() {
+    let h = home("codex-fails-json");
+    program(&h, "codex", "echo 'codex-cli 0.180.0'");
+    let entry = |more: Value| {
+        let mut hook = json!({"type": "command", "timeout": 120, "command": format!(
+            "& 'C:\\derm\\derm.exe'{}", crate::watch::register::CODEX_PS_PRE_TAIL)});
+        hook.as_object_mut()
+            .unwrap()
+            .extend(more.as_object().unwrap().clone());
+        put(
+            &h.root.join("home/.codex/hooks.json"),
+            &json!({"hooks": {"PreToolUse": [{"matcher": "*", "hooks": [hook]}]}}).to_string(),
+        );
+    };
+    entry(json!({}));
+    let (line, _) = when_it_fails(&h);
+    assert!(line.starts_with("FAILS OPEN"), "{line}");
+    entry(json!({"onFailure": "block"}));
+    let (line, _) = when_it_fails(&h);
+    assert!(line.starts_with("blocks"), "{line}");
+}
+
+/// The same in a run of the gate whose launcher cannot start: Codex 0.173.0
+/// and later block the call, and earlier versions let it through.
+#[cfg(unix)]
+#[test]
+fn a_launcher_that_cannot_start_blocks_in_a_codex_that_reads_on_failure() {
+    for (version, earlier, state) in [
+        ("0.180.0", false, "fail-closed"),
+        ("0.172.0", false, "fail"),
+        ("0.180.0", true, "fail"),
+    ] {
+        let h = home("codex-no-sh");
+        derm_at_home(&h);
+        program(&h, "codex", &format!("echo 'codex-cli {version}'"));
+        codex_plugin(&h, earlier);
+        let mut p = probes();
+        p.sh = h.root.join("no-such-sh");
+        let r = run_fixture("codex", &env(&h), &p);
+        assert_eq!(r["state"], state, "{version}, {earlier}: {r}");
+    }
+}
+
 /// Fix pass 6 (note BE section 1.5, option (d)): Claude Code's gate in the
 /// user's settings, in exec form, is run as Claude Code runs it (the program
 /// and its arguments, no shell), before any plugin's, and only when it is
