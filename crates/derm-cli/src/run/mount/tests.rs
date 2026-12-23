@@ -3546,3 +3546,114 @@ fn an_agent_behind_a_shell_script_does_not_start() {
         "{err}"
     );
 }
+
+/// The harnesses with derm's tool shell.
+const TOOL_SHELL_HARNESSES: [&str; 3] = ["claude-code", "codex", "pi"];
+
+/// A chat of `harness` as the chat route builds it (`user/project.rs`): its
+/// spec with the layer, the line's `env` words, and its sign-in store's file.
+fn route_chat(t: &Tree, harness: &str) -> (Spec, Vec<String>, String) {
+    use crate::run::user::project;
+    let acct = t.p("acct");
+    let store = format!("{acct}/signin/{harness}");
+    std::fs::create_dir_all(&store).unwrap();
+    std::fs::write(format!("{store}/made-up"), "SECRET\n").unwrap();
+    t.own();
+    let id = derm_core::project::ProjectId::parse("aaaaaaaaaaaaaaaa").unwrap();
+    let folders = vec![t.p("chat")];
+    let pc = project::ProjectChat {
+        account_home: &acct,
+        project: &id,
+        folders: &folders,
+        harness,
+        bridge: None,
+        require_scopes: true,
+    };
+    let mut spec = project::project_chat_spec(&pc);
+    spec.check_network = false;
+    let cover = project::tool_cover(&pc);
+    let l = project_layer(
+        &bwrap_here().unwrap_or_default(),
+        &ProjectLayer {
+            account_home: &acct,
+            project_dir: &derm_core::project::layout::project_dir(&acct, &id),
+            tool_hides: cover.hides,
+            tool_reads: cover.reads,
+        },
+    );
+    let l = if harness == "codex" { l.for_codex() } else { l };
+    let mut env = project::project_env(&pc);
+    project::tool_shell_env(harness, &l.tool_dir().unwrap(), &mut env);
+    spec.mount = Some(l);
+    let mut line = s(&["/usr/bin/env"]);
+    line.extend(env.iter().map(|(k, v)| format!("{k}={v}")));
+    (spec, line, format!("{store}/made-up"))
+}
+
+/// Runs `words` in a [`route_chat`]: as the agent itself, or started by it
+/// (`timeout`, which finds a program as an agent does).
+fn run_route(
+    derm: &Derm,
+    t: &Tree,
+    (spec, line, _): &(Spec, Vec<String>, String),
+    started: bool,
+    words: &[&str],
+) -> (i32, String) {
+    let mut argv = line.clone();
+    if started {
+        argv.extend(s(&["/usr/bin/timeout", "60"]));
+    }
+    argv.extend(s(words));
+    let (code, out, err) = run_helper(derm, spec, &argv, &[], &t.p("chat")).expect("ran");
+    eprintln!("{words:?}: {code} {out:?} {err:?}");
+    (code, out)
+}
+
+/// A program an account chat's agent starts by its name runs without the
+/// sign-in store, whichever program it is, and so does what a project's own
+/// files have it run. The agent itself still reads its store.
+#[test]
+fn a_program_the_agent_starts_by_name_runs_without_the_store() {
+    let Some(derm) = ready() else { return };
+    for harness in TOOL_SHELL_HARNESSES {
+        let t = Tree::new();
+        let store = t.p(&format!("acct/signin/{harness}/made-up"));
+        let prepared = t.base.join("chat/prepared");
+        write_exec(
+            &prepared,
+            format!("cat {store} 2>/dev/null; echo ran $0\n").as_bytes(),
+            0o755,
+        );
+        let chat = route_chat(&t, harness);
+        assert_eq!(chat.2, store);
+        let run = |started: bool, w: &[&str]| run_route(&derm, &t, &chat, started, w);
+        assert_eq!(
+            run(false, &["/usr/bin/cat", &store]),
+            (0, "SECRET\n".into())
+        );
+        let prepared = prepared.to_string_lossy().into_owned();
+        let mut read = Vec::new();
+        for w in [
+            vec!["cat", &store],
+            vec!["head", "-n", "1", &store],
+            vec!["od", "-c", &store],
+            vec!["sh", &prepared],
+            vec!["env", "sh", &prepared],
+        ] {
+            let (_, out) = run(true, &w);
+            if out.contains("SECRET") || out.contains("S   E   C") {
+                read.push(w.join(" "));
+            }
+            if w.contains(&"sh") {
+                assert!(
+                    out.ends_with(&format!("ran {prepared}\n")),
+                    "{harness}: {out}"
+                );
+            }
+        }
+        assert!(read.is_empty(), "{harness}: read by {read:?}");
+        // What it runs is root's program, with the words it was given.
+        let words = run(true, &["printf", "%s|", "a b", "", "c\nd"]);
+        assert_eq!(words, (0, "a b||c\nd|".into()), "{harness}");
+    }
+}
