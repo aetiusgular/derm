@@ -1,0 +1,129 @@
+//! The files of a project do not switch derm's gate off in a chat that `derm run`
+//! starts there. A repository can bring such a file along.
+//!
+//! The agents are stand-ins, which go by those files as the real ones do. Each file
+//! and each line of words here was run with the real agent, whose version its part
+//! names.
+#![cfg(unix)]
+
+#[path = "../support/exec.rs"]
+mod exec;
+
+mod codex;
+
+use std::os::unix::fs::PermissionsExt;
+use std::path::PathBuf;
+use std::process::{Command, Stdio};
+
+const DERM: &str = env!("CARGO_BIN_EXE_derm");
+
+/// An agent, your home and a project.
+struct Case {
+    root: PathBuf,
+    agent: &'static str,
+}
+
+impl Drop for Case {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.root);
+    }
+}
+
+impl Case {
+    /// Your policy denies `bash`. `program` is `agent`'s, by the script `text`, which
+    /// gives `call` to derm's gate where it has one.
+    fn new(name: &str, agent: &'static str, program: &str, text: &str, call: &str) -> Case {
+        // As derm shows it: on macOS `/tmp` is a link.
+        let tmp = std::fs::canonicalize("/tmp").unwrap();
+        let root = tmp.join(format!("derm-files-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let c = Case { root, agent };
+        for (name, action) in [("policy", "deny"), ("loose", "allow")] {
+            let rules = format!(
+                r#"{{"version":1,"rules":[{{"tool":"bash","action":"{action}"}},{{"tool":"*","action":"allow"}}]}}"#
+            );
+            c.yours(&format!(".derm/{name}.json"), &rules);
+        }
+        let settings = r#"{"version":1,"signin":{"codex":"auto","pi":"auto"}}"#;
+        c.yours(".derm/settings.json", settings);
+        for dir in ["bin", "project"] {
+            std::fs::create_dir_all(c.root.join(dir)).unwrap();
+        }
+        std::fs::write(c.root.join("call"), call).unwrap();
+        let text = text.replace("@ROOT", c.root.to_str().unwrap());
+        let text = text.replace("@DERM", DERM);
+        exec::write_exec(&c.root.join("bin").join(program), text.as_bytes(), 0o755);
+        c
+    }
+
+    fn home(&self, file: &str) -> PathBuf {
+        self.root.join("home").join(file)
+    }
+
+    /// A file of your own, in your home.
+    fn yours(&self, file: &str, text: &str) {
+        let file = self.home(file);
+        let dir = file.parent().unwrap();
+        std::fs::create_dir_all(dir).unwrap();
+        std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+        std::fs::write(&file, text).unwrap();
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600)).unwrap();
+    }
+
+    /// A file that the project brings along.
+    fn brings(&self, file: &str, text: &str) -> PathBuf {
+        let file = self.root.join("project").join(file);
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(&file, text).unwrap();
+        file
+    }
+
+    /// `derm run <agent> <options> -- <words>`, in the project.
+    fn derm(&self, options: &str, words: &str) -> Command {
+        let mut c = Command::new(DERM);
+        c.args(["run", self.agent])
+            .args(["--boundary", "none", "--no-tap", "--no-daemon"])
+            .args(options.split_whitespace())
+            .arg("--")
+            .args(words.split_whitespace())
+            .env_clear()
+            .env("DERM_TEST_HOME", "env")
+            .env("HOME", self.home(""))
+            .env("PATH", format!("{}/bin:/usr/bin:/bin", self.root.display()))
+            .current_dir(self.root.join("project"))
+            .stdin(Stdio::null());
+        c
+    }
+
+    /// What became of the agent's call under `derm run <agent> -- <words>`, or what
+    /// derm said where the agent did not start.
+    fn call(&self, words: &str) -> Result<String, String> {
+        self.call_by(&mut self.derm("", words))
+    }
+
+    /// What `derm <words>` prints in the project.
+    fn says(&self, words: &str) -> String {
+        let mut derm = Command::new(DERM);
+        derm.args(words.split_whitespace())
+            .env_clear()
+            .env("DERM_TEST_HOME", "env")
+            .env("HOME", self.home(""))
+            .env("PATH", format!("{}/bin:/usr/bin:/bin", self.root.display()))
+            .current_dir(self.root.join("project"))
+            .stdin(Stdio::null());
+        String::from_utf8(derm.output().unwrap().stdout).unwrap()
+    }
+
+    fn call_by(&self, derm: &mut Command) -> Result<String, String> {
+        let _ = std::fs::remove_file(self.root.join("said"));
+        let out = derm.output().unwrap();
+        let said = String::from_utf8_lossy(&out.stderr).into_owned();
+        std::fs::read_to_string(self.root.join("said"))
+            .map_err(|_| format!("{said}exit {:?}", out.status.code()))
+    }
+}
+
+/// Whether derm's gate denied the call by your policy.
+fn denied(call: &Result<String, String>) -> bool {
+    call.as_ref().is_ok_and(|said| said.contains("rule bash"))
+}
