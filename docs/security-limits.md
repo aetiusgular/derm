@@ -74,3 +74,11 @@ In a Codex chat on an agent account, derm turns Codex's plugins off. A project c
 derm hides an agent account's sign-in from the commands its chats run. A command can still change the permissions of the folder the sign-in is in, which Landlock does not cover. That does not show it the sign-in. But the chat can no longer renew its sign-in, and the account's next chats with that agent do not start. A command can also shut the folder through which the agent finds the programs it starts. The agent then starts none of them until the chat ends.
 
 **What you can do.** derm names the folder when a chat does not start. As the agent account, run `chmod 700` on it, and start the chat again.
+
+## A call derm needs too long for is blocked
+
+Before a call `derm hook` works on it for at most 20 seconds of processor time, and answers at the latest 110 seconds after the call came in, since the agents wait 120 seconds for it. Past either derm blocks the call and says that it did not get through it in time. A megabyte of source text takes it some seconds. The time you take to answer a question and a busy machine do not count toward the 20 seconds.
+
+This concerns very large calls. In Pi, OpenCode, Kilo Code, OpenClaw, Amp and Cline derm's plugin waits at most 5 seconds for an answer from derm, and blocks the call after that.
+
+**What you can do.** Have the agent write a very large file in smaller parts.

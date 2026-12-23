@@ -19,7 +19,9 @@
 pub mod claude_format;
 pub mod native;
 
+use crate::gate::limit::{self, Clock};
 use std::io::Write;
+use std::time::Duration;
 
 /// Which lane's dialect answers an agent.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -207,19 +209,40 @@ pub fn main(args: &[String]) -> u8 {
             let _ = writeln!(std::io::stderr(), "derm: panicked{at}");
         }));
     }
-    let reply = answer(agent, event, &mut std::io::stdin().lock());
-    let _ = std::io::stdout().write_all(reply.stdout.as_bytes());
-    let _ = std::io::stderr().write_all(reply.stderr.as_bytes());
+    let clock = Clock::start(limit::WORK, Some(WAITS));
+    let run = || answer(agent, event, &mut std::io::stdin().lock());
+    let reply = match event {
+        "pre" | "before" => in_time(agent, clock, run),
+        // The call has run.
+        _ => run(),
+    };
+    say(&reply);
     reply.exit
 }
 
-/// The reply of `f` for one call of `agent`.
-fn in_time(_agent: &str, _clock: (), f: impl FnOnce() -> Reply) -> Reply {
-    f()
+/// The reply of `f` for one call of `agent`. When `clock` is over first, the
+/// agent gets its own no and derm ends ([`limit`]).
+fn in_time(agent: &str, clock: Clock, f: impl FnOnce() -> Reply) -> Reply {
+    limit::or_end(clock, f, || {
+        let r = fail_closed(agent, limit::OVER);
+        say(&r);
+        r.exit
+    })
 }
 
+fn say(r: &Reply) {
+    let _ = std::io::stdout().write_all(r.stdout.as_bytes());
+    let _ = std::io::stderr().write_all(r.stderr.as_bytes());
+}
+
+/// The time an agent waits for its gate, less what the answer takes. derm
+/// registers 120 seconds, of which an ask may wait 90.
+const WAITS: Duration = Duration::from_secs(110);
+
 #[cfg(test)]
-fn a_short_time() {}
+fn a_short_time() -> Clock {
+    Clock::start(Duration::from_millis(200), None)
+}
 
 /// The reply for one call, with stdin passed in (for tests).
 pub fn answer(agent: &str, event: &str, stdin: &mut dyn std::io::Read) -> Reply {
