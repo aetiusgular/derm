@@ -42,9 +42,17 @@ fn helper_a_derm_that_runs_derm() {
     let Ok(words) = std::env::var("DERM_INSIDE_HELPER") else {
         return;
     };
-    let mut c = Command::new(std::env::var_os("DERM_INSIDE_PROGRAM").unwrap());
-    c.args(words.split(' '))
+    let program = std::env::var("DERM_INSIDE_PROGRAM").unwrap();
+    // The programs between this one and derm, if any.
+    let between = std::env::var("DERM_INSIDE_BETWEEN").unwrap_or_default();
+    let mut line: Vec<&str> = between.split('\u{1f}').collect();
+    line.retain(|w| !w.is_empty());
+    line.push(&program);
+    let mut c = Command::new(line[0]);
+    c.args(&line[1..])
+        .args(words.split(' '))
         .env_remove("DERM_INSIDE_HELPER")
+        .env_remove("DERM_INSIDE_BETWEEN")
         .env_remove("DERM_INSIDE_PROGRAM");
     #[cfg(target_os = "linux")]
     if std::env::var_os("DERM_INSIDE_REFUSED").is_some() {
@@ -108,6 +116,19 @@ fn derm(d: &Path, above: Above) -> PathBuf {
 /// `derm <words>` under a program named `parent`; on a terminal of its own
 /// when `tty`. Its exit code and what it said on stderr or that terminal.
 fn under(d: &Path, parent: &str, above: Above, words: &str, tty: bool) -> (Option<i32>, String) {
+    far_under(d, parent, above, &[], words, tty)
+}
+
+/// The same with the words of `between` before derm's, which put other
+/// programs between it and `parent`.
+fn far_under(
+    d: &Path,
+    parent: &str,
+    above: Above,
+    between: &[String],
+    words: &str,
+    tty: bool,
+) -> (Option<i32>, String) {
     let copy = d.join(parent);
     if !copy.exists() {
         std::fs::copy(std::env::current_exe().unwrap(), &copy).unwrap();
@@ -122,6 +143,7 @@ fn under(d: &Path, parent: &str, above: Above, words: &str, tty: bool) -> (Optio
     .env_clear()
     .env("DERM_INSIDE_HELPER", words)
     .env("DERM_INSIDE_PROGRAM", derm(d, above))
+    .env("DERM_INSIDE_BETWEEN", between.join("\u{1f}"))
     .env("DERM_TEST_HOME", "env")
     // First what a test puts there itself, in `bin`.
     .env("PATH", {
@@ -293,4 +315,30 @@ fn a_chat_started_inside_a_chat_asks_about_its_sign_in_by_default() {
         }
     }
     assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// A `derm run` is seen however many programs are between it and derm, and
+/// whatever they are called.
+#[test]
+fn a_derm_run_is_seen_above_any_line_of_programs() {
+    let d = dir("line");
+    let words = "secret remove derm-m1-none";
+    let mut went_on = Vec::new();
+    for (what, between) in [
+        ("300 shells", test_exec::shells(300)),
+        ("a name that is no text", test_exec::a_cut_name(&d.0)),
+    ] {
+        let run = |parent| far_under(&d.0, parent, Above::Read, &between, words, true);
+        // The person's own, as in the test above.
+        let (_, said) = run("other");
+        assert!(
+            said.contains("derm-m1-none") && !said.contains("only from a terminal"),
+            "control ({what}): {said}"
+        );
+        let (code, said) = run("derm");
+        if code != Some(2) || !said.contains("refused inside a chat (a derm run (pid ") {
+            went_on.push(format!("{what}: {code:?} {said}"));
+        }
+    }
+    assert!(went_on.is_empty(), "{went_on:#?}");
 }

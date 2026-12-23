@@ -300,6 +300,37 @@ mod tests {
         }
     }
 
+    /// What runs hundreds of levels below the chat is below it too, and is
+    /// stopped with it.
+    #[test]
+    fn every_process_below_the_chat_is_found_however_far_below() {
+        use std::io::BufRead;
+        use std::os::unix::process::CommandExt;
+        let _one = crate::test_exec::hundreds();
+        let mut words = crate::test_exec::shells(300);
+        words.extend(["sh", "-c", "echo $$; exec sleep 60"].map(String::from));
+        let mut chat = Command::new(&words[0])
+            .args(&words[1..])
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .process_group(0)
+            .spawn()
+            .unwrap();
+        let pid = chat.id() as libc::pid_t;
+        // The last of the line says that it is there.
+        let mut said = String::new();
+        std::io::BufReader::new(chat.stdout.take().unwrap())
+            .read_line(&mut said)
+            .unwrap();
+        let below = descendants(pid);
+        // SAFETY: the group is the line's own; all of it ends here.
+        unsafe { libc::killpg(pid, libc::SIGKILL) };
+        let _ = chat.wait();
+        let last: libc::pid_t = said.trim().parse().unwrap();
+        // The other 299 shells and the sleep.
+        assert_eq!((below.len(), below.contains(&last)), (300, true));
+    }
+
     #[test]
     fn the_watch_ends_when_the_chat_does_and_checks_meanwhile() {
         let mut child = Command::new("/bin/sh")

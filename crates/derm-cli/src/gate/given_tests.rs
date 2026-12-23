@@ -416,3 +416,57 @@ fn g4_a_chat_in_the_layer_counts_only_from_a_read_only_mount() {
     std::fs::remove_file(&file).unwrap();
     no(&line(f, "ro"));
 }
+
+#[cfg(target_os = "linux")]
+const TOP: &str = "DERM_GIVEN_TOP";
+
+/// For the test below, by [`TOP`]: says what the first process of this user's
+/// line above it was started with. Without the variable, nothing.
+#[cfg(target_os = "linux")]
+#[test]
+fn helper_what_the_top_of_the_line_was_started_with() {
+    if std::env::var_os(TOP).is_some() {
+        println!("TOP {:?}", started_as_this_user(false, &[TOP]));
+    }
+}
+
+/// The unbroken line of this user's processes goes on past one whose name is
+/// no text: what counts is what the first of them was started with, and not
+/// what one beneath was given.
+#[cfg(target_os = "linux")]
+#[test]
+fn the_line_of_this_users_processes_goes_past_a_name_that_is_no_text() {
+    let home = home("top");
+    let given = format!("{TOP}=beneath");
+    let helper = [
+        "gate::given::tests::helper_what_the_top_of_the_line_was_started_with",
+        "--exact",
+        "--nocapture",
+        "--test-threads=1",
+    ];
+    let mut said = Vec::new();
+    for between in [
+        vec![
+            "sh".into(),
+            "-c".into(),
+            r#""$@"; exit $?"#.into(),
+            "sh".into(),
+        ],
+        crate::test_exec::a_cut_name(&home),
+    ] {
+        // The variable is not there at the top, and is from `env` on.
+        let out = std::process::Command::new(&between[0])
+            .args(&between[1..])
+            .args(["env", &given, "sh", "-c", r#""$@"; exit $?"#, "sh"])
+            .arg(std::env::current_exe().unwrap())
+            .args(helper)
+            .output()
+            .unwrap();
+        let text = String::from_utf8_lossy(&out.stdout).into_owned();
+        // libtest prints "test <name> ... " before the test's own output.
+        let line = text.lines().find_map(|l| l.split_once("TOP "));
+        said.push(line.unwrap_or_else(|| panic!("{out:?}")).1.to_string());
+    }
+    let _ = std::fs::remove_dir_all(&home);
+    assert_eq!(said, ["{}", "{}"]);
+}

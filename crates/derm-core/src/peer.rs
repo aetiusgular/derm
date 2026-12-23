@@ -121,6 +121,11 @@ pub fn environ_lookup(block: &[u8], name: &str) -> Option<String> {
 
 /// Ancestors of `pid`, nearest first, without `pid` itself, up to 256.
 pub fn ancestors(pid: u32) -> Vec<u32> {
+    line_above(pid, &parent)
+}
+
+/// [`ancestors`], by any reader of a process's parent.
+fn line_above(pid: u32, parent: &dyn Fn(u32) -> Option<u32>) -> Vec<u32> {
     let mut out = Vec::new();
     let mut cur = pid;
     while out.len() < 256 {
@@ -989,6 +994,167 @@ mod tests {
                 ("other", "ABOVE path=false found=None".to_string()),
             ]
         );
+    }
+
+    // ---- The walk up goes to the top, whatever is on the way ----
+
+    /// A walk that stopped on the way would read as a process that no chat
+    /// started.
+    #[test]
+    fn the_walk_up_reaches_the_top_of_a_line_of_any_depth() {
+        let mut read = Vec::new();
+        let depths = [1, 255, 256, 257, 5_000];
+        for depth in depths {
+            // The parent of process n is n - 1.
+            let line = line_above(depth + 1, &|p| Some(p - 1));
+            read.push((line.len() as u32, line.last().copied()));
+        }
+        assert_eq!(read, depths.map(|d| (d, Some(1))));
+    }
+
+    /// The line ends, with what was read so far, where a parent cannot be read
+    /// (the process has ended, or the system hides it), at a process with no
+    /// parent here, and at a pid it has passed (one that was reused meanwhile).
+    #[test]
+    fn the_walk_up_ends_where_there_is_no_more_to_read() {
+        let above = |line: &[(u32, u32)]| {
+            line_above(30, &|p| {
+                line.iter().find(|(q, _)| *q == p).map(|(_, up)| *up)
+            })
+        };
+        assert!(above(&[]).is_empty());
+        assert_eq!(above(&[(30, 20)]), [20]);
+        assert_eq!(above(&[(30, 20), (20, 0)]), [20]);
+        assert_eq!(above(&[(30, 20), (20, 10), (10, 20)]), [20, 10]);
+        assert!(above(&[(30, 30)]).is_empty());
+    }
+
+    /// The words that put a program beneath `n` shells. Each starts the next
+    /// and waits for it, so the whole line ends when the program does.
+    fn shells(n: u32) -> Vec<String> {
+        const LINE: &str = r#"n=$1; shift; if [ "$n" -gt 1 ]; then sh -c "$0" "$0" $((n - 1)) "$@"; else "$@"; fi; exit $?"#;
+        ["sh", "-c", LINE, LINE, &n.to_string()]
+            .map(String::from)
+            .into()
+    }
+
+    /// The words that put a program beneath one whose name is no text: Linux
+    /// keeps 15 bytes of a program's name (`TASK_COMM_LEN`), and here the cut
+    /// falls inside the `é`. `dir` takes the link to `sh` that has the name.
+    fn a_cut_name(dir: &std::path::Path) -> Vec<String> {
+        let sh = dir.join("fourteen-bytesé");
+        std::os::unix::fs::symlink("/bin/sh", &sh).unwrap();
+        [sh.to_str().unwrap(), "-c", r#""$@"; exit $?"#, "sh"]
+            .map(String::from)
+            .into()
+    }
+
+    const FAR: &str = "DERM_PEER_FAR";
+
+    /// For the test below, by [`FAR`]: in `derm run`'s place it starts the
+    /// words given there, and they this helper once more with none, which says
+    /// what the walk finds above it. Without the variable it does nothing.
+    #[test]
+    fn helper_a_derm_far_above_the_process_that_asks() {
+        let Ok(words) = std::env::var(FAR) else {
+            return;
+        };
+        if words.is_empty() {
+            println!("FOUND {:?}", derm_run_ancestor(std::process::id()));
+            return;
+        }
+        let words: Vec<&str> = words.split('\u{1f}').collect();
+        let st = std::process::Command::new(words[0])
+            .args(&words[1..])
+            .arg(std::env::current_exe().unwrap())
+            .args(FAR_HELPER)
+            .env(FAR, "")
+            .status()
+            .unwrap();
+        std::process::exit(st.code().unwrap_or(99));
+    }
+
+    const FAR_HELPER: [&str; 4] = [
+        "peer::tests::helper_a_derm_far_above_the_process_that_asks",
+        "--exact",
+        "--nocapture",
+        "--test-threads=1",
+    ];
+
+    /// A `derm run` is found however many programs are between, and whatever
+    /// they are called. On either system (macOS: CI's `rust-macos` job).
+    #[test]
+    fn a_derm_is_found_above_any_line_of_programs() {
+        let dir = std::env::temp_dir().join(format!("derm-peer-far-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let derm = dir.join("derm");
+        // Copied by a child, so that no thread of this one that forks holds
+        // the copy open for writing when it is started (ETXTBSY).
+        let st = std::process::Command::new("cp")
+            .arg(std::env::current_exe().unwrap())
+            .arg(&derm)
+            .status()
+            .unwrap();
+        assert!(st.success(), "cp: {st}");
+        let mut said = Vec::new();
+        for (what, words) in [
+            ("300 shells", shells(300)),
+            ("a name that is no text", a_cut_name(&dir)),
+        ] {
+            let child = std::process::Command::new(&derm)
+                .args(FAR_HELPER)
+                .env(FAR, words.join("\u{1f}"))
+                .stdout(std::process::Stdio::piped())
+                .spawn()
+                .unwrap();
+            let pid = child.id();
+            let out = child.wait_with_output().unwrap();
+            let text = String::from_utf8_lossy(&out.stdout).into_owned();
+            // libtest prints "test <name> ... " before the test's own output.
+            let found = text.lines().find_map(|l| l.split_once("FOUND "));
+            let found = found.unwrap_or_else(|| panic!("{what}: {out:?}")).1;
+            said.push((what, found.replace(&pid.to_string(), "ABOVE")));
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(
+            said,
+            [
+                ("300 shells", "Some(ABOVE)".to_string()),
+                ("a name that is no text", "Some(ABOVE)".to_string()),
+            ]
+        );
+    }
+
+    /// Whatever a process is called, it has a parent and a start time.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_process_whose_name_is_no_text_has_a_parent_and_a_start_time() {
+        let dir = std::env::temp_dir().join(format!("derm-peer-cut-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        // It ends when its input does.
+        let mut child = std::process::Command::new(&a_cut_name(&dir)[0])
+            .args(["-c", "read line"])
+            .stdin(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        // `spawn` may return a moment before the kernel sets the name.
+        let since = std::time::Instant::now();
+        let name = loop {
+            let name = std::fs::read(format!("/proc/{}/comm", child.id())).unwrap();
+            if std::str::from_utf8(&name).is_err() || since.elapsed().as_secs() >= 10 {
+                break name;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        };
+        let read = (parent(child.id()), start_time(child.id()));
+        drop(child.stdin.take());
+        let _ = child.wait();
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(std::str::from_utf8(&name).is_err(), "{name:?}");
+        assert_eq!(read.0, Some(std::process::id()));
+        assert!(read.1.is_some(), "no start time");
     }
 
     #[test]
