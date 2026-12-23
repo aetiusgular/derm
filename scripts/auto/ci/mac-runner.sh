@@ -468,12 +468,12 @@ fi
 # (these images have it off), keeps its lock and result here, and reads no
 # token, so GitHub answers its fetch 401 and nothing is installed.
 sed -e 's|^sip_on() {$|sip_on() { return 0|' -e "s|^RESULT=.*|RESULT=$S/bridge.txt|" -e "s|^LOCK=.*|LOCK=$S/bridge.lock|" \
-	-e "s|^TOKEN=.*|TOKEN=$S/no-token|" -e 's|^WAIT=.*|WAIT=120|' "$LIB/steps/g2a-bridge" >"$S/by-hand"
-out=$(limit 180 /bin/sh "$S/by-hand" </dev/null 2>&1)
+	-e "s|^TOKEN=.*|TOKEN=$S/no-token|" -e 's|^WAIT=.*|WAIT=300|' "$LIB/steps/g2a-bridge" >"$S/by-hand"
+out=$(limit 360 /bin/sh "$S/by-hand" </dev/null 2>&1)
 printf '%s\n' "$out" | cut -c1-300 | sed 's/^/    /'
 case $out in
-*"started by hand (audit user $mine)"*"Full Disk Access in the new session: yes"*"audit user: $want (derm-runner is $want)"*"Full Disk Access: yes"*"end: FAIL (the artifact could not be fetched)"*)
-	ok "the step by hand, up to its fetch: derm-runner's session, Full Disk Access there, nothing installed" ;;
+*"started by hand (audit user $mine)"*"Full Disk Access in the new session: yes"*"audit user: $want (derm-runner is $want)"*"Full Disk Access: yes"*"/usr/bin/python3 as root: "*"/usr/bin/python3 as derm-runner: "*"end: FAIL (the artifact could not be fetched)"*)
+	ok "the step by hand, up to its fetch: derm-runner's session, Full Disk Access there, python3 as both users, nothing installed" ;;
 *) bad "the step by hand, up to its fetch" ;;
 esac
 for d in /usr/local/lib/derm /private/etc/derm /private/var/lib/derm "$S/bridge.lock"; do
