@@ -6,7 +6,8 @@
 //! file that came in meanwhile, by `git pull` say, counts from then on (0.74.1; run). A
 //! chat that goes on until then with `/clear` or the next prompt keeps the gate.
 //! OpenClaude and Qwen Code take up theirs within a second or two, and Copilot CLI with
-//! `/clear`, or once the chat goes into a new worktree.
+//! `/clear`, or once the chat goes into a new worktree. Command Code does with a new
+//! session too (read).
 //!
 //! derm goes by the same rule as at the start, and looks into the files again only once one
 //! has changed. One that is no JSON does not end a chat, since you may be writing it.
@@ -17,7 +18,7 @@ use std::sync::Arc;
 use std::thread::JoinHandle;
 use std::time::{Duration, SystemTime};
 
-use super::{copilot_cli, gemini, openclaude, qwen_code, Sure, Taken};
+use super::{command_code, copilot_cli, gemini, openclaude, qwen_code, Sure, Taken};
 use crate::run::args::Args;
 use crate::run::exec;
 use crate::watch::status::Env;
@@ -49,6 +50,11 @@ impl Watch {
         let (words, chat) = (a.rest.clone(), id.to_string());
         let (files, taken, resume): (Files, Takes, &str) = match a.harness.id {
             _ if a.ungated => return None,
+            "command-code" => (
+                |_, env| command_code::files(env),
+                Box::new(|_, env| command_code::taken(env)),
+                "--continue",
+            ),
             "copilot-cli" => {
                 let before = copilot_cli::off_before(&words, &env);
                 (

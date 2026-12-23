@@ -423,7 +423,7 @@
       "agent": "command-code",
       "name": "Command Code",
       "package": "derm",
-      "command": "{derm} hook command-code pre",
+      "command": "{derm} hook command-code pre # {gatename}",
       "source": "packages/derm-hooks-claude-compat/src/registration.ts at wip/L-hooks-claude 12d2c86; command from wave 5b lane 5bF (contracts/hook-dialects.md 9.1)",
       "markers": ["/derm hook command-code ", "derm-hook.mjs"],
       "installedIf": ["~/.commandcode"],

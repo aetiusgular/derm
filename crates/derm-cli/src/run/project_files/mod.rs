@@ -24,6 +24,7 @@ use crate::watch::register::{read, strip_jsonc, Registered};
 use crate::watch::status::Env;
 
 pub(crate) mod codex;
+mod command_code;
 mod copilot_cli;
 mod crush;
 mod droid;
@@ -70,6 +71,7 @@ pub fn refusal(a: &Args, cwd: &Path, acp: bool) -> Result<(), String> {
     env.cwd = Some(project(a, cwd));
     let taken = match a.harness.id {
         "codex" => unread_config_of_codex(a, &env),
+        "command-code" => command_code::taken(&env),
         "copilot-cli" => copilot_cli::taken(&a.rest, &env),
         "droid" => droid::unread(&a.rest, &env),
         "gemini" => gemini::taken(&a.rest, &env),
@@ -253,6 +255,7 @@ pub fn here(id: &str, env: &Env) -> Option<Registered> {
                 Ok(()) => None,
             }
         }
+        "command-code" => stops(command_code::taken(env)).or_else(|| command_code::here(env)),
         "copilot-cli" => stops(copilot_cli::taken(&[], env)),
         "crush" => crush::here(env),
         "droid" => droid::here(env),
