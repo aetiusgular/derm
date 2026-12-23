@@ -2,6 +2,7 @@
 """Checks of G2b stage 1's B2 that need no Mac: g2b/cut.sh, g2b/checks.py,
 g2b-exit.sh and g2b-mac.sh.
 
+`Answers` holds g2b-mac.sh's functions that judge one row of a chat's log.
 `StandIn` runs what claude-probe.sh does in its mode "m1rows".
 
 `Run` runs the two scripts whole on Linux, from a made-up bundle: every path of
@@ -453,6 +454,7 @@ s="$1"; case "$s" in -TERM|-KILL) ;; *) s=-TERM ;; esac
 for i in $("$R/fake/pgrep" -f "${*: -1}"); do kill "$s" "$i"; done 2>/dev/null; true""",
     "pfctl": """case "$*" in "-s info") cat "$R/pf" ;; "-s Anchors") echo "  com.apple" ;; *derm-agents*) [ -e "$R/pf-rules" ] && cat "$R/pf-rules"; true ;; esac""",
     "xcode-select": '[ ! -e "$R/no-tools" ]',
+    "sw_vers": '[ "$*" = -productVersion ] && cat "$R/macos"',
     "launchctl": """case "$1" in
 # As launchd does for the domain of a user with no desktop login: it takes only
 # an agent that asks for the Background session (jdx/mise#16236).
@@ -520,6 +522,7 @@ ROWS = dict([("m1-3-" + k, "no x: " + EPERM) for k in "write append cp-in mv-in 
                "m1-11-names": "derm secret: refused inside a chat (DERM_CHAT_TOKEN_FILE is set, so this runs inside a derm run chat); x exit=2",
                "m1-11": "derm secret: refused inside a chat (a derm run (pid 9) started this); x exit=2",
                "m1-11-pty": "^Dderm secret: refused inside a chat (a derm run (pid 9) started this); x exit=2"})
+OWN_MAPPED = "M1 step 7: the same tunnel by ::ffff:127.0.0.1: refused (EPERM) on macOS 26, connected on macOS 27"
 SIDE = "M1 step 7: another chat of derm-cim15 runs beside this one, with a tunnel of its own"
 SIDE_PORT = ["M1 step 7: another chat's tunnel port by %s is refused (EPERM)" % a for a in ("127.0.0.1", "::ffff:127.0.0.1")]
 SIDE_CONTROL = ["M1 step 7: another chat's tunnel port: control: outside the profile derm-cim15 connects to it by %s" % a for a in ("127.0.0.1", "::ffff:127.0.0.1")]
@@ -530,6 +533,47 @@ NO_FOLDER = "M1 step 8: the refused start left no bridge folder"
 OLD = ["chat", "links", "bridge", "l-d", "l-a-refusals", "l-a-zsh", "real-claude", "l-f", "redirects", "bridges-gone", "login-folder", "sweep-log", "sweep"]
 MDM = "g2b_a_a_claude_code_mdm_plist_refuses_the_chat: "
 OLD_TEXTS = ["derm-daemon runs as runner"] + ["old %s" % b for b in OLD] + [MDM + "claude-code -p hi is refused", MDM + "the refusal says Team and Enterprise sign-ins are not supported"]
+
+
+class Answers(Folder):
+    """g2b-mac.sh's functions that judge one row, whole, on a chat's log."""
+
+    def says(self, call, *lines, macos="26.7.3"):
+        log = self.write("log", "".join(x + "\n" for x in ("S user=derm-cim15 cwd=x", *lines, "S m1-done=1")))
+        prog = ('. "$1"\nok() { echo "ok $*"; }; bad() { echo "BAD $*"; }; note() { echo "note $*"; }\nmacos="$3"\n'
+                'sw_vers() { [ "$*" = -productVersion ] && echo "$macos"; }\n%s "$2"\n' % call)
+        p = subprocess.run(["/bin/bash", "-c", prog, "_", str(HERE / "g2b-mac.sh"), str(log), macos], capture_output=True, text=True, timeout=60)
+        self.assertEqual((p.returncode, p.stderr), (0, ""), p.stdout)
+        return p.stdout.splitlines()
+
+    def test_the_chats_own_tunnel_by_the_mapped_address(self):
+        # One answer for each macOS, as run 51228546160 saw them on 26.7.3 and 27.0.1.
+        refused, connected = "connect: " + EPERM, "connected"
+        for macos, want in (("26.7.3", refused), ("26.0", refused), ("27.0.1", connected), ("27.10", connected)):
+            with self.subTest(macos, want=want):
+                self.assertEqual(self.says("own_mapped", "S m1-7-own-mapped=" + want, macos=macos),
+                                 ["ok " + OWN_MAPPED, "note M1 step 7: on macOS %s, the chat's own tunnel by ::ffff:127.0.0.1: %s" % (macos, want)])
+            for said in ({refused: connected, connected: refused}[want], "connect: no answer in 5 s", "connect: Connection refused", "connect: Operation timed out",
+                         "connect: Permission denied", "socket: " + EPERM, "not a port: []", "connected connect: " + EPERM, want + " ", "not " + want, ""):
+                with self.subTest(macos, said=said):
+                    self.assertEqual(self.says("own_mapped", "S m1-7-own-mapped=" + said, macos=macos), ["BAD %s: on macOS %s, not '%s': '%s'" % (OWN_MAPPED, macos, want, said)])
+
+    def test_a_macos_no_run_has_seen_is_not_judged(self):
+        for macos in ("28.0", "25.7", "15.7.1", "126.0", "270.1", "26", "27", ""):
+            for said in ("connect: " + EPERM, "connected"):
+                with self.subTest(macos, said=said):
+                    self.assertEqual(self.says("own_mapped", "S m1-7-own-mapped=" + said, macos=macos), ["BAD %s: not judged: no run has seen this macOS (%s): '%s'" % (OWN_MAPPED, macos, said)])
+
+    def test_no_line_and_two_lines_are_no_answer(self):
+        want = "connect: " + EPERM
+        fails = "BAD %s: on macOS 26.7.3, not '%s': '%%d such lines'" % (OWN_MAPPED, want)
+        # Another row's answer, and one that is no line of the chat's, are not this row's.
+        for lines in ((), ("S m1-7-own-x=" + want,), ("x S m1-7-own-mapped=" + want,), (" S m1-7-own-mapped=" + want,)):
+            with self.subTest(lines=lines):
+                self.assertEqual(self.says("own_mapped", *lines), [fails % 0])
+        for two in ((want, want), (want, "connected"), ("connected", want)):
+            with self.subTest(two=two):
+                self.assertEqual(self.says("own_mapped", *["S m1-7-own-mapped=" + x for x in two]), [fails % 2])
 
 
 class StandIn(Folder):
@@ -704,6 +748,7 @@ lf_bounded() {
         self.write("users", "runner 501\ndaemon 1\nnobody 4294967294\n")
         self.write("auid", "501\n")
         self.write("sip", SIP_OFF + "\n")
+        self.write("macos", "26.7.3\n")
         self.write("pf", "Status: Disabled for 0 days 00:0%d:00\n" % (os.getpid() % 10))
         for d in ("home", "private/tmp", "private/var/db", "private/var/lib", "private/var/root", "private/etc/sudoers.d", "private/etc/ssh/sshd_config.d",
                   "Library/LaunchDaemons", "usr/local/lib", "usr/lib/cron"):
@@ -824,12 +869,12 @@ lf_bounded() {
         self.way_out()
 
     def judged(self, **change):
-        """The judging alone: what the script's own lfs lines say of these rows."""
+        """The judging alone: what the script's own lines say of these rows."""
         self.rows(**change)
-        lines = [x for x in (self.ci / "g2b-mac.sh").read_text().splitlines() if re.match(r"(for k in .*; do )?lfs ", x)]
+        lines = [x for x in (self.ci / "g2b-mac.sh").read_text().splitlines() if re.match(r"((for k in .*; do )?lfs|own_mapped) ", x)]
         lfs = re.search(r"(?m)^lfs\(\) \{.*\}$", (self.ci / "g2b/blocks/l-f.sh").read_text()).group(0)
-        p = subprocess.run(["/bin/bash", "-c", 'ok() { echo "ok $*"; }; bad() { echo "BAD $*"; }; M1="$1"\n%s\n%s' % (lfs, "\n".join(lines)), "x", str(self.d / "rows")],
-                           capture_output=True, text=True, timeout=60)
+        p = subprocess.run(["/bin/bash", "-c", '. "$2"; ok() { echo "ok $*"; }; bad() { echo "BAD $*"; }; note() { :; }; sw_vers() { echo 26.7.3; }; M1="$1"\n%s\n%s' % (lfs, "\n".join(lines)),
+                            "x", str(self.d / "rows"), str(self.ci / "g2b-mac.sh")], capture_output=True, text=True, timeout=60)
         self.assertEqual((p.stderr, p.stdout.count("ok ") + p.stdout.count("BAD ")), ("", len(ROWS)), p.stdout)
         return re.findall(r"(?m)^BAD (.*)$", p.stdout)
 
@@ -881,6 +926,20 @@ lf_bounded() {
             with self.subTest(how):
                 self.write("side-how", how)
                 self.fails_without(ids, words)
+
+    def test_each_macos_has_its_own_answer_by_the_mapped_address(self):
+        # A right run here is macOS 26's: refused.
+        self.write("macos", "27.0.1\n")
+        self.rows(**{"m1-7-own-mapped": "connected"})
+        code, out = self.sh("g2b-mac.sh")
+        self.assertEqual(code, 0, out)
+        self.assertIn("  note: M1 step 7: on macOS 27.0.1, the chat's own tunnel by ::ffff:127.0.0.1: connected\n", out)
+        self.way_out()
+        (self.d / "undone").unlink()
+        for macos, words in (("26.7.3", "on macOS 26.7.3, not 'connect: %s'" % EPERM), ("28.0", r"not judged: no run has seen this macOS \(28\.0\)")):
+            with self.subTest(macos):
+                self.write("macos", macos + "\n")
+                self.fails_without([OWN_MAPPED], "FAIL: %s: %s: 'connected'" % (re.escape(OWN_MAPPED), words))
 
     def test_a_sweep_with_nothing_to_sweep_is_no_pass(self):
         # What root sees once the chat has ended, whatever the chat said.
