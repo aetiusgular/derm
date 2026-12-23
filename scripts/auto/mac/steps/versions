@@ -1,0 +1,9 @@
+#!/bin/sh
+# Step "versions", read-only, as derm-runner: the versions the runner's
+# steps depend on, and the free space. No file is written.
+for c in "sw_vers" "uname -m" "ssh -V" "git --version" "df -Pk /Users"; do
+	printf '%s:\n' "$c"
+	$c 2>&1 | sed 's/^/  /'
+done
+printf 'sudo -V:\n'
+sudo -V 2>&1 | sed -n '1p' | sed 's/^/  /'

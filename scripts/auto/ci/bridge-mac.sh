@@ -10,8 +10,9 @@
 #
 # What it leaves out of root-macos-chat.sh: the mutation rounds, so it never
 # writes the test build's switch file (lane_2_g2a_code.md: no Mac-runner
-# step may write it; N2), and stops if the file is there; lines 2 to 5 and
-# G2b's checks; item 5's planted crontab and at job. It makes two derm
+# step may write it; N2), and stops if the file is there; lines 2 to 5 (of
+# line 2 it asks only that the last undo leaves no deny line and no SSH file)
+# and G2b's checks; item 5's planted crontab and at job. It makes two derm
 # accounts and takes both back out in every case (its EXIT trap), as CI does.
 # The harnesses' root copies come from their pinned npm tarballs (install.sh
 # step 1b), with no cache: the step passes none. Written for /bin/bash 3.2.
@@ -97,7 +98,7 @@ undo_one() { # $1 slug, $2 label
 	local o="$S/cleanup-undo-$1.out"
 	"$LIB/agent-user/uninstall.sh" --account "$1" --yes </dev/null >"$o" 2>&1 && return 0
 	echo "  LEFT: $2 failed"
-	notes_of "$2" "$o" 8
+	notes_of "$2" "$o"
 }
 # Fix round 3 (review L1): each path is there, not a link, a folder or a
 # regular file, root's (uid 0), with no group or world write bit, as
@@ -117,6 +118,14 @@ root_alone() {
 		}
 		exit 0' -- "$@"
 }
+# The counts, which the step and CI read: at the script's end, or from its
+# clean-up when it stopped before that ($1 says so, and is a failed check too).
+counts() {
+	COUNTED=1
+	[ -z "${1:-}" ] || bad "$1"
+	echo
+	echo "bridge-mac: $PASSED passed, $FAILED failed"
+}
 # Fix round 2 (b): derm's undo runs for every account whose install was
 # tried (TRIED_A, TRIED_B) and not undone since, or that exists, whether or
 # not the account was made. Derm's undo decides what it can remove; this
@@ -130,6 +139,8 @@ root_alone() {
 # link to it, removed only while it still names $S.
 cleanup() {
 	set +e
+	# Set and empty from the script's start until its counts.
+	[ -n "${COUNTED-none}" ] || counts "the script stopped here: no check after this one ran"
 	local ua=0 ub=0 why
 	[ -n "$DAEMON" ] && pkill -u "$P" -x derm-daemon
 	if [ -x "$LIB/agent-user/uninstall.sh" ]; then
@@ -203,7 +214,7 @@ HCARGS=()
 [ -n "${DERM_CI_HARNESS_CACHE:-}" ] && HCARGS=(--harness-cache "$DERM_CI_HARNESS_CACHE")
 PH="$(dscl . -read "/Users/$P" NFSHomeDirectory | sed 's/^NFSHomeDirectory: //')"
 RUN="$PH/Library/Application Support/derm"
-PASSED=0 FAILED=0 DAEMON=""
+PASSED=0 FAILED=0 COUNTED="" DAEMON=""
 # G2a line 6: the test build's switch file that turns one bridge wall off
 # for a mutation round (`run/mutation.rs`). This script never writes it and
 # never runs with it there (N2).
@@ -212,7 +223,7 @@ SWITCH=/private/etc/derm/test-bridge-walls-off
 as() { local u="$1"; shift; sudo -n -H -u "$u" /usr/bin/env DERM_TEST_HOME=record "$@"; }
 # cleanup (above): derm's undo for each tried install, then what is left.
 TRIED_A=0 TRIED_B=0
-CRON=/usr/lib/cron SUDOERS_D=/private/etc/sudoers.d
+CRON=/usr/lib/cron SUDOERS_D=/private/etc/sudoers.d SSHD=/private/etc/ssh/sshd_config.d/100-derm.conf
 trap cleanup EXIT
 S="$(/usr/bin/mktemp -d /private/tmp/derm-m15.XXXXXX)" || { S=""; echo "mktemp -d made no work folder" >&2; exit 1; }
 chmod 0755 "$S" || exit 1
@@ -241,7 +252,11 @@ before_install
 echo "== one real account chat (M1-4)"
 TRIED_A=1
 sh "$PKG/install.sh" --account "$SLUG" --subscription CI --derm "$DERM_CI_DERM" ${HCARGS[@]+"${HCARGS[@]}"} --yes >"$S/install.out" 2>&1 || { bad "install.sh"; notes_of "install" "$S/install.out"; exit 1; }
-as "$P" /usr/bin/nohup "$DERM_CI_DAEMON" --foreground >"$S/log/daemon" 2>&1 </dev/null &
+# Hangups ignored, and not by nohup: Apple's first leaves its console session, and
+# ends with 127 in the audit session of a run started by hand, which launchd does
+# not know. The daemon needs only the ignoring: it outlives this shell until the
+# clean-up ends it.
+as "$P" /bin/sh -c 'trap "" HUP; exec "$@"' _ "$DERM_CI_DAEMON" --foreground >"$S/log/daemon" 2>&1 </dev/null &
 DAEMON=1
 for _ in $(seq 1 50); do [ -S "$RUN/daemon.sock" ] && [ -f "$RUN/tap.endpoint" ] && break; sleep 0.2; done
 [ -S "$RUN/daemon.sock" ] && ok "derm-daemon runs as $P" || { bad "no daemon: $(tail -5 "$S/log/daemon")"; exit 1; }
@@ -416,15 +431,20 @@ touch "$S/approver-gone"
 echo "== G2a line 6, test 12: nothing of the bridges is left"
 left="$(find "$BB" -mindepth 1 -maxdepth 1 2>/dev/null | head -5 | tr '\n' ' ')"
 [ -z "$left" ] && ok "every chat's bridge folder went with its chat (test 12)" || bad "bridge folders left after their chats: $left"
-"$LIB/agent-user/uninstall.sh" --account "${SLUG}b" --yes >"$S/undo-b.out" 2>&1 && TRIED_B=0 || { bad "the second account's undo"; notes_of "the second account's undo" "$S/undo-b.out" 8; }
+"$LIB/agent-user/uninstall.sh" --account "${SLUG}b" --yes >"$S/undo-b.out" 2>&1 && TRIED_B=0 || { bad "the second account's undo"; notes_of "the second account's undo" "$S/undo-b.out"; }
 id "${A}b" >/dev/null 2>&1 && bad "${A}b is still there after its undo" || ok "the second account's undo removed ${A}b"
-"$LIB/agent-user/uninstall.sh" --account "$SLUG" --yes >"$S/undo.out" 2>&1 && TRIED_A=0 || { bad "the undo"; notes_of "the undo" "$S/undo.out" 8; }
+"$LIB/agent-user/uninstall.sh" --account "$SLUG" --yes >"$S/undo.out" 2>&1 && TRIED_A=0 || { bad "the undo"; notes_of "the undo" "$S/undo.out"; }
 [ ! -e /private/var/lib/derm/bridges ] && ok "the undo removed the bridges' base (test 12)" || bad "after the undo: $(ls -ld /private/var/lib/derm/bridges 2>&1)"
 n="$(netstat -f unix -n 2>/dev/null | grep -c '/private/var/lib/derm/bridges')"
 [ "$n" = 0 ] && ok "no bridge socket is bound after the undo (test 12)" || bad "$n bridge sockets still listed by netstat"
 pkill -u "$P" -x derm-daemon; DAEMON=""
 for d in "$LIB" /private/etc/derm /private/var/lib/derm; do [ -e "$d" ] && bad "$d is left after the undo" || ok "no $d after the undo"; done
+# G2a line 2 (M1-5): the last undo takes these out while derm's own program is
+# there to ask macOS for them.
+left=""
+for d in "$CRON/cron.deny" "$CRON/at.deny"; do grep -qxE "$A|${A}b" "$d" 2>/dev/null && left="$left $d"; done
+{ [ -e "$SSHD" ] || [ -L "$SSHD" ]; } && left="$left $SSHD"
+[ -z "$left" ] && ok "the undo took the accounts' cron and at lines and derm's SSH file out (line 2)" || bad "after the undo derm's own is left in or at:$left"
 
-echo
-echo "bridge-mac: $PASSED passed, $FAILED failed"
+counts
 [ "$FAILED" = 0 ]

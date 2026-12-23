@@ -1,0 +1,160 @@
+#!/bin/sh
+# Step "undo", as root (sudo, no arguments): removes everything Tony's
+# one-time block added, then compares the inventory with the one the block
+# took before it changed anything (goal G2a, acceptance 1 (e)).
+#
+# Removing derm-runner ends this very SSH session (sysadminctl -deleteUser
+# kills the account's processes; acctB0_runs2.md:268), so the work runs in a
+# root process of its own after the session's answer. Its result is the one
+# file it leaves: /private/var/db/derm-runner-undo.txt (root, 0644), which
+# names every difference from the inventory before, or says "clean". The
+# research note says why, and how the result is read back (auto_G2a_P1b.md).
+PATH=/usr/bin:/bin:/usr/sbin:/sbin
+export PATH LC_ALL=C
+umask 022
+LIB=/usr/local/lib/derm-auto
+RESULT=/private/var/db/derm-runner-undo.txt
+# The sudo rule's name, and the name blocks up to fix round 2 gave it
+# (fix round 3, R1; block-body.sh says why).
+SUDOERS=/private/etc/sudoers.d/mac-runner
+OLD_SUDOERS=/private/etc/sudoers.d/derm-runner
+
+[ "$(id -u)" = 0 ] || { echo "undo: run as root" >&2; exit 2; }
+for f in "$LIB/inventory.before" "$LIB/access_ssh.before" "$LIB/remotelogin.before" "$LIB/lib/inventory.sh"; do
+	[ -f "$f" ] || { echo "undo: $f is missing; nothing removed" >&2; exit 3; }
+done
+
+if [ "${1-}" != --finish ]; then
+	# Copy this program out of the folder it removes, and start it detached.
+	t=$(mktemp /private/tmp/derm-runner-undo.XXXXXX) || exit 4
+	cat "$0" >"$t" && chmod 0700 "$t"
+	(trap '' HUP PIPE; exec /bin/sh "$t" --finish) </dev/null >/dev/null 2>&1 &
+	echo "undo: started (process $!); it removes derm-runner, which ends this connection"
+	echo "undo: its result goes to $RESULT"
+	exit 0
+fi
+
+# --finish: read what the undo needs into memory, then remove.
+. "$LIB/lib/inventory.sh"
+before=$(cat "$LIB/inventory.before")
+ssh_before=$(cat "$LIB/access_ssh.before")
+login_before=$(cat "$LIB/remotelogin.before")
+# What the block made beside its own files (none may be missing: older
+# blocks did not record them, so absent means none).
+hostkeys=$(cat "$LIB/hostkeys.made" 2>/dev/null)
+parents=$(cat "$LIB/parents.made" 2>/dev/null)
+groups=$(cat "$LIB/groups.made" 2>/dev/null)
+left=""
+note() { left="$left
+LEFT: $*"; }
+sleep 2
+
+# The runner's sudo rule: its own name, and the earlier name only when that
+# file is the block's own earlier rule (runner_old_rule); anything else there
+# is not the runner's and stays, named.
+rm -f -- "$SUDOERS"
+if [ -e "$OLD_SUDOERS" ] || [ -L "$OLD_SUDOERS" ]; then
+	if runner_old_rule "$OLD_SUDOERS"; then
+		rm -f -- "$OLD_SUDOERS"
+	else
+		note "$OLD_SUDOERS is not the runner's own earlier rule; left as it is"
+	fi
+fi
+visudo -c >/dev/null 2>&1 || note "visudo -c fails after the rule's removal"
+rm -f /private/etc/ssh/sshd_config.d/200-derm-runner.conf
+rm -rf /usr/local/etc/derm-auto
+
+# Remote Login: back exactly as it was. The block recorded "On" or "Off"
+# and stopped on anything else (review H-1); -f answers systemsetup's
+# question so nothing waits on a terminal. Setting it "Requires Full Disk
+# Access privileges" (systemsetup(8)), which a run over SSH does not have,
+# and on Tony's 27.2.1 the block's own setter did not take (2.7w). So when
+# it is not back, the result says which state it is in, names the switch,
+# and keeps systemsetup's first line.
+case $login_before in
+On | Off)
+	want=$(echo "$login_before" | tr A-Z a-z)
+	said=$(lim 120 systemsetup -f -setremotelogin "$want" 2>&1 </dev/null | sed -n 1p)
+	now=$(systemsetup -getremotelogin 2>/dev/null </dev/null | remote_login_state) || now=unreadable
+	if [ "$now" != "$login_before" ]; then
+		case $now in
+		On) is="is still On" ;;
+		Off) is="is Off" ;;
+		*) is="reads neither On nor Off" ;;
+		esac
+		note "Remote Login $is; it was $login_before before the block. Turn it $want by hand: System Settings, General, Sharing, Remote Login $want. systemsetup said: ${said:-nothing}"
+	fi ;;
+*) note "Remote Login's state before is not On or Off ($login_before); left as it is" ;;
+esac
+
+# Who may use Remote Login: back to the members before. Review round 36,
+# B2-1: with no com.apple.access_ssh group every account may log in over
+# SSH ("All users"), so the group goes only when Remote Login reads Off;
+# otherwise it stays, without derm-runner, and the result says why.
+# Review round 37, B2-2: each take-out of derm-runner is checked by reading
+# the group's members back, by value.
+runner_out() {
+	dseditgroup -o edit -d derm-runner -t user com.apple.access_ssh >/dev/null 2>&1
+	for _m in $(dscl_read /Groups/com.apple.access_ssh GroupMembership); do
+		[ "$_m" = derm-runner ] && { note "derm-runner is still in com.apple.access_ssh"; return 1; }
+	done
+	return 0
+}
+if [ "$ssh_before" = absent ]; then
+	rl=$(systemsetup -getremotelogin 2>/dev/null </dev/null | remote_login_state) || rl=unreadable
+	if [ "$rl" = Off ]; then
+		dseditgroup -o delete com.apple.access_ssh >/dev/null 2>&1
+	else
+		runner_out && w=", without derm-runner" || w=""
+		note "com.apple.access_ssh kept$w: Remote Login reads $rl, and without the group every account could log in over SSH; turn Remote Login off, then delete the group in System Settings if you want"
+	fi
+else
+	runner_out
+	for m in $ssh_before; do
+		dseditgroup -o edit -a "$m" -t user com.apple.access_ssh >/dev/null 2>&1 || note "could not add $m back to com.apple.access_ssh"
+	done
+fi
+
+# The account, its home (the checkout and builds), its group.
+# Plain -deleteUser removes the user and its home (V: root-macos.sh
+# "sysadminctl -deleteUser (step 19)", green on CI). The secure option is not used: an
+# SSD does no targeted overwrite (Apple engineer, developer.apple.com/forums
+# thread 831372), and the home holds builds, no secret.
+lim 300 sysadminctl -deleteUser derm-runner >/dev/null 2>&1 </dev/null
+dscl . -read /Users/derm-runner >/dev/null 2>&1 && note "the user derm-runner is still there"
+dseditgroup -o delete derm-runner >/dev/null 2>&1
+dscl . -read /Groups/derm-runner >/dev/null 2>&1 && note "the group derm-runner is still there"
+for g in $groups; do
+	dscl . -read "/Groups/$g" >/dev/null 2>&1 || continue
+	case $g in
+	com.apple.sharepoint.group.*) lim 60 dseditgroup -o delete "$g" >/dev/null 2>&1 </dev/null || note "the group $g is still there" ;;
+	*) note "the group $g came with derm-runner and is left: not a share point's" ;;
+	esac
+done
+for k in $hostkeys; do
+	case $k in /private/etc/ssh/ssh_host_*) rm -f -- "$k" ;; esac
+done
+rm -rf /usr/local/lib/derm-auto
+# The g2a-bridge step's result, and its lock if a run stopped without its end.
+rm -f /private/var/db/derm-g2a-bridge.txt /private/var/db/derm-g2a-bridge.txt.part
+rm -rf /private/var/db/derm-g2a-bridge.lock
+# The parents install -d made, deepest first, only if empty.
+for p in $(printf '%s\n' $parents | sort -r); do
+	case $p in /usr/local | /usr/local/lib | /usr/local/etc) rmdir -- "$p" 2>/dev/null || note "$p is not empty" ;; esac
+done
+
+after=$(inventory)
+{
+	echo "derm-runner undo, $(date -u '+%Y-%m-%dT%H:%M:%SZ')"
+	if [ "$before" = "$after" ] && [ -z "$left" ]; then
+		echo "clean: the inventory equals the one before the block"
+	else
+		printf '%s\n' "$left" | sed '/^$/d'
+		printf '%s\n' "$before" >/private/tmp/derm-runner-undo.a
+		printf '%s\n' "$after" >/private/tmp/derm-runner-undo.b
+		diff /private/tmp/derm-runner-undo.a /private/tmp/derm-runner-undo.b | sed 's/^/diff /'
+		rm -f /private/tmp/derm-runner-undo.a /private/tmp/derm-runner-undo.b
+	fi
+} >"$RESULT"
+chmod 0644 "$RESULT"
+rm -f "$0"

@@ -28,6 +28,8 @@ import tempfile
 import unittest
 from pathlib import Path
 
+# The runs a person starts by hand (by-hand.sh), by the same CI steps.
+from test_by_hand import BridgeStops, DaemonStart, Job, RunByHand, TurnsByHand  # noqa: F401
 # G2b stage 1, B1: root-macos-chat.sh's checks, run by the same CI steps.
 from test_lf_seam import card, otel, record  # noqa: F401
 from test_lf_seam import Effects, Judge, LfModel, PolicyTurn, Script, Tail, ToolsTurn  # noqa: F401
@@ -720,6 +722,23 @@ class Cleanup(unittest.TestCase):
         self.assertEqual(log, "")
         self.assertNotIn("undo failed", out)
 
+    def test_the_words_of_an_undo_that_macos_refused_are_whole_in_the_record(self):
+        """G2a line 2's undo keeps itself for a second run and gives the command:
+        the step's reader has no other place to read it (uninstall.sh; root_cmd.rs)."""
+        said = [
+            "derm agents: /usr/lib/cron/cron.deny may still name derm-cim15: /usr/lib/cron/cron.deny.derm-tmp: Operation not permitted (os error 1)",
+            "derm agents: /usr/lib/cron/at.deny may still name derm-cim15: /usr/lib/cron/at.deny.derm-tmp: Operation not permitted (os error 1)",
+            'derm agents: "Operation not permitted" to root is macOS refusing: the file is locked (ls -lO shows uchg or schg; sudo chflags nouchg,noschg <file> takes it off), or this terminal has no Full Disk Access (System Settings, Privacy & Security)',
+            "derm agents: 2 step(s) failed; derm-cim15 stays in the registry, and derm's root copy stays for the next run. Once what is named above is mended, this finishes: sudo /usr/local/lib/derm/agent-user/uninstall.sh --account cim15",
+            "uninstall.sh: the root copy's 'agents macos-uninstall' did not finish (above)",
+            "uninstall.sh: derm's root copy and its records are there, so once that is mended this finishes: sudo /usr/local/lib/derm/agent-user/uninstall.sh --account cim15",
+        ]
+        self.undo()
+        u = self.lib / "agent-user/uninstall.sh"
+        u.write_text("#!/bin/sh\ncat <<'EOF'\n%s\nEOF\nexit 1\n" % "\n".join(said))
+        out, _ = self.cleanup(tried_a=1, tried_b=0)
+        self.assertIn("  LEFT: the undo failed\n" + "".join(f"  note: the undo: {x}\n" for x in said), out)
+
     def test_the_second_accounts_undo_failing_is_said_apart(self):
         self.undo(code=1)
         out, _ = self.cleanup(tried_a=0, tried_b=1)
@@ -880,7 +899,7 @@ class Before(unittest.TestCase):
                 STUBS
                 + "P=derm-runner A=derm-cim15\n"
                 + f'CRON="{d}/cron"\n'
-                + f'mkdir -p "$CRON/jobs"\n'
+                + 'mkdir -p "$CRON/jobs"\n'
                 + f'SUDOERS_D="{d}/sudoers.d"\n'
                 + 'mkdir -p "$SUDOERS_D" && : >"$SUDOERS_D/derm-runner" && : >"$SUDOERS_D/derm-derm-runner.derm-new" && : >"$SUDOERS_D/other"\n'
                 + "before_install\n"

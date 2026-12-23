@@ -319,6 +319,9 @@ jobs:
           sudo /usr/sbin/sshd -V 2>&1 | head -1 || echo "(sshd -V exit $?)"
           sudo -V | head -1
           perl -v | head -2
+          # The perl the block's lim runs (Tony's 27.2.1: v5.34.1); the one
+          # above may be Homebrew's, first on PATH.
+          /usr/bin/perl -v | sed -n 2p
           sudo /usr/sbin/sshd -T 2>&1 | head -5 || echo "(sshd -T exit $?)"
       - uses: actions/checkout@v4
       # derm and its unit-test binary, built as the runner's user, for the
@@ -401,8 +404,10 @@ jobs:
         run: |
           set -euo pipefail
           st="$RUNNER_TEMP/g2b-stage" ci=scripts/auto/ci
-          rm -rf "$st" "$st.done" && mkdir -p "$st/bin" "$st/$ci/g2b"
+          rm -rf "$st" "$st.done" && mkdir -p "$st/bin" "$st/$ci/g2b" "$st/scripts/auto/mac/lib"
           cp "$ci/g2b-mac.sh" "$ci/g2b-exit.sh" "$st/$ci/"
+          # The way out compares by the Mac runner's own library.
+          cp scripts/auto/mac/lib/inventory.sh "$st/scripts/auto/mac/lib/"
           cp "$ci/g2b/checks.py" /private/tmp/derm-ci-checks/g2b-required "$st/$ci/g2b/"
           # B3 and B4: the turns and their judge.
           cp "$ci"/g2b/{turns.sh,turn_facts.py,store_facts.py,approver.py,judge_g2b.py,limited.pl} "$st/$ci/g2b/"
@@ -496,6 +501,22 @@ jobs:
           python3 scripts/auto/ci/g2b/checks.py compare /private/tmp/derm-ci-checks/g2b-required "$names" || rc=1
           sudo rm -rf "$b"
           exit $rc
+      # G2a P1b: the Mac runner. Its own tests, then Tony's one-time block for
+      # real, with a private sshd in Remote Login's place (auto_G2a_P1b.md).
+      - run: python3 -m unittest discover -s scripts/auto/mac -p 'test_*.py'
+        if: ${{ !cancelled() }}
+      # Three block runs (300 s each), the undo's wait (360 s), each ssh's 60 s.
+      - run: sudo DERM_ROOT_MACOS_TEST=1 scripts/auto/ci/mac-runner.sh
+        if: ${{ !cancelled() }}
+        timeout-minutes: 45
+      # The block's read-only check output (mac-runner.sh, MODE check), by
+      # image, for the driver to compare with Tony's Mac (check-compare.py).
+      - uses: actions/upload-artifact@v4
+        if: ${{ !cancelled() }}
+        with:
+          name: block-check-${{ matrix.image }}
+          path: block-check.txt
+          if-no-files-found: error
       # G2a line 6 fix round 3 (review I1): bridge-mac.sh's helpers (scrub,
       # notes_of, root_alone, the clean-up) under macOS's /bin/bash 3.2 and
       # BSD sed, tr, head and cut, as the runner's user. The node job runs
@@ -573,6 +594,33 @@ jobs:
           done <arts
           rm -f h
           exit $rc
+  # The bundle as the Mac's person starts it: by hand, with sudo, its work in an
+  # audit session that the step opens for derm-runner (scripts/auto/ci/by-hand.sh
+  # says what of the Mac is not here). root-macos runs the same bundle in the
+  # job's own session, and there a line that only this session refuses stays
+  # green. A job of its own, about 25 minutes an image after root-macos: that
+  # one already takes over an hour, this one needs a machine that never held
+  # derm, and nothing it finds may keep the bundle from being made and pinned.
+  by-hand:
+    if: ${{ !cancelled() && github.event_name == 'push' }}
+    needs: root-macos
+    strategy:
+      fail-fast: false
+      matrix:
+        image: [macos-26, xcode-27]
+    runs-on: ${{ matrix.image }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: bridge-mac-${{ matrix.image }}
+      # G2a line 6: the installed step, from its first check to its last line.
+      - run: sudo DERM_ROOT_MACOS_TEST=1 scripts/auto/ci/by-hand.sh bridge bridge-mac.tar
+        timeout-minutes: 45
+      # G2b stage 1: g2b-mac.sh, the rehearsal of its turns, and its way out.
+      - run: sudo DERM_ROOT_MACOS_TEST=1 scripts/auto/ci/by-hand.sh g2b bridge-mac.tar
+        if: ${{ !cancelled() }}
+        timeout-minutes: 90
   node:
     runs-on: ubuntu-24.04
     steps:
@@ -589,6 +637,11 @@ jobs:
       - run: cargo build -p derm-cli
       - run: npx vitest run
       - run: node scripts/lane-scope.test.mjs
+      # The Mac runner's mac-run, on Linux too (G2a P1b): no root, no Mac.
+      # strace: the check's no-write run test traces every file write here
+      # (review round 31, RC-1 (b)).
+      - run: sudo apt-get update -q && sudo apt-get install -y strace
+      - run: DERM_TEST_STRACE=1 python3 -m unittest discover -s scripts/auto/mac -p 'test_*.py'
       # vitest skips scripts/windows-held.json's files on Windows only; this
       # fails when a test in them has no Rust holder (note BF section 4.1).
       # It runs here, not on Windows, where some of those files cannot even

@@ -1,0 +1,19 @@
+#!/bin/sh
+# Step "g2a-bridge-result", read-only, as derm-runner, no arguments: the
+# result of the last g2a-bridge run (root's file, 0644), or how far a run
+# that is going has got. Exit 0 for a PASS, 1 for a FAIL, 3 for none yet or
+# a run going. Nothing is written.
+RESULT=/private/var/db/derm-g2a-bridge.txt
+LOCK=/private/var/db/derm-g2a-bridge.lock
+if [ -d "$LOCK" ]; then
+	echo "g2a-bridge-result: a run is going; its lines so far:"
+	[ -f "$RESULT.part" ] && tail -n 60 "$RESULT.part"
+	exit 3
+fi
+if [ ! -f "$RESULT" ]; then
+	echo "g2a-bridge-result: no result yet"
+	exit 3
+fi
+cat "$RESULT"
+tail -n 1 "$RESULT" | grep -q '^g2a-bridge: end: PASS' && exit 0
+exit 1

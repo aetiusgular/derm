@@ -322,7 +322,7 @@ install_one() { # $1 slug, $2 its output's file, $3 its name
 install_one "$SLUG" "$S/install.out" "the install"
 if [ "$(sha_of "$LIB/bin/derm")" = "$(state_get derm)" ] && ! why="$(state_bad)"; then ok "exit path: the state file is whole and names derm's root copy by its sha256"; else bad "exit path: the state file: ${why:-its sha256 is not that of $LIB/bin/derm}"; fi
 start_daemon() {
-	as "$P" /usr/bin/nohup "$DERM_CI_DAEMON" --foreground >>"$S/log/daemon" 2>&1 </dev/null &
+	as "$P" /bin/sh -c 'trap "" HUP; exec "$@"' _ "$DERM_CI_DAEMON" --foreground >>"$S/log/daemon" 2>&1 </dev/null &
 	for _ in $(seq 1 50); do [ -S "$RUN/daemon.sock" ] && [ -f "$RUN/tap.endpoint" ] && return 0; sleep 0.2; done
 	return 1
 }

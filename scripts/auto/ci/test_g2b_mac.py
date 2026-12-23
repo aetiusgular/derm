@@ -34,8 +34,9 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 G2B = HERE / "g2b"
-sys.path.insert(0, str(G2B))
+sys.path[:0] = [str(G2B), str(HERE.parent / "mac")]
 import checks  # noqa: E402
+from test_mac_runner import MARKED_LS, MARKED_STAT  # noqa: E402
 
 NEW = G2B / "g2b-new-checks"
 EXCLUDE = G2B / "g2b-exclude"
@@ -471,6 +472,9 @@ esac""",
     "ps": """case "$*" in *lstart*) exec /usr/bin/ps "$@" ;; esac
 sed "s/.* //" "$R/users"; cat "$R/ps" 2>/dev/null; true""",
     "sleep": "exec /bin/sleep 0.02",
+    # Apple's two readers of a deny file; $R/marks/<its name> says what is on it.
+    "stat": MARKED_STAT.replace("@MARKS@", "$R/marks") + 'exec /usr/bin/stat "$@"',
+    "ls": MARKED_LS.replace("@MARKS@", "$R/marks") + 'exec /bin/ls "$@"',
 }
 INSTALL = r"""#!/bin/sh
 slug=$2 derm=$6 L="$R/usr/local/lib/derm" E="$R/private/etc/derm"
@@ -859,6 +863,7 @@ lf_bounded() {
         for f in ("g2b-mac.sh", "g2b-exit.sh", "bridge-mac.sh", "daemon_client.py", "g2b/checks.py"):
             self.write("b/scripts/auto/ci/" + f, self.moved((HERE / f).read_text(encoding="utf-8")) if f.endswith(".sh") else (HERE / f).read_text(encoding="utf-8"))
         shutil.copytree(HERE / "standin", self.ci / "standin")
+        self.write("b/scripts/auto/mac/lib/inventory.sh", (HERE.parent / "mac/lib/inventory.sh").read_text(encoding="utf-8"))
         for n in OLD:
             self.block(n, 'ok "old %s"\n' % n)
         self.block("harness-copies", 'harness_copies() { local p; for p in claude codex; do ok "$1: $p is its pin"; ok "$1: $p is root:wheel 0755"; ok "$1: $p has no ACL"; done; }\n')
@@ -1401,6 +1406,29 @@ lf_bounded() {
         self.way_out(1, "FAIL: a deny line is left of derm-cim15")
         (self.d / "usr/lib/cron/cron.deny").unlink()
         self.way_out()
+        self.nothing_changed()
+
+    def test_the_deny_files_are_as_before_but_for_what_macos_itself_changes(self):
+        at = self.d / "usr/lib/cron"
+        for n, text, marks in (("cron.deny", "Guest\n", "flag compressed\n"), ("at.deny", "", "")):
+            self.write("usr/lib/cron/" + n, text)
+            self.write("marks/" + n, marks)
+        code, out = self.sh("g2b-mac.sh")
+        self.assertEqual(code, 0, out)
+        own = "attribute com.apple.provenance\n"
+        notes = ["  note: %s/%s (macOS's own, not compared)" % (at, x) for x in (
+            "at.deny: attribute com.apple.provenance came", "cron.deny: attribute com.apple.provenance came", "cron.deny: flag compressed went")]
+        for cron, on_at, text, said in ((own + "attribute x\n", own, "Guest\n", "> was %s/cron.deny attribute x" % at),
+                                        (own, own + "flag uchg\n", "Guest\n", "> was %s/at.deny flag uchg" % at),
+                                        (own, own, "Guest\nmore\n", "> was %s/cron.deny -rw-r--r-- root:wheel 11 bytes" % at),
+                                        (own, own, "Guest\n", None)):
+            with self.subTest(said):
+                self.write("usr/lib/cron/cron.deny", text)
+                self.write("marks/cron.deny", cron)
+                self.write("marks/at.deny", on_at)
+                out = self.way_out(1, "FAIL: changed since before (< gone, > new): ") if said else self.way_out()
+                self.assertIn(said or "LaunchDaemons, pf and the deny files are as before", out)
+                self.assertEqual(sorted(x for x in out.splitlines() if "macOS's own" in x), notes)
         self.nothing_changed()
 
 
