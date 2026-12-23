@@ -76,6 +76,11 @@ pub fn hold(plan: &mut Plan, a: &Args, home: &Path) {
 pub fn here(id: &str, env: &Env) -> Option<String> {
     let (home, cwd) = (env.home.as_deref()?, env.cwd.as_deref()?);
     match id {
+        "claude-code" => {
+            use super::claude_gate::{check_settings_files, ChatOf};
+            let config = env.var("CLAUDE_CONFIG_DIR");
+            check_settings_files(home, config, cwd, ChatOf::You).err()
+        }
         "codex" => {
             let codex_home = super::own_driven::codex_home(env.var("CODEX_HOME"), home);
             codex::off_in_project(cwd, &codex_home)
