@@ -54,7 +54,7 @@ An agent started from a plain terminal is outside derm's boundary and records. A
 export PATH="$HOME/.derm/bin:$PATH"
 ```
 
-`derm run` takes that folder off `PATH` too, for itself and for the chat it starts, so with this line in place `derm run pi --boundary none` starts Pi itself, once, with the flags you typed. It then does not find a program of your own in `~/.derm/bin` by its name: give its full path. `derm status`, `derm doctor`, `derm setup`, `derm init` and `derm connect` look past the shims as well: a shim whose agent is gone does not count as an installed agent.
+`derm run <agent>` takes that folder off `PATH` too, for itself and for the chat it starts, so with this line in place `derm run pi --boundary none` starts Pi itself, once, with the flags you typed. A wrapper of your own at `~/.derm/bin/pi` is passed over as well; `derm run --boundary none -- <its full path>` starts it, but as a program derm has no preset for, not as Pi. The chat of such a program keeps your `PATH`: with no boundary, an agent that it starts by its name goes through its shim and gets a chat of its own. derm never takes a shim for the agent, nor a link to one or a copy of one in another folder. `derm status`, `derm doctor`, `derm setup`, `derm init` and `derm connect` look past them too: a shim whose agent is gone does not count as an installed agent.
 
 Remove a shim, or the folder from `PATH`, to run the agent without derm. A file in `~/.derm/bin` that derm did not write is left alone.
 

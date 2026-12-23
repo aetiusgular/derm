@@ -3,11 +3,13 @@
 //! plain terminal goes through derm's boundary, gate and records. The shim
 //! takes its own folder off `PATH` before it runs derm, so `derm run` finds
 //! the real agent and not the shim again; derm does the same when it is typed
-//! by hand ([`leave_path`]). Written only behind a question; derm never edits
-//! a shell's startup file: it prints the `PATH` line.
+//! by hand ([`leave_path`]), and looks past a shim in any other folder
+//! ([`past`]). Written only behind a question; derm never edits a shell's
+//! startup file: it prints the `PATH` line.
 
 use std::ffi::OsStr;
-use std::os::unix::fs::MetadataExt;
+use std::io::Read;
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 
 use serde_json::Value;
@@ -97,8 +99,11 @@ pub fn leave_path(cwd: Option<&str>) {
     let (Some(path), Some(home)) = (path, home) else {
         return;
     };
-    let Some(left) = without(&path, &home, Path::new(cwd.unwrap_or_default())) else {
-        return;
+    let left = match without(&path, &home, Path::new(cwd.unwrap_or_default())) {
+        Some(left) => left,
+        // What derm 0.2.1's shims hand on when `PATH` held their folder alone.
+        None if path.is_empty() => Vec::new(),
+        None => return,
     };
     // SAFETY: one thread runs, so nothing else reads the environment.
     unsafe {
@@ -140,6 +145,47 @@ pub(super) fn without(path: &OsStr, home: &Path, cwd: &Path) -> Option<Vec<PathB
     let all: Vec<PathBuf> = std::env::split_paths(path).collect();
     let left: Vec<PathBuf> = all.iter().filter(|e| !is_shims(e)).cloned().collect();
     (left.len() < all.len()).then_some(left)
+}
+
+/// Whether `path` is a shim that derm wrote, a copy of one or a link to one:
+/// one of its first lines is [`MARKER`]'s. Only a plain file is read, and
+/// nothing is waited for.
+pub fn is_shim(path: &Path) -> bool {
+    let plain = |m: std::io::Result<std::fs::Metadata>| m.is_ok_and(|m| m.is_file());
+    if !plain(std::fs::metadata(path)) {
+        return false;
+    }
+    let file = std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NONBLOCK)
+        .open(path);
+    // Asked again of what was opened: something else may be at the path now.
+    let Some(file) = file.ok().filter(|f| plain(f.metadata())) else {
+        return false;
+    };
+    let mut head = Vec::new();
+    let _ = file.take(256).read_to_end(&mut head);
+    head.split(|b| *b == b'\n')
+        .any(|line| line.starts_with(MARKER.as_bytes()))
+}
+
+/// The program that `name` means on `path` where a shim comes first: the next
+/// one that is no shim. `Ok(None)` when no shim comes first, so the name alone
+/// finds the program; `Err` is the shim, when nothing else has that name.
+/// A relative entry is read from `cwd`, as [`leave_path`] does.
+pub fn past(name: &str, path: &OsStr, cwd: &Path) -> Result<Option<PathBuf>, PathBuf> {
+    let mut shim = None;
+    for entry in std::env::split_paths(path) {
+        let program = cwd.join(entry).join(name);
+        if !std::fs::metadata(&program).is_ok_and(|m| m.is_file() && m.mode() & 0o111 != 0) {
+            continue;
+        }
+        if !is_shim(&program) {
+            return Ok(shim.map(|_| program));
+        }
+        shim.get_or_insert(program);
+    }
+    shim.map_or(Ok(None), Err)
 }
 
 /// The line to put in a shell's startup file, which derm does not edit.

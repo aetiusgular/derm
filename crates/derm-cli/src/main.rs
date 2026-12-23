@@ -128,11 +128,14 @@ fn main() -> ExitCode {
 }
 
 /// Takes derm's own shims (`derm setup`, `~/.derm/bin`) off `PATH` for the
-/// verbs that look for an agent there, and so for the agent they start. Here,
-/// before any thread, because it changes this process's environment.
+/// verbs that look for an agent there, and so for the agent they start. The
+/// chat of a command with no preset keeps them: an agent that it starts by its
+/// name then gets a chat of its own from its shim, with derm's gate and tap.
+/// Here, before any thread, because it changes this process's environment.
 #[cfg(unix)]
 fn leave_own_shims(args: &[String]) {
     let cwd = match args.first().map(String::as_str) {
+        Some("run" | "acp") if run::boundary::no_preset(&args[1..]) => return,
         Some("run" | "acp") => run::boundary::named_cwd(&args[1..]),
         Some("status" | "doctor" | "connect" | "init" | "setup") => None,
         _ => return,

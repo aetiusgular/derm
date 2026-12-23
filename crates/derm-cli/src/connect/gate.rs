@@ -3022,6 +3022,19 @@ fn installed(agent: &Agent, home: &Path, env: &dyn Env) -> bool {
                 .unwrap_or_default()
                 .split(':')
                 .filter(|d| d.starts_with('/'))
-                .any(|d| Path::new(d).join(cli).is_file())
+                .map(|d| Path::new(d).join(cli))
+                .any(|p| p.is_file() && !own_shim(&p))
         })
+}
+
+/// Whether `path` is a shim of derm's own (`derm setup`), which only leads to
+/// the program. derm writes none on Windows.
+fn own_shim(path: &Path) -> bool {
+    #[cfg(unix)]
+    return crate::setup::shims::is_shim(path);
+    #[cfg(not(unix))]
+    {
+        let _ = path;
+        false
+    }
 }

@@ -422,6 +422,9 @@ fn a_shim_in_another_folder_is_not_the_agent() {
     let e = derm(run);
     assert_eq!((c.seen().as_str(), e.code), ("", Some(127)), "{}", e.said);
     assert!(e.said.contains(&c.at("own/pi")), "{}", e.said);
+    // Under sbx the agent is in the VM, whatever is on this PATH.
+    let e = derm("run pi --boundary sbx --no-daemon --dry-run");
+    assert_eq!(e.code, Some(0), "{}", e.said);
     let connect = derm("connect crush --gate").said;
     assert!(
         connect.contains("Crush does not look installed here"),
