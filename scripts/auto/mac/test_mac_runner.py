@@ -2105,19 +2105,20 @@ class Bridge(unittest.TestCase):
     def write_pin(self, size, sha, commit=BRIDGE_COMMIT, artifact="5150", repo="opone111/derm"):
         self.pin.write_text(f"repo {repo}\ncommit {commit}\nartifact {artifact}\nbytes {size}\nsha256 {sha}\n")
 
-    def run_step(self, *args, **env):
+    def run_step(self, *args, folder=None, name=None, **env):
         z = env.pop("FAKE_ZIP", None)
         Path(self.d, "fake-zip").unlink(missing_ok=True)
         if z:
             Path(self.d, "fake-zip").write_text(str(z))
         e = {"PATH": "/usr/bin:/bin", "LC_ALL": "C", **{k: str(v) for k, v in env.items()}}
         p = subprocess.run(
-            ["/bin/sh", str(self.step), *args],
+            ["/bin/sh", name or str(self.step), *args],
             capture_output=True,
             text=True,
             timeout=90,
             env=e,
             stdin=subprocess.DEVNULL,
+            cwd=folder,
         )
         return p.returncode, p.stdout + p.stderr
 
@@ -2744,6 +2745,50 @@ facts: exit 0
         self.assertRegex(calls[1], rf"^/bin/sh {re.escape(str(self.tmp))}/derm-g2a-bridge\.\w+$")
         self.assertFalse(self.lock.exists())
         self.assertEqual(list(self.tmp.iterdir()), [])
+
+    def test_d_nothing_starts_in_the_folder_the_step_was_started_in(self):
+        """By hand that is the person's own, as a home is, and over SSH it is
+        derm-runner's. No account may read either, nor derm-runner the first, and
+        nine checks of CI's first whole run by hand failed for it (job
+        158420536004, macOS 27.0.1)."""
+        self.by_hand()
+        said = self.d / "folders"
+        says = 'echo "$(pwd -P) ${0##*/}" >>"%s"\n' % said
+        for p in self.bin.iterdir():
+            head, rest = p.read_text().split("\n", 1)
+            p.write_text(head + "\n" + says + rest)
+        # Its wait for the work, as long as elsewhere here, in smaller steps.
+        (self.bin / "sleep").write_text("#!/bin/sh\nexec /bin/sleep 0.1\n")
+        (self.bin / "sleep").chmod(0o755)
+        self.step.write_text(re.sub(r"(?m)^WAIT=.*$", "WAIT=1500", self.step.read_text()))
+        z, size, sha = bridge_bundle(self.d, run=says)
+        self.write_pin(size, sha)
+        persons = self.d / "persons"
+        persons.mkdir(0o700)
+        for folder, name in ((persons, str(self.step)), (persons, "../g2a-bridge"), (self.d, "./g2a-bridge"), (self.d, "g2a-bridge")):
+            for auid in ("501", "1234"):
+                with self.subTest(folder=folder.name, name=name, auid=auid):
+                    said.unlink(missing_ok=True)
+                    rc, out = self.run_step(folder=folder, name=name, FAKE_ZIP=z, FAKE_AUID=auid)
+                    self.assertEqual(rc, 0, out)
+                    ran = {tuple(x.split(" ", 1)) for x in said.read_text().splitlines()}
+                    self.assertEqual({x for x in ran if x[0] != "/"}, set())
+                    # The person's programs and the tests are among them, and by
+                    # hand the sessions.
+                    want = {"sudo", "bridge-mac.sh"} | ({"audit-perl"} if auid == "501" else set())
+                    self.assertEqual(want - {n for _, n in ran}, set())
+
+    def test_a_step_that_cannot_copy_itself_starts_nothing(self):
+        # Its file goes just before the copy is made.
+        (self.bin / "mktemp").write_text('#!/bin/sh\nrm -f "%s"\nexec /usr/bin/mktemp "$@"\n' % self.step)
+        (self.bin / "mktemp").chmod(0o755)
+        self.step.write_text(re.sub(r"(?m)^WAIT=.*$", "WAIT=5", self.step.read_text()))
+        self.write_pin(10, "a" * 64)
+        rc, out = self.run_step()
+        self.assertEqual(rc, 64, out)
+        self.assertIn("refused: no copy of this step", out)
+        self.nothing_happened()
+        self.assertEqual(list(self.tmp.iterdir()), [], "an empty copy is left")
 
     def test_d_over_ssh_with_full_disk_access_nothing_changes_but_two_lines(self):
         """No new session and no floor of its own (mac-run has it)."""

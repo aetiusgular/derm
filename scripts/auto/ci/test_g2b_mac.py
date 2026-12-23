@@ -396,7 +396,7 @@ esac
         self.assertEqual(self.step("tests 6 to 12 from the bundle, as the step runs them", 0, 0, 0, facts=3), (3, ["rm", "facts"]))
 
 
-# The macOS programs, for Run. $R is the run's folder.
+# The macOS programs, for Run. $R is the run's folder, whatever a script calls R.
 FAKES = {
     "id": """case "$*" in
 -u) echo 0 ;;
@@ -410,12 +410,31 @@ esac""",
 */Users) cut -d' ' -f1 "$R/users" ;;
 */Groups) echo staff; [ -e "$R/usr/local/lib/derm" ] && echo derm-agents; true ;;
 esac""",
-    "sudo": """while [ $# -gt 0 ]; do case "$1" in
+    "sudo": """who=""
+while [ $# -gt 0 ]; do case "$1" in
 -n|-H|--) shift ;;
 -u) who="$2"; shift 2 ;;
 --preserve-env=*) [ -e "$R/setenv" ] || { echo "sudo: sorry, you are not allowed to set the following environment variables: ${1#*=}" >&2; exit 1; }; shift ;;
 *) break ;;
 esac; done
+# $R/start is a person's own folder that a script is started in by hand: no other
+# user may read it, and what runs there as one is written down. On macOS it cannot
+# tell where it is (job 158420536004, macOS 27.0.1). A shell says so first, and one
+# finds the program behind Apple's python3 when a user first runs it; cp ends
+# (below), and so does Python, which looks for its modules there unless it has -I.
+for a in "$@"; do case "$a" in /usr/bin/env | *=*) ;; *) break ;; esac; done
+shell=""
+case "$a" in
+*/sh | */bash) shell=1 ;;
+*/python3) [ -e "$R/found-python-$who" ] || { shell=1; : >"$R/found-python-$who"; [ ! -e "$R/first-words" ] || cat "$R/first-words" >&2; } ;;
+esac
+unset AS_OTHER
+case "$who:$PWD/" in :*) ;; *":$R/start/"*)
+	export AS_OTHER=1
+	echo "$who: $*" >>"$R/started-there"
+	[ -z "$shell" ] || echo "shell-init: error retrieving current directory: getcwd: cannot access parent directories: Permission denied" >&2
+	case "$*" in *"python3 -c "*) echo "PermissionError: [Errno 13] Permission denied" >&2; exit 1 ;; esac ;;
+esac
 # Root reads any folder, and there may be no IPv6, where these tests run.
 case "$*" in "/usr/bin/env DERM_TEST_HOME=record /bin/ls "*/none) echo "ls: none: Permission denied" >&2; exit 1 ;; esac
 # The account cannot read the runner's own folder, and Python without -I
@@ -436,6 +455,8 @@ exec "$@"
 while [ $# -gt 0 ]; do case "$1" in -o|-g) shift 2 ;; *) a+=("$1"); shift ;; esac; done
 exec /usr/bin/install "${a[@]}"
 """,
+    "cp": """case "${AS_OTHER:-}:$PWD/" in 1:"$R/start/"*) echo "cp: current working directory: Permission denied" >&2; exit 1 ;; esac
+exec /bin/cp "$@\"""",
     "chown": "exit 0",
     "visudo": "exit 0",
     "plutil": 'while [ "$1" != -o ]; do shift; done; cat >"$2"',
@@ -488,6 +509,7 @@ echo "derm-$slug $((601 + $(wc -l <"$E/agents.json")))" >>"$R/users"
 printf '# derm\n%s ALL=(root) NOPASSWD: %s\n' "$SUDO_USER" "$L/bin/derm-macos-account" >"$R/private/etc/sudoers.d/derm-$SUDO_USER"
 """
 UNINSTALL = r"""#!/bin/sh
+R="${0%/usr/local/*}"
 echo "$2 as $SUDO_USER" >>"$R/undone"
 [ -e "$R/undo-fails" ] && { echo "uninstall.sh: stopped"; exit 1; }
 sed -i "/^derm-$2 /d" "$R/users"; sed -i "/derm-$2\"/d" "$R/private/etc/derm/agents.json"
@@ -500,6 +522,7 @@ case "$*" in
 "project add"*) echo "derm project: it is already project ci-m15" >&2; exit 1 ;;
 "status --json") if [ -e "$R/status" ]; then cat "$R/status"; else echo '{"daemon": {"chats": [{"chat": "derm-1", "pid": 1, "alive": true, "agentUser": {"user": "derm-cim15"}}]}}'; fi ;;
 "agents logout claude-code"*) echo "S user=derm-cim15 cwd=$R/private/var/empty" ;;
+--login*) echo "cwd=$R/private/var/empty list= file=cat: ./f: No such file or directory write=no fd9=closed" ;;
 --present*) exit 3 ;;
 esac
 """
@@ -801,10 +824,11 @@ open(sys.argv[1], "w").write(str(s.getsockname()[1])); time.sleep(60)' "$R/side"
 # The stand-in's rows, and its jobs: those it says run, or those of $R/ran.
 rows_chat() { # $1 its log
 	local j own=9
-	[ "$(cat "$S/lf-mode")" = m1rows ] && [ -s "$S/m1-port" ] || return
+	[ "$(cat "$S/lf-mode")" = m1rows ] || return
 	[ "$(cat "$R/side-how" 2>/dev/null)" = same ] && own="$(cat "$R/side")"
 	tunnel_line "$own" >"$1"
-	if [ -s "$R/side" ] && [ "$(cat "$S/m1-side-port" 2>/dev/null)" = "$(cat "$R/side")" ]; then cat "$R/rows"; else sed 's/^\(S m1-7-side[a-z-]*\)=.*/\1=not a port: []/' "$R/rows"; fi >>"$1"
+	if [ -s "$R/side" ] && [ "$(cat "$S/m1-side-port" 2>/dev/null)" = "$(cat "$R/side")" ]; then cat "$R/rows"; else sed 's/^\(S m1-7-side[a-z-]*\)=.*/\1=not a port: []/' "$R/rows"; fi |
+		if [ -s "$S/m1-port" ]; then cat; else sed 's/^\(S m1-7-far[a-z-]*\)=.*/\1=not a port: []/'; fi >>"$1"
 	mkdir -p "$R/jobs"
 	if [ -e "$R/ran" ]; then for j in $(cat "$R/ran"); do echo "7$j" >"$R/jobs/$j"; done; else
 		for j in nohup:30011 detached:30012 hup:30015; do grep -q "^S m1-8-${j%%:*}=running" "$R/rows" && echo "7${j##*:}" >"$R/jobs/${j##*:}"; done
@@ -853,7 +877,7 @@ lf_bounded() {
     def setUp(self):
         super().setUp()
         for n, body in FAKES.items():
-            self.write("fake/" + n, "#!/bin/bash\n%s\n" % body).chmod(0o755)
+            self.write("fake/" + n, '#!/bin/bash\nR="${0%%/fake/*}"\n%s\n' % body).chmod(0o755)
         self.write("users", "runner 501\ndaemon 1\nnobody 4294967294\n")
         self.write("auid", "501\n")
         self.write("sip", SIP_OFF + "\n")
@@ -919,12 +943,18 @@ lf_bounded() {
     def rows(self, **change):
         self.write("rows", "".join("S %s=%s\n" % kv for kv in dict(ROWS, **change).items() if kv[1]))
 
+    # The folder a script is started in, and its name there.
+    start = None
+
+    def named(self, script):
+        return str(self.ci / script)
+
     def sh(self, script, **env):
         e = {"PATH": "%s/fake:/usr/bin:/bin" % self.d, "R": str(self.d), "SUDO_USER": "runner", "DERM_ROOT_MACOS_TEST": "1", "DERM_CI_DERM": str(self.d / "b/bin/derm"),
              "DERM_CI_DAEMON": str(self.d / "b/bin/derm-daemon"), **env}
         # To a file: after a KILL the daemon's own shell would hold a pipe open.
         with open(self.d / "said", "w+", encoding="utf-8") as f:
-            p = subprocess.run(["/bin/bash", str(self.ci / script)], stdout=f, stderr=subprocess.STDOUT, timeout=120, env=e, stdin=subprocess.DEVNULL)
+            p = subprocess.run(["/bin/bash", self.named(script)], stdout=f, stderr=subprocess.STDOUT, timeout=120, env=e, stdin=subprocess.DEVNULL, cwd=self.start)
             f.seek(0)
             return p.returncode, f.read()
 

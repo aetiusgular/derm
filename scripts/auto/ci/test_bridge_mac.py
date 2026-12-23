@@ -29,7 +29,7 @@ import unittest
 from pathlib import Path
 
 # The runs a person starts by hand (by-hand.sh), by the same CI steps.
-from test_by_hand import BridgeStops, ByHandItself, DaemonStart, Job, RunByHand, TurnsByHand  # noqa: F401
+from test_by_hand import BridgeByHand, BridgeStops, ByHandItself, DaemonStart, Job, RunByHand, StartFolder, TurnsByHand  # noqa: F401
 # G2b stage 1, B1: root-macos-chat.sh's checks, run by the same CI steps.
 from test_lf_seam import card, otel, record  # noqa: F401
 from test_lf_seam import Effects, Judge, LfModel, PolicyTurn, Script, Tail, ToolsTurn  # noqa: F401

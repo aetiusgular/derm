@@ -14,6 +14,10 @@
 # also run in g2b-mac.sh, on the Mac too (g2b/cut.sh).
 set -u
 export LC_ALL=C PATH=/usr/bin:/bin:/usr/sbin:/sbin
+# Its own folder, by whatever name it was started, and then out of the one it was
+# started in (why: ../mac/steps/g2a-bridge).
+HERE="$(cd "$(dirname "$0")" && pwd)" && cd / || exit 2
+PKG="$(cd "$HERE/../../.." && pwd)/packaging/macos/agent-user"
 [ "${DERM_ROOT_MACOS_TEST:-}" = 1 ] || { echo "set DERM_ROOT_MACOS_TEST=1: this test changes the system" >&2; exit 2; }
 [ "$(id -u)" = 0 ] || { echo "run as root" >&2; exit 2; }
 [ "$(uname -s)" = Darwin ] || { echo "macOS only" >&2; exit 2; }
@@ -44,7 +48,7 @@ ISLUG=cim I=derm-cim
 # G2a line 4: CI's checked-in stand-in harnesses (S5) and the root-only
 # folder of the pinned tarballs the workflow fetched once (C1); without it
 # each install fetches them itself.
-SA="$(cd "$(dirname "$0")" && pwd)/standin"
+SA="$HERE/standin"
 HC="${DERM_CI_HARNESS_CACHE:-}"
 HCARGS=()
 [ -n "$HC" ] && HCARGS=(--harness-cache "$HC")
@@ -239,7 +243,7 @@ set_policy() {
 installer_block() {
 	local P="${SUDO_USER:-}" out code pkg
 	[ -x "${DERM_CI_DERM:-}" ] || { bad "DERM_CI_DERM must name the built derm"; return; }
-	pkg="$(cd "$(dirname "$0")/../../.." && pwd)/packaging/macos/agent-user"
+	pkg="$PKG"
 	note "audit user of this run: $(id -A 2>&1 | tr '\n' ' '); person: $P $(id -u "$P")"
 	pwpolicy -getaccountpolicies 2>/dev/null | sed '1d' >"$S/policy.before"
 	# A policy no password of derm's meets: the real 5402 and exit 0.
@@ -479,7 +483,7 @@ pin_block() { # $1 the person, $2 the account's home, $3 the helper
 once_block() {
 	local d=/private/tmp/derm-ci-once pkg out code want have
 	echo "== install.sh reads --derm once (G2a line 4)"
-	pkg="$(cd "$(dirname "$0")/../../.." && pwd)/packaging/macos/agent-user"
+	pkg="$PKG"
 	install -d -o root -g wheel -m 0755 "$d"
 	printf '%s\n' '#!/bin/sh' \
 		'if [ "$*" = "agents macos-accounts-test" ]; then' \
@@ -509,7 +513,7 @@ cache_block() {
 	local pkg bad_hc out code f x
 	echo "== a harness tarball that is not its pin (G2a line 4, test 3)"
 	[ -n "$HC" ] || { note "no DERM_CI_HARNESS_CACHE: test 3 skipped"; return; }
-	pkg="$(cd "$(dirname "$0")/../../.." && pwd)/packaging/macos/agent-user"
+	pkg="$PKG"
 	bad_hc=/private/var/root/derm-ci-badcache
 	for f in claude codex; do
 		rm -rf "$bad_hc" && install -d -o root -g wheel -m 0700 "$bad_hc" && chmod -N "$bad_hc"
@@ -553,7 +557,7 @@ cache_block() {
 takeback_block() {
 	local pkg out code why planted want left x dropin=/private/etc/ssh/sshd_config.d/100-derm.conf
 	echo "== a stop in step 4 before derm's registry takes install.sh's steps 1, 1b and 2 back (G2a line 6 fix 3)"
-	pkg="$(cd "$(dirname "$0")/../../.." && pwd)/packaging/macos/agent-user"
+	pkg="$PKG"
 	for why in other_rules cron_left; do
 		if [ -e "$LIB" ] || [ -e "$REGDIR" ] || [ -e "$dropin" ] || [ -L "$dropin" ]; then
 			bad "$why: derm's folders or $dropin are there before the install: $(ls -d "$LIB" "$REGDIR" "$dropin" 2>/dev/null | tr '\n' ' ')"
@@ -681,7 +685,7 @@ installer_undo() {
 # The Mac runner's reader of the deny files and its compare (deny_files,
 # same_lists): one rule, for its step, for g2b-exit.sh and for this script.
 # shellcheck source=scripts/auto/mac/lib/inventory.sh
-. "$(cd "$(dirname "$0")" && pwd)/../mac/lib/inventory.sh"
+. "$HERE/../mac/lib/inventory.sh"
 
 # The compare's own check, with macOS's own tools on a made-up deny file:
 # whatever else comes, goes or changes shows, and the two things that macOS
@@ -777,7 +781,7 @@ undo_compare() { # $1 when, $2 the inventory before the install
 }
 undo_install() { # $1 what it is for
 	local pkg out code
-	pkg="$(cd "$(dirname "$0")/../../.." && pwd)/packaging/macos/agent-user"
+	pkg="$PKG"
 	out="$(sh "$pkg/install.sh" --account "$ISLUG" --subscription CI --derm "$DERM_CI_DERM" ${HCARGS[@]+"${HCARGS[@]}"} --yes </dev/null 2>&1)"; code=$?
 	[ "$code" = 0 ] && grep -qx "$I" "$CRONDENY" && { [ -e "$S/at.deny.away" ] || grep -qx "$I" "$ATDENY"; } && [ -f "$SSHDROP" ] && return 0
 	bad "$1: the install: exit $code, or a deny line or $SSHDROP is not there"
@@ -857,7 +861,7 @@ undo_block() {
 	# What an undo of the older order left on a Mac that refused its write:
 	# derm's folders gone, the lines and the SSH file there. uninstall.sh from
 	# derm's package prints a command for each, and those commands put it back.
-	pkg="$(cd "$(dirname "$0")/../../.." && pwd)/packaging/macos/agent-user"
+	pkg="$PKG"
 	echo "$I" >>"$CRONDENY"; echo "$I" >>"$ATDENY"; echo "DenyGroups $DG" >"$SSHDROP"
 	out="$(sh "$pkg/uninstall.sh" --account "$ISLUG" --yes </dev/null 2>&1)"; code=$?
 	printf '%s\n' "$out" | sed -n 's/^ *\(sudo .*\)$/\1/p' >"$S/way-out.sh"

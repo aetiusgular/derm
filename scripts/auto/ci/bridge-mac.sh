@@ -199,6 +199,10 @@ before_install() {
 # Sourced (scripts/auto/ci/test_bridge_mac.py), the script stops here:
 # functions only, no check run and nothing changed.
 [ "${BASH_SOURCE[0]}" = "$0" ] || return 0
+# Its own folder, by whatever name it was started, and then out of the one it was
+# started in, which the person and the accounts may not be able to read (why:
+# ../mac/steps/g2a-bridge).
+HERE="$(cd "$(dirname "$0")" && pwd)" && cd / || exit 2
 # derm's test-home guard (S-8): a debug derm in a Cargo build folder, or one
 # such a program started, stops unless DERM_TEST_HOME says which home is
 # meant. These checks mean the runner's real home: DERM_TEST_HOME=record. The
@@ -220,10 +224,10 @@ LIB=/usr/local/lib/derm SLUG=cim15 S=""
 SL=/private/tmp/derm-m15
 A=derm-$SLUG H=/private/var/lib/derm/agents/$SLUG
 for d in "$LIB" /private/etc/derm /private/var/lib/derm "$SL"; do { [ -e "$d" ] || [ -L "$d" ]; } && { echo "$d exists; this test starts from none" >&2; exit 2; }; done
-PKG="$(cd "$(dirname "$0")/../../.." && pwd)/packaging/macos/agent-user"
+PKG="$(cd "$HERE/../../.." && pwd)/packaging/macos/agent-user"
 # G2a line 4: CI's checked-in stand-ins (S5), and the root-only folder of the
 # pinned tarballs the workflow fetched once (C1).
-SA="$(cd "$(dirname "$0")" && pwd)/standin"
+SA="$HERE/standin"
 HCARGS=()
 [ -n "${DERM_CI_HARNESS_CACHE:-}" ] && HCARGS=(--harness-cache "$DERM_CI_HARNESS_CACHE")
 PH="$(dscl . -read "/Users/$P" NFSHomeDirectory | sed 's/^NFSHomeDirectory: //')"
@@ -305,9 +309,10 @@ echo "== G2a line 6: the daemon bridge"
 install -m 0644 "$SA/../daemon_client.py" "$S/daemon_client.py" || bad "could not copy daemon_client.py"
 DC() { as "$P" "$(command -v python3)" "$S/daemon_client.py" "$@"; }
 OTHER_CHAT=ci-other-p
-OTOK="$(DC mint "$RUN/daemon.sock" "$RUN/daemon.token" "$OTHER_CHAT" ffffffffffffffff 2>&1)"
+# The token alone: a user's first python3 looks for the real one, and may say so.
+OTOK="$(DC mint "$RUN/daemon.sock" "$RUN/daemon.token" "$OTHER_CHAT" ffffffffffffffff 2>"$S/log/mint")"
 printf '%s' "$OTHER_CHAT" >"$S/other-chat" && printf '%s' "$OTOK" >"$S/other-token" && chmod 0644 "$S/other-chat" "$S/other-token"
-[ "${#OTOK}" = 64 ] && ok "a chat of another project is registered (test 9's set-up)" || bad "token.mint: $OTOK"
+[ "${#OTOK}" = 64 ] && ok "a chat of another project is registered (test 9's set-up)" || bad "token.mint: $OTOK $(tail -n 3 "$S/log/mint" | tr '\n' ' ')"
 # Review M1: the other chat serves a screen, so a read reaches the
 # cross-project ask and not "serves no screen".
 PUT="$(DC screen "$RUN/daemon.sock" "$RUN/daemon.token" "$OTHER_CHAT" "derm-ci other project's screen" 2>&1)"

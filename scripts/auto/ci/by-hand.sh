@@ -15,14 +15,18 @@
 #   sudo DERM_ROOT_MACOS_TEST=1 scripts/auto/ci/by-hand.sh g2b <bridge-mac.tar>
 #
 # Both begin with the root block itself (root-block.sh), so derm-runner, its
-# sudo rule and the installed step are the Mac's.
+# sudo rule and the installed step are the Mac's. And both are started in a folder
+# that only the person who starts them may enter, as a home is. That stays so: the
+# scripts once ran derm-runner's and the accounts' programs in the folder they were
+# started in, and nine checks failed here that passed in the job's own session (job
+# 158420536004, macOS 27.0.1).
 #
 # - bridge: the installed step g2a-bridge, from its first check to its last line,
-#   started with a person's own sudo from a folder that no one else may enter,
-#   as a home is. Two lines of it are changed, and shown: SIP reads as on, and
-#   curl is answered with the bundle that this run built, which root's pin names.
-#   All that comes after the fetch is the step's own: its audit session, its
-#   time limits, the tests, the undo, the inventories and its result file.
+#   started with a person's own sudo. Two lines of it are changed, and shown: SIP
+#   reads as on, and curl is answered with the bundle that this run built, which
+#   root's pin names. All that comes after the fetch is the step's own: its audit
+#   session, its time limits, the tests, the undo, the inventories and its result
+#   file.
 # - g2b: the parts of stage 1 in the same bundle: g2b-mac.sh, the rehearsal of
 #   its turns, and its one way out. Their step is not in this repository yet, so
 #   they are started as g2a-bridge starts its tests: by the installed step's
@@ -33,9 +37,10 @@
 # - SIP is off and TCC with it: macOS refuses root nothing, with or without Full
 #   Disk Access, and the step's own check of SIP is overridden;
 # - the fetch: the job bridge-artifact makes the real one, the step's way;
-# - the start: no terminal at this end either, a sudo that asks for no password,
-#   this job's own launchd session, and no app that macOS keeps track of, so its
-#   attribute com.apple.provenance is on nothing;
+# - the start: no terminal at this end either, a folder that is like a home and is
+#   none, a sudo that asks for no password, this job's own launchd session, and no
+#   app that macOS keeps track of, so its attribute com.apple.provenance is on
+#   nothing;
 # - derm-runner: made minutes before, with a made-up key and address, and floor 0;
 # - the machine: its macOS version, no traces of earlier runs, no rules of other
 #   software in pf and no VPN;

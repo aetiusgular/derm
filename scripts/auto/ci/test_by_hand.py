@@ -151,7 +151,11 @@ class DaemonStart(unittest.TestCase):
 
 class Session:
     """The set-up of a whole run by hand on Linux: derm-runner is the person,
-    SIP is off as on CI's images, and nohup cannot detach."""
+    SIP is off as on CI's images, nohup cannot detach, and who starts it is in a
+    folder of their own, as a home is, and names the script from there. sudo's
+    stand-in (test_g2b_mac.py) says what becomes of another user's program that
+    is started in that folder: nine checks of CI's first whole run by hand failed
+    for it (job 158420536004, macOS 27.0.1)."""
 
     def moved(self, text):
         return super().moved(text).replace("/usr/bin/nohup", "%s/fake/nohup" % self.d)
@@ -160,6 +164,20 @@ class Session:
         super().setUp()
         self.write("fake/nohup", NOHUP).chmod(0o755)
         self.write("users", (self.d / "users").read_text() + "derm-runner 501\n")
+        # As install.sh: only through sudo, as a person who is one.
+        install = self.d / "b/packaging/macos/agent-user/install.sh"
+        head, rest = install.read_text().split("\n", 1)
+        install.write_text(head + '\n[ "${SUDO_USER:-root}" != root ] && id -u "$SUDO_USER" >/dev/null || { echo "install.sh: run through sudo as the person"; exit 1; }\n' + rest)
+        self.start = self.d / "start"
+        self.start.mkdir(mode=0o700)
+
+    def named(self, script):
+        return os.path.relpath(self.ci / script, self.start)
+
+    def started_there(self):
+        """What ran as another user in the folder the script was started in."""
+        f = self.d / "started-there"
+        return f.read_text().splitlines() if f.exists() else []
 
 
 @alone
@@ -167,15 +185,26 @@ class Session:
 class RunByHand(Session, test_g2b_mac.Run):
     """g2b-mac.sh and g2b-exit.sh, whole."""
 
+    def setUp(self):
+        super().setUp()
+        # This block's own lines: it goes into a folder of the person's on purpose.
+        self.block("login-folder", self.moved(re.search(r"(?ms)^# g2b-mac: begin login-folder\n(.*?)^# g2b-mac: end login-folder\n", (HERE / "root-macos.sh").read_text(encoding="utf-8")).group(1)))
+        req = self.ci / "g2b/g2b-required"
+        ids = [x for x in req.read_text().splitlines()[1:] if x != "old login-folder"]
+        ids += ["a sign-in run from %s: cwd=%s/private/var/empty list= file=cat: ./f: No such file or directory write=no fd9=closed" % (d, self.d) for d in ("persons", "persons/open")]
+        req.write_text("\n".join(["required %d" % len(ids)] + ids) + "\n")
+
     def test_the_checks_and_their_way_out(self):
         code, out = self.sh("g2b-mac.sh", SUDO_USER="derm-runner")
         self.assertEqual(code, 0, out)
+        self.assertEqual(self.started_there(), [])
         self.assertRegex(out, r"g2b-mac: \d+ passed, 0 failed, 0 NF with SIP on: PASS\n")
         self.assertIn("  pass: derm-daemon runs as derm-runner\n", out)
         # Its daemon was started twice, and has ended.
         self.assertEqual(self.running(), [])
         self.way_out()
         self.nothing_changed()
+        self.assertEqual(self.started_there(), [])
 
 
 @alone
@@ -186,10 +215,6 @@ class BridgeStops(Session, test_g2b_mac.Run):
 
     def setUp(self):
         super().setUp()
-        # As install.sh: only through sudo, as a person who is one.
-        install = self.d / "b/packaging/macos/agent-user/install.sh"
-        head, rest = install.read_text().split("\n", 1)
-        install.write_text(head + '\n[ "${SUDO_USER:-root}" != root ] && id -u "$SUDO_USER" >/dev/null || { echo "install.sh: run through sudo as the person"; exit 1; }\n' + rest)
         self.write("b/bin/derm-daemon", "#!/bin/sh\necho 'derm-daemon: no socket' >&2\nexit 1\n")
 
     def test_a_daemon_that_does_not_start_is_counted_and_undone(self):
@@ -204,6 +229,52 @@ class BridgeStops(Session, test_g2b_mac.Run):
         self.assertEqual(out.count("bridge-mac: "), 1)
         self.assertEqual(self.undone(), ["cim15 as derm-runner"])
         self.assertFalse(self.installed() or (self.d / "private/tmp/derm-m15").is_symlink())
+        self.assertEqual(self.started_there(), [])
+
+
+# In derm's place at its socket: a chat's token, its screen, and a hello that only
+# that token passes.
+DAEMON_SAYS = """import sys
+a, token = sys.argv[1:], "0123456789abcdef" * 4
+if a[0] == "mint": print(token)
+if a[0] == "screen": print('{"ok":true}')
+if a[0] == "chat": print('{"ok":true,"result":{"messages":[]}}' if a[2] == token else "hello refused: {'ok': False, 'error': 'bad token'}")
+"""
+
+
+@alone
+@unittest.skipUnless(sys.platform.startswith("linux"), "the by-hand job runs the script itself on macOS")
+class BridgeByHand(Session, test_g2b_mac.Run):
+    """bridge-mac.sh, whole, with chats that do nothing, so that most of its checks
+    fail. It shows what the script reads of the daemon's answers."""
+
+    READ = ["  pass: a chat of another project is registered (test 9's set-up)", "  pass: the other project's chat serves a screen (test 9's set-up, review M1)",
+            "  pass: round base: the other project's chat holds no message (test 9)"]
+
+    def setUp(self):
+        super().setUp()
+        self.write("b/scripts/auto/ci/daemon_client.py", DAEMON_SAYS)
+        # Its waits for a chat are for one that says something.
+        self.write("fake/seq", '#!/bin/sh\n[ "$2" -le 100 ] || set -- 1 3\nexec /usr/bin/seq "$@"\n').chmod(0o755)
+
+    def answers(self):
+        code, out = self.sh("bridge-mac.sh", SUDO_USER="derm-runner")
+        self.assertEqual(code, 1, out)
+        self.assertEqual([x for x in out.splitlines() if re.search(r": (a chat of another project is|the other project's chat (serves|holds)|token\.mint|round base: the other chat's msg\.take)", x)], self.READ, out)
+
+    def test_the_daemons_answers_are_read_wherever_it_was_started(self):
+        self.answers()
+        self.assertEqual(self.started_there(), [])
+
+    def test_what_python_says_when_a_user_first_runs_it_is_no_part_of_the_token(self):
+        # Apple's python3 looks for the real one then, and may say so on stderr. In
+        # the job's own session, and in g2b-mac.sh, an earlier call had that done.
+        self.write("first-words", "xcodebuild: a line of its own\n")
+        self.answers()
+        lines = [x for x in code_of(HERE / "bridge-mac.sh").splitlines() if "OTOK=" in x or "{#OTOK}" in x]
+        self.assertEqual(len(lines), 2)
+        for x in lines:
+            self.assertIn("\n%s\n" % x, code_of(HERE / "root-macos-chat.sh"))
 
 
 @alone
@@ -219,6 +290,7 @@ class TurnsByHand(Session, test_g2b_turns.Turns):
         out = self.turns(SUDO_USER="derm-runner")
         self.assertIn("g2b-stage1: REHEARSAL OK\n", out)
         self.clean()
+        self.assertEqual(self.started_there(), [])
 
     def test_and_nowhere_else(self):
         for sip in (test_g2b_turns.SIP_ON, "", "System Integrity Protection status: unknown"):
@@ -243,6 +315,7 @@ open_session() {
 rm -f "@R@/private/var/db/derm-g2a-bridge.txt"
 for u in $(cat "@R@/asks"); do curl --output "@R@/got" --header @"@R@/asks" "$u"; done >/dev/null
 cat "@R@/says"
+echo "$PWD $(/usr/bin/stat -c %a .)" >>"@R@/started-in"
 cat "@R@/flag-after" >"@R@/flag"
 [ ! -e "@R@/record" ] || cp "@R@/record" "@R@/private/var/db/derm-g2a-bridge.txt"
 exit "$(cat "@R@/exit")"
@@ -324,7 +397,7 @@ class ByHandItself(test_g2b_mac.Folder):
         self.write(self.steps + "g2a-bridge", text).chmod(0o755)
 
     def part(self, name, last, code=0, first=""):
-        self.write("bundle/scripts/auto/ci/" + name, "#!/bin/bash\n%s\necho 'some line'\necho '%s'\nexit %d\n" % (first, last, code))
+        self.write("bundle/scripts/auto/ci/" + name, "#!/bin/bash\necho \"$PWD $(/usr/bin/stat -c %%a .)\" >>'%s/started-in'\n%s\necho 'some line'\necho '%s'\nexit %d\n" % (self.d, first, last, code))
 
     def pack(self):
         subprocess.run(["tar", "-cf", str(self.d / "bridge-mac.tar"), "-C", str(self.d / "bundle"), "."], check=True, timeout=60)
@@ -361,6 +434,10 @@ class ByHandItself(test_g2b_mac.Folder):
     def test_a_run_where_all_is_right_passes_every_check(self):
         self.right("bridge", self.BRIDGE)
         self.right("g2b", self.G2B)
+        # The step and each part were started in a folder that only its owner may
+        # enter, as a person's home is.
+        where = (self.d / "started-in").read_text().splitlines()
+        self.assertEqual([re.sub(r"by-hand\.\w+ ", "by-hand.x ", x) for x in where], ["%s/private/tmp/derm-by-hand.x 700" % self.d] * 4)
 
     def test_the_step_has_to_end_well_in_every_word(self):
         self.write("exit", "1")
@@ -459,6 +536,65 @@ class ByHandItself(test_g2b_mac.Folder):
         (self.d / self.steps / "g2a-bridge").unlink()
         code, passed, failed, out = self.run_it("bridge")
         self.assertEqual((code, passed, failed), (1, [], []), out)
+
+
+class StartFolder(unittest.TestCase):
+    """Each script that a person or a step can start by itself finds its own files,
+    whatever name it was started by, and then leaves the folder it was started in,
+    before it runs anything as another user (why: steps/g2a-bridge)."""
+
+    SOURCED = ("bridge-mac.sh", "g2b-exit.sh", "g2b-mac.sh", "g2b/turns.sh")
+    CIS_OWN = ("root-macos.sh", "root-macos-chat.sh")
+    LEAVES = re.compile(r"(?m)^(HERE=.* && )?cd / \|\| exit \d+$")
+
+    def setUp(self):
+        t = tempfile.TemporaryDirectory()
+        self.addCleanup(t.cleanup)
+        self.d = Path(os.path.realpath(t.name))
+
+    def test_each_leaves_before_another_users_first_program_and_asks_no_more_where_it_is(self):
+        for n in (*self.SOURCED, *self.CIS_OWN):
+            with self.subTest(n):
+                code = code_of(HERE / n)
+                self.assertEqual(len(self.LEAVES.findall(code)), 1, "cd /, once")
+                at = self.LEAVES.search(code)
+                # What a function holds runs when it is called.
+                first = re.sub(r"(?m)^\w+\(\) \{.*(\}|\n(?s:.*?)^\})$", "", code[:at.start()])
+                self.assertNotRegex(first, r"(?<![\w.-])(as|sudo|su)(?![\w.-])")
+                self.assertNotRegex(code[at.end():], r"(?<!\\)\$(\{?(0|BASH_SOURCE)\b|\(pwd)")
+
+    def test_cis_own_two_find_their_files_by_a_short_name(self):
+        # The others run whole here, from such a folder (Session).
+        for n in self.CIS_OWN:
+            with self.subTest(n):
+                lines = re.findall(r"(?m)^(?:HERE|PKG|SA)=.*$", code_of(HERE / n))
+                f = self.d / "co/scripts/auto/ci" / n
+                f.parent.mkdir(parents=True, exist_ok=True)
+                f.write_text("\n".join([*lines, 'printf "%s\\n" "$PWD" "$PKG" "$SA"\n']))
+                (self.d / "persons").mkdir(mode=0o700, exist_ok=True)
+                p = subprocess.run(["/bin/bash", "../co/scripts/auto/ci/" + n], cwd=self.d / "persons", capture_output=True, text=True, timeout=30, env={"PATH": "/usr/bin:/bin"})
+                self.assertEqual((p.stdout, p.stderr), ("/\n%s/co/packaging/macos/agent-user\n%s/co/scripts/auto/ci/standin\n" % (self.d, self.d), ""))
+
+    def test_sourced_they_leave_their_caller_where_it_is(self):
+        for n in self.SOURCED:
+            with self.subTest(n):
+                p = subprocess.run(["/bin/bash", "-c", '. "$1" && pwd -P', "_", os.path.relpath(HERE / n, self.d)], cwd=self.d, capture_output=True, text=True, timeout=30, env={"PATH": "/usr/bin:/bin"})
+                self.assertEqual((p.returncode, p.stdout, p.stderr), (0, "%s\n" % self.d, ""))
+
+    @staticmethod
+    def as_another(code):
+        """The lines that run a program as another user: the word outside of quotes."""
+        return [x for x in code.splitlines() if re.search(r"(?<![\w.-])(sudo|su|asuser)(?![\w.-])", re.sub(r"\"(?:[^\"\\]|\\.)*\"|'[^']*'", '""', x))]
+
+    def test_derms_own_installer_and_its_undo_run_nothing_as_another_user(self):
+        # So it is no matter where a person starts them. What derm's root copy runs
+        # as an account it starts in macOS's empty folder (stage.rs, leave_folder).
+        for n in ("install.sh", "uninstall.sh"):
+            self.assertEqual(self.as_another(code_of(ROOT / "packaging/macos/agent-user" / n)), [], n)
+        for x in ('sudo -u "$P" ls', '/usr/bin/sudo -n x', 'a; su - x', 'launchctl asuser 501 x', 'out="$(x)" && sudo -n x'):
+            self.assertEqual(self.as_another(x), [x])
+        for x in ('echo "Undo: sudo $ROOT_UNDO"', "die 'run it with sudo'", 'PERSON="${SUDO_USER:-}"', "issue result", 'left "x \\"sudo\\" y" "sudo rm"'):
+            self.assertEqual(self.as_another(x), [])
 
 
 class Job(unittest.TestCase):
