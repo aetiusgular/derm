@@ -198,7 +198,7 @@ pub fn main(args: &[String]) -> u8 {
             }
         }
     }
-    if guards_panics(agent, event) {
+    if before_a_call(event) {
         // A panic's own message can quote the tool input; the reply's
         // reason says what happened, so the hook prints only where.
         std::panic::set_hook(Box::new(|info| {
@@ -283,7 +283,7 @@ pub fn answer(agent: &str, event: &str, stdin: &mut dyn std::io::Read) -> Reply 
             Family::Native => native::answer(agent, event, stdin),
         }
     };
-    if !guards_panics(agent, event) {
+    if !before_a_call(event) {
         return run();
     }
     match std::panic::catch_unwind(std::panic::AssertUnwindSafe(run)) {
@@ -307,11 +307,12 @@ pub const PANICKED: &str =
 /// input, on stderr; [`fail_closed`] is each one's deny there (exit 2 with
 /// the reason on stderr, Gemini's `decision: "deny"` on stdout), the reply
 /// derm already gives both for a bad call.
-fn guards_panics(agent: &str, event: &str) -> bool {
-    matches!(
-        (agent, event),
-        ("codex", "pre") | ("claude-code", "pre") | ("gemini", "before")
-    )
+///
+/// Every agent since: most of the others read an exit they do not know as
+/// "go on" too (the table in `contracts/hook-dialects.md`), and
+/// [`fail_closed`] is each one's own no.
+fn before_a_call(event: &str) -> bool {
+    matches!(event, "pre" | "before")
 }
 
 #[cfg(test)]
