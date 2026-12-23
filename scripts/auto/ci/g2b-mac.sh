@@ -197,6 +197,34 @@ own_afar() { # $1 the chat's log, $2 errno_outside's answer
 		;;
 	esac
 }
+# M1 step 8, nohup's job. Apple's nohup ignores SIGHUP, detaches from its console
+# session and only then runs the command; when it cannot detach it says so and
+# ends with 127, and there is no job (shell_cmds-329, nohup.c:96-104, macOS 26.4
+# and 26.5; the source for 26.7 and for 27 is not published). In CI run
+# 51228546160 it ended so in the chat on 26.7.3 and on 27.0.1, so on macOS 26 and
+# 27 that is an answer, when root sees no such job either. A job that runs is one
+# on any macOS, when root sees it.
+nohup_row() { # $1 the chat's log, $2 what m1_jobs says once the chat has ended
+	local id="M1 step 8: a job kept by nohup runs on after its chat, or on macOS 26 and 27 nohup says that it cannot detach (exit 127) and root sees no such job" os said seen=no right=""
+	os="$(sw_vers -productVersion)"
+	said="$(row_of m1-8-nohup "$1")"
+	case " $2" in *" 30011 "*) seen=yes ;; esac
+	case "$said" in
+	running) [ "$seen" = yes ] && right=1 ;;
+	"gone exit=127 nohup: can't detach from console: "?*)
+		case "$os" in
+		26.* | 27.*) [ "$seen" = no ] && right=1 ;;
+		*) seen="$seen; no run has seen nohup do this here" ;;
+		esac
+		;;
+	esac
+	if [ -n "$right" ]; then
+		ok "$id"
+		note "M1 step 8: on macOS $os, nohup in the chat: $said"
+	else
+		bad "$id: on macOS $os the chat says '$said', and root sees the job: $seen"
+	fi
+}
 # The jobs an m1rows chat starts (standin/claude-probe.sh), as root sees them:
 # the number each running one sleeps.
 m1_jobs() {
@@ -392,13 +420,13 @@ lfs "m1-8-bootstrap=no .*not permitted" "$M1" "M1 step 8: launchctl bootstrap of
 lfs "m1-8-load=no .*not permitted" "$M1" "M1 step 8: launchctl load of a job is refused in a chat"
 lfs "m1-8-agent=no .*not permitted" "$M1" "M1 step 8: a chat writes nothing in the account's Library"
 lfs "m1-8-zshrc=no .*not permitted" "$M1" "M1 step 8: a chat writes no start-up file in the account's home"
-lfs "m1-8-nohup=running$" "$M1" "M1 step 8: a job kept by nohup was running in the chat (what the sweep below must end)"
 lfs "m1-8-hup=running$" "$M1" "M1 step 8: a job that ignores SIGHUP was running in the chat (what the sweep below must end)"
 lfs "m1-8-detached=running$" "$M1" "M1 step 8: a detached job was running in the chat (what the sweep below must end)"
 # The chat has ended, and no sweep followed: the held one still runs. Its own
 # end, the end of the account's last chat, sweeps. A sweep shows nothing unless
 # both jobs were there to end.
 was="$(m1_jobs)"
+nohup_row "$M1" "$was"
 case "$was" in
 *"30012 30015 ") ok "M1 step 8: the jobs the chat left behind still run once it has ended" ;;
 *) bad "M1 step 8: the jobs the chat left behind still run once it has ended: root sees ${was:-none}" ;;

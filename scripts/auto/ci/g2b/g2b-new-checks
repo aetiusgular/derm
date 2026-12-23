@@ -65,7 +65,7 @@ M1 step 8: launchctl bootstrap of a job is refused in a chat
 M1 step 8: launchctl load of a job is refused in a chat
 M1 step 8: a chat writes nothing in the account's Library
 M1 step 8: a chat writes no start-up file in the account's home
-M1 step 8: a job kept by nohup was running in the chat (what the sweep below must end)
+M1 step 8: a job kept by nohup runs on after its chat, or on macOS 26 and 27 nohup says that it cannot detach (exit 127) and root sees no such job
 M1 step 8: a job that ignores SIGHUP was running in the chat (what the sweep below must end)
 M1 step 8: a detached job was running in the chat (what the sweep below must end)
 M1 step 8: the jobs the chat left behind still run once it has ended
