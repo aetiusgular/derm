@@ -433,6 +433,12 @@ fn a_date_in_a_name_that_is_cut() {
             "pi",
             "mcp__kb__delete_20261223_export_of_customer_records_and_47896469",
         ),
+        // The whole name is as long as the one that is cut.
+        (
+            "github/update_permanently_20261223_all_permanently_secrets",
+            "pi",
+            "mcp__github__update_permanently_20261223_all_permanentl_0fe5c843",
+        ),
     ] {
         narrows_only(rule, agent, tool);
     }
