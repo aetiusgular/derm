@@ -487,9 +487,11 @@ jobs:
             DERM_G2B_NAMES="$names" /bin/bash "$b/scripts/auto/ci/g2b-mac.sh" || rc=$?
           # B3: the turns, rehearsed on the install g2b-mac.sh left, with the
           # real Claude Code on the loopback stand-in model. No turn of anybody's.
-          sudo install -d -o root -g wheel -m 0700 "$b/evidence"
+          # It ends itself after 15 minutes; the alarm is for a hang outside its
+          # turns, so that the way out still has its time in this step's hour.
+          sudo install -d -o root -g wheel -m 0700 "$b/evidence" || { echo "::error::no evidence folder"; rc=1; }
           run DERM_CI_DERM="$b/bin/derm" DERM_CI_DAEMON="$b/bin/derm-daemon" DERM_G2B_EVIDENCE="$b/evidence" \
-            /bin/bash "$b/scripts/auto/ci/g2b/turns.sh" rehearse || { echo "::error::the rehearsal of the turns did not end REHEARSAL OK"; rc=1; }
+            /usr/bin/perl -e 'alarm shift; exec @ARGV' 1200 /bin/bash "$b/scripts/auto/ci/g2b/turns.sh" rehearse || { echo "::error::the rehearsal of the turns did not end REHEARSAL OK"; rc=1; }
           run /bin/bash "$b/scripts/auto/ci/g2b-exit.sh" || { echo "::error::g2b-exit.sh did not end with everything gone"; rc=1; }
           python3 scripts/auto/ci/g2b/checks.py compare /private/tmp/derm-ci-checks/g2b-required "$names" || rc=1
           sudo rm -rf "$b"
