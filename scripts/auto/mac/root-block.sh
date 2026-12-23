@@ -368,19 +368,18 @@ inventory() {
 
 # Cron's and at's deny files, given by path: for each a line with its mode,
 # owner, group, size, flags and sha256, then one for every flag, extended
-# attribute (its name alone) and entry of its access list. The flags' number is
-# there for those that have no name, less the 32 of compressed.
+# attribute (its size and sha256) and entry of its access list. The flags' number
+# is there for those that have no name, less the 32 of compressed; the attribute
+# that same_lists lets off goes by its name alone.
 deny_files() {
 	for _f in "$@"; do
-		if [ ! -e "$_f" ] && [ ! -L "$_f" ]; then
-			printf '%s absent\n' "$_f"
-			continue
-		fi
-		_s=$(stat -f '%Sp %Su:%Sg %z %f %Sf' "$_f") && _h=$(shasum -a 256 <"$_f") && _x=$(ls -lde@ "$_f") || _s=""
+		{ _s=$(stat -f '%Sp %Su:%Sg %z %f %Sf' "$_f") && _h=$(shasum -a 256 <"$_f") && _x=$(ls -lde@ "$_f"); } 2>/dev/null || _s=""
 		# shellcheck disable=SC2086 # stat's five words, on purpose
 		set -- $_s
 		[ $# = 5 ] && [ "$4" -ge 0 ] 2>/dev/null || {
-			printf '%s not read\n' "$_f"
+			# Absent only when that is why the lookup failed.
+			/usr/bin/perl -e 'exit(lstat($ARGV[0]) || !$!{ENOENT})' "$_f" && _s=absent || _s="not read"
+			printf '%s %s\n' "$_f" "$_s"
 			continue
 		}
 		printf '%s %s %s %s bytes, flags %s, sha256 %s\n' "$_f" "$1" "$2" "$3" "$(($4 & -33))" "${_h%% *}"
@@ -389,7 +388,16 @@ deny_files() {
 			NR == 1 { n = split($0, w, ","); for (i = 1; i <= n; i++) if (w[i] != "-") print "flag " w[i]; next }
 			NR == 2 { next }
 			sub(/^\t/, "") { sub(/\t[^\t]*$/, ""); print "attribute " $0; next }
-			{ sub(/^ */, ""); print "access " $0 }' | LC_ALL=C tr -c ' -~\n' '?' | LC_ALL=C sort | sed "s|^|$_f |"
+			{ sub(/^ */, ""); print "access " $0 }' | while IFS= read -r _l; do
+			case $_l in
+			'attribute com.apple.provenance') ;;
+			attribute*)
+				_v=$(xattr -px "${_l#attribute }" "$_f") && _l="$_l $(printf %s "$_v" | /usr/bin/perl -MDigest::SHA=sha256_hex -e '
+					$_ = pack "H*", join "", map { split } <STDIN>; print length($_), " bytes, sha256 ", sha256_hex($_)')" || _l="$_l not read"
+				;;
+			esac
+			printf '%s\n' "$_l"
+		done | LC_ALL=C tr -c ' -~\n' '?' | LC_ALL=C sort | sed "s|^|$_f |"
 	done
 }
 
@@ -398,6 +406,10 @@ deny_files() {
 # changes them in a file that is written (why: DenyFiles, test_mac_runner.py).
 same_lists() { # <before> <after>
 	_bad=0
+	grep -q . "$1" && grep -q . "$2" || {
+		echo "diff: a list is empty"
+		return 1
+	}
 	cmp -s "$1" "$2" || diff "$1" "$2" | LC_ALL=C awk '
 		!/^[<>] / { next }
 		{ seen = 1; what = substr($0, length($1 $2) + 3) }
@@ -408,7 +420,7 @@ same_lists() { # <before> <after>
 		{ print "diff " $0; bad = 1 }
 		END { exit (bad || !seen) }' || _bad=1
 	# Not read twice is not the same.
-	grep -hE '^/[^ ]+ not read$' "$1" "$2" && _bad=1
+	grep -hE '^/.* not read$' "$1" "$2" && _bad=1
 	return "$_bad"
 }
 
@@ -1041,7 +1053,9 @@ cat >"$t/g2a-bridge" <<'DERM_EOF'
 # "g2a-bridge-result" prints:
 #   1. checks before anything is fetched: root's pin, SIP enabled, no test
 #      switch file (/private/etc/derm/test-bridge-walls-off: this step never
-#      writes it, and stops if it is there), no derm installed, no run going;
+#      writes it, and stops if it is there), no derm installed, nothing of an
+#      earlier run in derm-runner's home, no run going, and a /usr/bin/python3
+#      that runs, as root and as derm-runner;
 #   2. the inventory before (the runner's, and derm's places);
 #   3. the artifact, fetched over HTTPS with root's read token if Tony put
 #      one there (GitHub answers 401 with none), checked against the pin's
@@ -1089,6 +1103,8 @@ DERM_SSHD=/private/etc/ssh/sshd_config.d/100-derm.conf
 DERM_DIRS="/usr/local/lib/derm /private/etc/derm /private/var/lib/derm"
 PERSON=derm-runner
 AUDIT_PERL=/usr/bin/perl
+PYTHON=/usr/bin/python3
+PYTHON_LIMIT=120
 TCC_DB="/Library/Application Support/com.apple.TCC/TCC.db"
 TM_PLIST=/Library/Preferences/com.apple.TimeMachine.plist
 SPACE=/Users
@@ -1101,10 +1117,21 @@ PATH=/usr/bin:/bin:/usr/sbin:/sbin
 export PATH LC_ALL=C
 umask 022
 
+# First of all out of the folder it was started in: by hand a person's own, as a
+# home is, and over SSH derm-runner's. The accounts may read neither, nor
+# derm-runner the first, and a program that is started there as one of them cannot
+# tell where it is: a shell says so in the middle of an answer, cp and python3 end
+# (job 158420536004, macOS 27.0.1). / is a folder that every user may read, where
+# only root could plant a module for python3, and that is there to the end; launchd
+# starts its jobs there too. sudo, launchctl and sandbox-exec are given whole paths,
+# and each chat is started in its own project's folder.
+case $0 in /*) me=$0 ;; *) me=$PWD/$0 ;; esac
+cd / || exit 1
+
 say() { printf 'g2a-bridge: %s\n' "$*"; }
-refuse() {
-	say "refused: $*; nothing fetched, installed or changed"
-	[ -n "${OUT:-}" ] && why="refused: $*"
+refuse() { # before the fetch only; in the work it is the record's last line
+	why="refused: $*; nothing fetched, installed or changed"
+	say "$why"
 	exit 64
 }
 
@@ -1169,6 +1196,53 @@ FDA_CHECK='
 	my $fda = $said[0] eq "opened" ? "yes" : $said[1] eq "refused" ? "no" : "unknown";
 	print "fda=$fda (TCC.db $said[0], com.apple.TimeMachine.plist $said[1])\n"'
 full_disk() { /usr/bin/perl -e "$FDA_CHECK" "$TCC_DB" "$TM_PLIST" 2>/dev/null; }
+
+# Whether python3 runs, as root and as derm-runner: the tests call it as each. It
+# is Apple's stub for the one in the developer tools, and runs no Python when there
+# are none, or when nobody has accepted their licence since an Xcode update. So it
+# is asked for its version, from /, which both can read, and in the session that the
+# tests get. xcode-select goes first: with no tools the stub asks for them on the
+# screen. A user's first call looks for the real one, which takes some seconds. -B:
+# it leaves no compiled file in a home.
+python_runs() {
+	for u in root "$PERSON"; do
+		set -- /usr/bin/env -i PATH="$PATH" LC_ALL=C
+		[ "$u" = root ] || set -- "$@" sudo -n -H -u "$u"
+		said=$("$@" xcode-select -p </dev/null 2>&1) &&
+			said=$(lim "$PYTHON_LIMIT" "$@" "$PYTHON" -I -B -c 'import sys; print("version=%d.%d.%d" % sys.version_info[:3])' </dev/null 2>&1)
+		rc=$?
+		v=$(printf '%s\n' "$said" | sed -n 's/^version=\([0-9.]*\)$/\1/p')
+		if [ "$rc" != 0 ] || [ -z "$v" ]; then
+			said=$(printf '%s' "$said" | tr -s '[:cntrl:] ' ' ' | sed 's/^ //' | cut -c1-400)
+			refuse "$PYTHON does not run as $u: exit $rc, $said (after an Xcode update: sudo xcodebuild -license; with no developer tools: xcode-select --install)"
+		fi
+		log "$PYTHON as $u: $v"
+	done
+}
+
+# Whether a run is going: the lock names its process, $p.
+run_going() {
+	p=$(cat "$LOCK/pid" 2>/dev/null)
+	case $p in '' | *[!0-9]*) return 1 ;; esac
+	kill -0 "$p" 2>/dev/null
+}
+
+# What a run that was killed may have left, and this one would take for its own:
+# derm's state in derm-runner's home, where a policy answers a hook in the place of
+# the tests' approver and an old socket passes for the new daemon's; the tests' own
+# link, at which they stop; a daemon that still answers. In CI that home is always
+# new. Section 6 takes out what its own run made; an earlier one's goes by hand.
+nothing_earlier() {
+	ph=$(dscl_read "/Users/$PERSON" NFSHomeDirectory)
+	case $ph in /?*) ;; *) refuse "no home of $PERSON's" ;; esac
+	left=""
+	for d in "$ph/.derm" "$ph/.config/derm" "$ph/Library/Application Support/derm" "$TMPTOP/derm-m15"; do
+		{ [ -e "$d" ] || [ -L "$d" ]; } && left="$left '$d'"
+	done
+	[ -z "$left" ] || refuse "an earlier run left$left, and this one would use it (to take it out: sudo rm -rf$left)"
+	p=$(pgrep -u "$PERSON" -x derm-daemon 2>&1)
+	[ $? = 1 ] || refuse "derm-daemon still runs as $PERSON, from an earlier run ($(printf '%s' "$p" | tr '\n' ' ')), and would answer in the new one's place (to end it: sudo pkill -u $PERSON -x derm-daemon)"
+}
 
 # open_session <command> [args]: runs the command in a new audit session, and
 # a process session, of its own. The audit user is derm-runner's and can be
@@ -1276,10 +1350,13 @@ if [ "$#" = 0 ]; then
 	tok=""
 	sip_on || refuse "SIP is not enabled (csrutil status: $(csrutil status 2>&1 | sed -n 1p)); line 6 counts only with SIP on"
 	{ [ -e "$SWITCH" ] || [ -L "$SWITCH" ]; } && refuse "the test build's switch file $SWITCH is there; this step never runs with it (lane_2_g2a_code.md N2)"
+	# First, so that nothing of a run that is going is taken for an earlier one's.
+	run_going && refuse "a run is going (process $p); ask for g2a-bridge-result"
 	for d in $DERM_DIRS; do
 		{ [ -e "$d" ] || [ -L "$d" ]; } && refuse "$d is there: derm is installed on this Mac, and this step starts from none"
 	done
 	pu=$(id -u "$PERSON" 2>/dev/null) || refuse "no user $PERSON"
+	nothing_earlier
 	# Who started it: the kernel's word, no variable a caller could set.
 	au=$(audit_user)
 	case $au in
@@ -1288,17 +1365,12 @@ if [ "$#" = 0 ]; then
 	*) hand=yes && by_hand ;;
 	esac
 	if ! mkdir "$LOCK" 2>/dev/null; then
-		p=$(cat "$LOCK/pid" 2>/dev/null)
-		case $p in '' | *[!0-9]*) p="" ;; esac
-		if [ -n "$p" ] && kill -0 "$p" 2>/dev/null; then
-			refuse "a run is going (process $p); ask for g2a-bridge-result"
-		fi
+		run_going && refuse "a run is going (process $p); ask for g2a-bridge-result"
 		rm -f "$LOCK/pid" && rmdir "$LOCK" && mkdir "$LOCK" || refuse "$LOCK is left and cannot be cleared"
 		say "a run that stopped without its end left $LOCK; cleared"
 	fi
 	# 2. The work in its own session, from a copy outside the runner's folder.
-	t=$(mktemp "$TMPTOP/derm-g2a-bridge.XXXXXX") || { rmdir "$LOCK"; refuse "mktemp"; }
-	cat "$0" >"$t" && chmod 0700 "$t"
+	t=$(mktemp "$TMPTOP/derm-g2a-bridge.XXXXXX") && cat "$me" >"$t" && chmod 0700 "$t" || { rm -f "$t"; rmdir "$LOCK"; refuse "no copy of this step for the work ($me)"; }
 	rm -f "$RESULT" "$RESULT.part"
 	if [ "$hand" = yes ]; then
 		open_session /bin/sh "$t" --finish </dev/null >/dev/null 2>&1 &
@@ -1371,6 +1443,7 @@ log "pin: repo $pin_repo, commit $pin_commit, artifact $pin_artifact, $pin_bytes
 log "SIP: $(csrutil status 2>&1 | sed -n 1p)"
 sip_on || { why="SIP is not enabled"; exit 1; }
 { [ -e "$SWITCH" ] || [ -L "$SWITCH" ]; } && { why="the switch file is there"; exit 1; }
+python_runs
 before=$(derm_inventory)
 log "inventory before: sha256 $(printf '%s\n' "$before" | shasum -a 256 | awk '{print $1}')"
 PH=$(dscl_read "/Users/$PERSON" NFSHomeDirectory)
@@ -1490,10 +1563,9 @@ if [ "$home_before" != "$home_after" ]; then
 fi
 after=$(derm_inventory)
 same=no
-printf '%s\n' "$before" >"$W/i.a"
-printf '%s\n' "$after" >"$W/i.b"
-same_lists "$W/i.a" "$W/i.b" >"$W/i.d" && same=yes
+printf '%s\n' "$before" >"$W/i.a" && printf '%s\n' "$after" >"$W/i.b" && same_lists "$W/i.a" "$W/i.b" >"$W/i.d" && same=yes
 head -n 80 "$W/i.d" >>"$OUT"
+[ "$same" = yes ] || [ -s "$W/i.d" ] || log "diff: the two lists could not be written down and compared"
 np=${counts% *} nf=${counts#* }
 # Review F1: the tests' verdict and the inventory, apart; PASS needs both.
 if [ "$trc" = 0 ] && [ "$nf" = 0 ] && [ "$np" -gt 0 ] 2>/dev/null; then
@@ -1841,19 +1913,18 @@ inventory() {
 
 # Cron's and at's deny files, given by path: for each a line with its mode,
 # owner, group, size, flags and sha256, then one for every flag, extended
-# attribute (its name alone) and entry of its access list. The flags' number is
-# there for those that have no name, less the 32 of compressed.
+# attribute (its size and sha256) and entry of its access list. The flags' number
+# is there for those that have no name, less the 32 of compressed; the attribute
+# that same_lists lets off goes by its name alone.
 deny_files() {
 	for _f in "$@"; do
-		if [ ! -e "$_f" ] && [ ! -L "$_f" ]; then
-			printf '%s absent\n' "$_f"
-			continue
-		fi
-		_s=$(stat -f '%Sp %Su:%Sg %z %f %Sf' "$_f") && _h=$(shasum -a 256 <"$_f") && _x=$(ls -lde@ "$_f") || _s=""
+		{ _s=$(stat -f '%Sp %Su:%Sg %z %f %Sf' "$_f") && _h=$(shasum -a 256 <"$_f") && _x=$(ls -lde@ "$_f"); } 2>/dev/null || _s=""
 		# shellcheck disable=SC2086 # stat's five words, on purpose
 		set -- $_s
 		[ $# = 5 ] && [ "$4" -ge 0 ] 2>/dev/null || {
-			printf '%s not read\n' "$_f"
+			# Absent only when that is why the lookup failed.
+			/usr/bin/perl -e 'exit(lstat($ARGV[0]) || !$!{ENOENT})' "$_f" && _s=absent || _s="not read"
+			printf '%s %s\n' "$_f" "$_s"
 			continue
 		}
 		printf '%s %s %s %s bytes, flags %s, sha256 %s\n' "$_f" "$1" "$2" "$3" "$(($4 & -33))" "${_h%% *}"
@@ -1862,7 +1933,16 @@ deny_files() {
 			NR == 1 { n = split($0, w, ","); for (i = 1; i <= n; i++) if (w[i] != "-") print "flag " w[i]; next }
 			NR == 2 { next }
 			sub(/^\t/, "") { sub(/\t[^\t]*$/, ""); print "attribute " $0; next }
-			{ sub(/^ */, ""); print "access " $0 }' | LC_ALL=C tr -c ' -~\n' '?' | LC_ALL=C sort | sed "s|^|$_f |"
+			{ sub(/^ */, ""); print "access " $0 }' | while IFS= read -r _l; do
+			case $_l in
+			'attribute com.apple.provenance') ;;
+			attribute*)
+				_v=$(xattr -px "${_l#attribute }" "$_f") && _l="$_l $(printf %s "$_v" | /usr/bin/perl -MDigest::SHA=sha256_hex -e '
+					$_ = pack "H*", join "", map { split } <STDIN>; print length($_), " bytes, sha256 ", sha256_hex($_)')" || _l="$_l not read"
+				;;
+			esac
+			printf '%s\n' "$_l"
+		done | LC_ALL=C tr -c ' -~\n' '?' | LC_ALL=C sort | sed "s|^|$_f |"
 	done
 }
 
@@ -1871,6 +1951,10 @@ deny_files() {
 # changes them in a file that is written (why: DenyFiles, test_mac_runner.py).
 same_lists() { # <before> <after>
 	_bad=0
+	grep -q . "$1" && grep -q . "$2" || {
+		echo "diff: a list is empty"
+		return 1
+	}
 	cmp -s "$1" "$2" || diff "$1" "$2" | LC_ALL=C awk '
 		!/^[<>] / { next }
 		{ seen = 1; what = substr($0, length($1 $2) + 3) }
@@ -1881,7 +1965,7 @@ same_lists() { # <before> <after>
 		{ print "diff " $0; bad = 1 }
 		END { exit (bad || !seen) }' || _bad=1
 	# Not read twice is not the same.
-	grep -hE '^/[^ ]+ not read$' "$1" "$2" && _bad=1
+	grep -hE '^/.* not read$' "$1" "$2" && _bad=1
 	return "$_bad"
 }
 DERM_EOF

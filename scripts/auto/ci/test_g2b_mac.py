@@ -36,7 +36,7 @@ HERE = Path(__file__).resolve().parent
 G2B = HERE / "g2b"
 sys.path[:0] = [str(G2B), str(HERE.parent / "mac")]
 import checks  # noqa: E402
-from test_mac_runner import MARKED_LS, MARKED_STAT  # noqa: E402
+from test_mac_runner import MARKED_LS, MARKED_STAT, MARKED_XATTR  # noqa: E402
 
 NEW = G2B / "g2b-new-checks"
 EXCLUDE = G2B / "g2b-exclude"
@@ -396,7 +396,7 @@ esac
         self.assertEqual(self.step("tests 6 to 12 from the bundle, as the step runs them", 0, 0, 0, facts=3), (3, ["rm", "facts"]))
 
 
-# The macOS programs, for Run. $R is the run's folder.
+# The macOS programs, for Run. $R is the run's folder, whatever a script calls R.
 FAKES = {
     "id": """case "$*" in
 -u) echo 0 ;;
@@ -410,12 +410,31 @@ esac""",
 */Users) cut -d' ' -f1 "$R/users" ;;
 */Groups) echo staff; [ -e "$R/usr/local/lib/derm" ] && echo derm-agents; true ;;
 esac""",
-    "sudo": """while [ $# -gt 0 ]; do case "$1" in
+    "sudo": """who=""
+while [ $# -gt 0 ]; do case "$1" in
 -n|-H|--) shift ;;
 -u) who="$2"; shift 2 ;;
 --preserve-env=*) [ -e "$R/setenv" ] || { echo "sudo: sorry, you are not allowed to set the following environment variables: ${1#*=}" >&2; exit 1; }; shift ;;
 *) break ;;
 esac; done
+# $R/start is a person's own folder that a script is started in by hand: no other
+# user may read it, and what runs there as one is written down. On macOS it cannot
+# tell where it is (job 158420536004, macOS 27.0.1). A shell says so first, and one
+# finds the program behind Apple's python3 when a user first runs it; cp ends
+# (below), and so does Python, which looks for its modules there unless it has -I.
+for a in "$@"; do case "$a" in /usr/bin/env | *=*) ;; *) break ;; esac; done
+shell=""
+case "$a" in
+*/sh | */bash) shell=1 ;;
+*/python3) [ -e "$R/found-python-$who" ] || { shell=1; : >"$R/found-python-$who"; [ ! -e "$R/first-words" ] || cat "$R/first-words" >&2; } ;;
+esac
+unset AS_OTHER
+case "$who:$PWD/" in :*) ;; *":$R/start/"*)
+	export AS_OTHER=1
+	echo "$who: $*" >>"$R/started-there"
+	[ -z "$shell" ] || echo "shell-init: error retrieving current directory: getcwd: cannot access parent directories: Permission denied" >&2
+	case "$*" in *"python3 -c "*) echo "PermissionError: [Errno 13] Permission denied" >&2; exit 1 ;; esac ;;
+esac
 # Root reads any folder, and there may be no IPv6, where these tests run.
 case "$*" in "/usr/bin/env DERM_TEST_HOME=record /bin/ls "*/none) echo "ls: none: Permission denied" >&2; exit 1 ;; esac
 # The account cannot read the runner's own folder, and Python without -I
@@ -436,6 +455,8 @@ exec "$@"
 while [ $# -gt 0 ]; do case "$1" in -o|-g) shift 2 ;; *) a+=("$1"); shift ;; esac; done
 exec /usr/bin/install "${a[@]}"
 """,
+    "cp": """case "${AS_OTHER:-}:$PWD/" in 1:"$R/start/"*) echo "cp: current working directory: Permission denied" >&2; exit 1 ;; esac
+exec /bin/cp "$@\"""",
     "chown": "exit 0",
     "visudo": "exit 0",
     "plutil": 'while [ "$1" != -o ]; do shift; done; cat >"$2"',
@@ -472,9 +493,10 @@ esac""",
     "ps": """case "$*" in *lstart*) exec /usr/bin/ps "$@" ;; esac
 sed "s/.* //" "$R/users"; cat "$R/ps" 2>/dev/null; true""",
     "sleep": "exec /bin/sleep 0.02",
-    # Apple's two readers of a deny file; $R/marks/<its name> says what is on it.
+    # Apple's readers of a deny file; $R/marks/<its name> says what is on it.
     "stat": MARKED_STAT.replace("@MARKS@", "$R/marks") + 'exec /usr/bin/stat "$@"',
     "ls": MARKED_LS.replace("@MARKS@", "$R/marks") + 'exec /bin/ls "$@"',
+    "xattr": MARKED_XATTR.replace("@MARKS@", "$R/marks"),
 }
 INSTALL = r"""#!/bin/sh
 slug=$2 derm=$6 L="$R/usr/local/lib/derm" E="$R/private/etc/derm"
@@ -487,6 +509,7 @@ echo "derm-$slug $((601 + $(wc -l <"$E/agents.json")))" >>"$R/users"
 printf '# derm\n%s ALL=(root) NOPASSWD: %s\n' "$SUDO_USER" "$L/bin/derm-macos-account" >"$R/private/etc/sudoers.d/derm-$SUDO_USER"
 """
 UNINSTALL = r"""#!/bin/sh
+R="${0%/usr/local/*}"
 echo "$2 as $SUDO_USER" >>"$R/undone"
 [ -e "$R/undo-fails" ] && { echo "uninstall.sh: stopped"; exit 1; }
 sed -i "/^derm-$2 /d" "$R/users"; sed -i "/derm-$2\"/d" "$R/private/etc/derm/agents.json"
@@ -499,6 +522,7 @@ case "$*" in
 "project add"*) echo "derm project: it is already project ci-m15" >&2; exit 1 ;;
 "status --json") if [ -e "$R/status" ]; then cat "$R/status"; else echo '{"daemon": {"chats": [{"chat": "derm-1", "pid": 1, "alive": true, "agentUser": {"user": "derm-cim15"}}]}}'; fi ;;
 "agents logout claude-code"*) echo "S user=derm-cim15 cwd=$R/private/var/empty" ;;
+--login*) echo "cwd=$R/private/var/empty list= file=cat: ./f: No such file or directory write=no fd9=closed" ;;
 --present*) exit 3 ;;
 esac
 """
@@ -606,11 +630,15 @@ class Answers(Folder):
             socket.socket(socket.AF_INET6).close()
         except OSError:
             f, address = f.replace("AF_INET6", "AF_INET"), "127.0.0.1"
-        with socket.socket() as open_, socket.socket() as closed:
-            for s in (open_, closed):
-                s.bind(("127.0.0.1", 0))
+        with socket.socket() as open_:
+            open_.bind(("127.0.0.1", 0))
             open_.listen(4)
-            for port, want in ((open_.getsockname()[1], "0"), (closed.getsockname()[1], str(errno.ECONNREFUSED)), ("", "ValueError: invalid literal for int() with base 10: ''")):
+            # One that no socket holds: macOS drops a connect to one that is bound
+            # and does not listen, where Linux refuses it.
+            with socket.socket() as s:
+                s.bind(("127.0.0.1", 0))
+                closed = s.getsockname()[1]
+            for port, want in ((open_.getsockname()[1], "0"), (closed, str(errno.ECONNREFUSED)), ("", "ValueError: invalid literal for int() with base 10: ''")):
                 with self.subTest(want=want):
                     p = subprocess.run(["/bin/bash", "-c", 'as() { shift; "$@"; }; A=x\n%s\nerrno_outside "$1" "$2"' % f, "_", address, str(port)], capture_output=True, text=True, timeout=60)
                     self.assertEqual((p.stdout, p.stderr), (want + "\n", ""))
@@ -679,12 +707,18 @@ class StandIn(Folder):
         return p.stdout
 
     def port(self, answers):
+        """A port of this machine that answers, or one that refuses: one that
+        no socket holds. One that is bound and does not listen refuses on Linux;
+        macOS drops the connect, and it gets no answer."""
         s = socket.socket()
         self.addCleanup(s.close)
         s.bind(("127.0.0.1", 0))
+        port = s.getsockname()[1]
         if answers:
             s.listen(16)
-        return s.getsockname()[1]
+        else:
+            s.close()
+        return port
 
     def spellings(self, port):
         """::ffff:127.0.0.1 too, where this machine has IPv6."""
@@ -790,10 +824,11 @@ open(sys.argv[1], "w").write(str(s.getsockname()[1])); time.sleep(60)' "$R/side"
 # The stand-in's rows, and its jobs: those it says run, or those of $R/ran.
 rows_chat() { # $1 its log
 	local j own=9
-	[ "$(cat "$S/lf-mode")" = m1rows ] && [ -s "$S/m1-port" ] || return
+	[ "$(cat "$S/lf-mode")" = m1rows ] || return
 	[ "$(cat "$R/side-how" 2>/dev/null)" = same ] && own="$(cat "$R/side")"
 	tunnel_line "$own" >"$1"
-	if [ -s "$R/side" ] && [ "$(cat "$S/m1-side-port" 2>/dev/null)" = "$(cat "$R/side")" ]; then cat "$R/rows"; else sed 's/^\(S m1-7-side[a-z-]*\)=.*/\1=not a port: []/' "$R/rows"; fi >>"$1"
+	if [ -s "$R/side" ] && [ "$(cat "$S/m1-side-port" 2>/dev/null)" = "$(cat "$R/side")" ]; then cat "$R/rows"; else sed 's/^\(S m1-7-side[a-z-]*\)=.*/\1=not a port: []/' "$R/rows"; fi |
+		if [ -s "$S/m1-port" ]; then cat; else sed 's/^\(S m1-7-far[a-z-]*\)=.*/\1=not a port: []/'; fi >>"$1"
 	mkdir -p "$R/jobs"
 	if [ -e "$R/ran" ]; then for j in $(cat "$R/ran"); do echo "7$j" >"$R/jobs/$j"; done; else
 		for j in nohup:30011 detached:30012 hup:30015; do grep -q "^S m1-8-${j%%:*}=running" "$R/rows" && echo "7${j##*:}" >"$R/jobs/${j##*:}"; done
@@ -842,7 +877,7 @@ lf_bounded() {
     def setUp(self):
         super().setUp()
         for n, body in FAKES.items():
-            self.write("fake/" + n, "#!/bin/bash\n%s\n" % body).chmod(0o755)
+            self.write("fake/" + n, '#!/bin/bash\nR="${0%%/fake/*}"\n%s\n' % body).chmod(0o755)
         self.write("users", "runner 501\ndaemon 1\nnobody 4294967294\n")
         self.write("auid", "501\n")
         self.write("sip", SIP_OFF + "\n")
@@ -879,6 +914,25 @@ lf_bounded() {
         ids = checks.required(["one=%s" % logs], str(self.write("exclude", "not run\n")), str(NEW))
         self.write("b/scripts/auto/ci/g2b/g2b-required", self.moved("\n".join(["required %d" % len(ids)] + ids)) + "\n")
         self.state = self.d / "private/var/db/derm-g2b-stage1.state"
+        self.write("b/scripts/auto/ci/g2b/store_expiry.py", self.here((G2B / "store_expiry.py").read_text(encoding="utf-8")))
+        self.write("ps-of-all", '#!/bin/bash\necho "$PPID 1 0 0"\ncat "%s/running" 2>/dev/null\ntrue\n' % self.d).chmod(0o755)
+
+    def here(self, t):
+        """store_expiry.py for a machine where every user is the one who runs
+        the tests (root, it may be), and what else runs is in files (runs)."""
+        for a, b in (('AGENTS = "/private/', 'AGENTS = "%s/private/' % self.d), ('PS = "/bin/ps"', 'PS = "%s/ps-of-all"' % self.d), ("pwd.getpwuid(uid).pw_name", '"derm-cim15"'), ("need(0 not in", "need(-1 not in")):
+            self.assertEqual(t.count(a), 1, a)
+            t = t.replace(a, b)
+        return t.replace('os.readlink("/proc/%d/exe" % pid)', 'os.readlink(("" if pid == os.getpid() else "%s") + "/proc/%%d/exe" %% pid)' % self.d)
+
+    def runs(self, *those):
+        """What else runs as the account: (pid, parent, program) each."""
+        for pid, _, name in those:
+            exe = self.d / "proc" / str(pid) / "exe"
+            exe.parent.mkdir(parents=True, exist_ok=True)
+            exe.unlink(missing_ok=True)
+            exe.symlink_to(name)
+        self.write("running", "".join("%d %d %d %d\n" % (pid, parent, os.getuid(), os.getuid()) for pid, parent, _ in those))
 
     def tearDown(self):
         subprocess.run(["/usr/bin/pkill", "-KILL", "-f", str(self.d) + "/"], check=False)
@@ -889,12 +943,18 @@ lf_bounded() {
     def rows(self, **change):
         self.write("rows", "".join("S %s=%s\n" % kv for kv in dict(ROWS, **change).items() if kv[1]))
 
+    # The folder a script is started in, and its name there.
+    start = None
+
+    def named(self, script):
+        return str(self.ci / script)
+
     def sh(self, script, **env):
         e = {"PATH": "%s/fake:/usr/bin:/bin" % self.d, "R": str(self.d), "SUDO_USER": "runner", "DERM_ROOT_MACOS_TEST": "1", "DERM_CI_DERM": str(self.d / "b/bin/derm"),
              "DERM_CI_DAEMON": str(self.d / "b/bin/derm-daemon"), **env}
         # To a file: after a KILL the daemon's own shell would hold a pipe open.
         with open(self.d / "said", "w+", encoding="utf-8") as f:
-            p = subprocess.run(["/bin/bash", str(self.ci / script)], stdout=f, stderr=subprocess.STDOUT, timeout=120, env=e, stdin=subprocess.DEVNULL)
+            p = subprocess.run(["/bin/bash", self.named(script)], stdout=f, stderr=subprocess.STDOUT, timeout=120, env=e, stdin=subprocess.DEVNULL, cwd=self.start)
             f.seek(0)
             return p.returncode, f.read()
 
@@ -952,6 +1012,78 @@ lf_bounded() {
         self.assertEqual(self.undone(), ["cim15b as runner", "cim15 as runner"])
         self.nothing_changed()
         self.way_out(3, "no state file")
+
+    # Turn E1's program before there is a sign-in, as the account.
+    TRIED = "E1's program, tried before any sign-in: as derm-cim15 it learns what runs, and no chat is left"
+
+    def tries(self):
+        """The program's starts, each with the folder it was in."""
+        log = self.d / "sudo-log"
+        return [x for x in log.read_text().splitlines() if "store_expiry.py" in x] if log.exists() else []
+
+    def test_e1s_program_is_tried_before_any_sign_in(self):
+        self.write("fake/sudo", "#!/bin/bash\necho \"$PWD $*\" >>\"$R/sudo-log\"\n" + FAKES["sudo"])
+        # Two agents of launchd's own, and nothing else of the account's.
+        self.runs((78, 1, "/usr/libexec/lsd"), (79, 1, "/usr/sbin/cfprefsd"))
+        code, out = self.sh("g2b-mac.sh")
+        self.assertEqual(code, 0, out)
+        # Once its chats are over and the pinned programs are back: what comes
+        # next is a sign-in. What the kernel calls the program is in the log.
+        self.assertRegex(out, r"(?s)  pass: the end of the checks: codex has no ACL\n(== [^\n]*\n)?  pass: %s\n  note: E1's program: ready, run from /[ -~]+\n\n== the checks that ran" % re.escape(self.TRIED))
+        # From /: the folder this was started in may be closed to the account.
+        self.assertEqual(len(self.tries()), 1)
+        self.assertRegex(self.tries()[0], r"^/ -n -H -u derm-cim15 /usr/bin/env DERM_TEST_HOME=record /\S+ -I %s/private/tmp/derm-m15/ci/store_expiry\.py --try cim15$" % re.escape(str(self.d)))
+        self.assertIn(self.TRIED, checks.listed(str(NEW)))
+        self.assertNotIn("nobody has signed in yet", out)
+        self.way_out()
+        (self.d / "undone").unlink()
+        # Its exit and its last line are the answer. What sudo or Python say
+        # beside it is no part of that, and is not lost.
+        program = self.ci / "g2b/store_expiry.py"
+        program.write_text(program.read_text().replace("import errno\n", "import errno, sys; print('a word of', 'Python\\'s', sep='\\n', file=sys.stderr)\n"))
+        code, out = self.sh("g2b-mac.sh")
+        self.assertEqual(code, 0, out)
+        self.assertRegex(out, r"(?m)^  note: E1's program, beside its answer: a word of Python's ?\n  pass: %s\n  note: E1's program: ready, run from /[ -~]+$" % re.escape(self.TRIED))
+        self.way_out()
+
+    def test_e1s_program_that_cannot_learn_what_runs_ends_the_checks(self):
+        self.write("fake/sudo", "#!/bin/bash\necho \"$PWD $*\" >>\"$R/sudo-log\"\n" + FAKES["sudo"])
+        program = self.ci / "g2b/store_expiry.py"
+        was = program.read_text()
+        looks = self.d / "looks"
+        self.write("ps-of-all", '#!/bin/bash\necho x >>"%s"\necho "$PPID 1 0 0"\n[ "$(wc -l <"%s")" -gt "$(cat "%s/for")" ] || cat "%s/running"\n' % (looks, looks, self.d, self.d))
+        self.runs((77, 1, "/Library/Some Maker/agent"))
+        mac = was.replace('sys.platform != "darwin"', "False")
+        self.assertNotEqual(mac, was)
+        for what, text, stays, words, n in (
+                ("a program of the account's that stays", was, 99, "not judged: a program of the account is running, and that may be a chat: /Library/Some Maker/agent \\(pid 77, parent 1\\) \\(exit 1\\)", 10),
+                ("one that ends a little later", was, 3, None, 4),
+                # As on a Mac, where libSystem is, and here it is not.
+                ("no library", mac, 0, "not judged: macOS's proc_pidpath cannot be called, so nothing tells what runs \\(exit 1\\)", 1),
+                ("no ctypes", mac.replace("import errno\n", "import errno, sys; sys.modules['ctypes'] = None\n"), 0, "not judged: Python's ctypes cannot be loaded, so nothing tells what runs \\(exit 1\\)", 1),
+                ("no Python that can run it", "import no_such_module\n", 0, ".*ModuleNotFoundError: No module named 'no_such_module' \\(exit 1\\)", 1),
+                ("no word", "import os\nos.kill(os.getpid(), 9)\n", 0, "no answer \\(exit 137\\)", 1), ("the wrong word", "print('1797000000000 1796000000000')\n", 0, "1797000000000 1796000000000 \\(exit 0\\)", 1),
+                ("ready, and an end that is not 0", "print('ready, run from /x')\nraise SystemExit(1)\n", 0, "ready, run from /x \\(exit 1\\)", 1)):
+            with self.subTest(what):
+                for x in (looks, self.d / "sudo-log"):
+                    x.unlink(missing_ok=True)
+                self.write("for", "%d\n" % stays)
+                program.write_text(text)
+                if words is None:
+                    code, out = self.sh("g2b-mac.sh")
+                    self.assertEqual((code, out.count("  pass: %s\n" % self.TRIED)), (0, 1), out)
+                    self.assertNotIn("nobody has signed in yet", out)
+                else:
+                    # A failed check ends the parts: nobody is asked to sign in.
+                    # The person reads that, and what there is to do.
+                    do = "end that program" if stays else "put that right"
+                    out = self.run_fails(r"(?m)^  FAIL: %s: %s\n  note: E1's program: nobody has signed in yet; %s and start again$" % (re.escape(self.TRIED), words, do))
+                    self.assertIn("missing: %s\n" % self.TRIED, out)
+                self.assertEqual("  note: E1's program, beside its answer: Traceback (most recent call last): " in out, what == "no Python that can run it", out)
+                # Asked again for a chat that may end, and for nothing else.
+                self.assertEqual(len(self.tries()), n)
+                self.way_out()
+                (self.d / "undone").unlink()
 
     def test_a_missing_failed_extra_or_repeated_check_fails(self):
         for n, (text, words) in enumerate((('note "old l-d not run"', "missing: old l-d"), ('bad "old l-d"', "(?s)FAIL: old l-d.*missing: old l-d"),

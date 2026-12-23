@@ -249,6 +249,9 @@ own_end() {
 }
 # Sourced (test_g2b_mac.py), the script stops here.
 [ "${BASH_SOURCE[0]}" = "$0" ] || return 0
+# Out of the folder it was started in, which the person and the accounts may not be
+# able to read (why: ../mac/steps/g2a-bridge).
+cd / || exit 1
 
 refuse() {
 	echo "g2b-mac: refused: $*; nothing was changed"
@@ -615,6 +618,32 @@ block bridges-gone
 install -o root -g wheel -m 0755 "$S/claude.real" "$LIB/bin/claude"
 install -o root -g wheel -m 0755 "$S/codex.real" "$LIB/bin/codex"
 harness_copies "the end of the checks"
+# What comes next may be a sign-in, for turn E1 among others. Its program asks
+# the kernel what runs, by Apple's Python and ctypes and as the account. If that
+# cannot work it is said here, and not after somebody signed in and five turns
+# were made. It opens and changes nothing. What a chat left may take a moment to
+# end, as in turns.sh, which starts it the same way.
+cp "$HERE/g2b/store_expiry.py" "$S/ci/" && chmod go=u-w "$S/ci/store_expiry.py"
+for _ in 1 2 3 4 5 6 7 8 9 10; do
+	out="$(cd / && as "$A" "$(/usr/bin/python3 -I -c 'import sys; print(sys.executable)')" -I "$S/ci/store_expiry.py" --try "$SLUG" 2>&1)"
+	code=$?
+	# Its answer is its exit and its last line.
+	said="$(printf '%s\n' "$out" | tail -1 | cut -c1-360)"
+	case "$said" in *"is running, and that may be a chat: "*) sleep 1 ;; *) break ;; esac
+done
+# What sudo or Python say beside that is no part of it.
+out="$(printf '%s\n' "$out" | sed '$d' | tr '\n' ' ' | cut -c1-360)"
+[ -z "$out" ] || note "E1's program, beside its answer: $out"
+id="E1's program, tried before any sign-in: as $A it learns what runs, and no chat is left"
+case "$code $said" in
+"0 ready, run from /"*) ok "$id" && note "E1's program: $said" ;;
+*)
+	bad "$id: ${said:-no answer} (exit $code)"
+	todo="put that right"
+	case "$said" in *"is running, and that may be a chat: "*) todo="end that program" ;; esac
+	note "E1's program: nobody has signed in yet; $todo and start again"
+	;;
+esac
 
 echo
 echo "== the checks that ran, against $REQUIRED"

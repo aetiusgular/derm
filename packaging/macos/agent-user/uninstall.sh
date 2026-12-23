@@ -40,8 +40,10 @@
 #      /private/etc/derm gone): refused if it is a link, removed if an older
 #      derm's root copy left it, and checked gone.
 # With derm's root copy or its records gone, there is no undo to run: this
-# changes nothing and prints what is left with the command that removes each.
-# An undo older than that order left a Mac like that when macOS refused it.
+# changes nothing and names what is left, with the command that removes it where
+# it is surely derm's. It ends with 0 only when it could read each place it looks
+# at (way_out) and nothing is there. An undo older than that order left a Mac
+# like that when macOS refused it.
 
 set -eu
 umask 022
@@ -65,6 +67,11 @@ VAR_DB=/private/var/db/derm
 SSHD_DROPIN=/private/etc/ssh/sshd_config.d/100-derm.conf
 CRON_DENY=/usr/lib/cron/cron.deny
 AT_DENY=/usr/lib/cron/at.deny
+CRON_TABS=/usr/lib/cron/tabs
+SUDOERS_D=/private/etc/sudoers.d
+PF_LABEL=io.github.aetiusgular.derm.agents-pf
+PF_PLIST=/Library/LaunchDaemons/$PF_LABEL.plist
+PF_ANCHOR=com.apple/derm-agents
 
 die() { echo "uninstall.sh: $*" >&2; exit 1; }
 say() { echo "== $*"; }
@@ -122,11 +129,32 @@ root_folders() {
 	done
 }
 
-# What an undo that cannot run again left, each thing with the command that
-# removes it, one a line. It only reads and prints; it ends this script. The
-# group goes after the last account, so while it is there an account may be:
-# then no command here takes one of its walls away.
+# One thing that is left: what it is, and the command that removes it, if one can.
+left() {
+	LEFT=1
+	if [ $# = 1 ]; then echo "$1."; else printf '%s:\n   sudo %s\n' "$1" "$2"; fi
+}
+
+# derm's names for its accounts, among the lines on stdin.
+derm_names() { grep -Ex 'derm-[a-z0-9-]{1,15}' | sort -u; }
+
+# One attribute of a user's record on this Mac, on one line.
+record() { dscl . -read "/Users/$1" "$2" 2>&1 | tr -s '[:space:]' ' '; }
+
+# The sudoers rule an install writes for the person $1 (apply.rs, sudoers_rule).
+sudoers_rule() {
+	echo "# derm (contract C5): $1 may start derm's root helper for an agent account. Undo: the derm uninstaller."
+	echo "$1 ALL=(root) NOPASSWD: $ROOT_HELPER"
+}
+
+# What an undo that cannot run again left. It only reads and prints; it ends this
+# script, with 0 only when it could read each place below and nothing is there.
+# A thing gets the command that removes it only where it is surely derm's;
+# anything else is named, to look at. The group goes after the last account, so
+# while it is there an account may be: then, and while a user may be an agent
+# account, no command here takes one of its walls away.
 way_out() {
+	LEFT=0
 	group="$(dscl . -read /Groups/derm-agents PrimaryGroupID 2>&1)" || true
 	case "$group" in
 	*eDSRecordNotFound*) ;;
@@ -137,35 +165,122 @@ way_out() {
 		exit 1
 		;;
 	esac
-	left=0
+	if ! users="$(dscl . -list /Users 2>&1)" || [ -z "$users" ]; then
+		echo "The users of this Mac could not be read, so an agent account may be there, and nothing here"
+		echo "takes one of its walls away: $users"
+		exit 1
+	fi
+	# A name in the list, or one that a directory server answers for.
+	is_user() { printf '%s\n' "$users" | grep -qxF "$1" || id -u "$1" >/dev/null 2>&1; }
+
+	# derm's mark is the account's RealName (contract C2). One that was changed
+	# still has an agent's home (C3), or the name this was asked for. Any other
+	# user of such a name is someone else's.
+	for name in $(printf '%s\n' "$users" | derm_names); do
+		slug="${name#derm-}"
+		mark="$(record "$name" RealName)"
+		home="$(record "$name" NFSHomeDirectory)"
+		case "${mark% }|${home% }" in
+		"RealName: derm agent $slug|"*)
+			left "$name, an agent account, is still a user of this Mac" "sysadminctl -deleteUser $name -secure" ;;
+		*"|NFSHomeDirectory: $VAR_LIB/agents/$slug")
+			left "$name may be an agent account: it has one's home, but its RealName is not \"derm agent $slug\". Look at it (dscl . -read /Users/$name)" ;;
+		*RealName*"|"*NFSHomeDirectory*) ;;
+		*) left "$name may be an agent account: its record could not be read (${mark% })" ;;
+		esac
+	done
+	if [ "$LEFT" = 0 ] && is_user "derm-$SLUG"; then
+		left "derm-$SLUG is a user, of this Mac or of a directory server, without derm's mark, so it may still be the agent account. Look at it (id derm-$SLUG)"
+	fi
+	if [ "$LEFT" = 1 ]; then
+		echo "No command here takes a wall away while it is there. Once it is gone, run this again: it"
+		echo "names the rest."
+		exit 1
+	fi
+
+	if ! there "$CRON_TABS"; then
+		:
+	elif tabs="$(ls -1 "$CRON_TABS" 2>&1)"; then
+		for name in $(printf '%s\n' "$tabs" | derm_names); do
+			if is_user "$name"; then continue; fi
+			left "$CRON_TABS/$name is the crontab of a name that is no user here now: an agent account that is gone, or a user of a directory server that does not answer. Look at it before you remove it"
+		done
+	else
+		left "$CRON_TABS could not be read, so the crontab of an account that is gone may be in it ($tabs)"
+	fi
 	for f in "$CRON_DENY" "$AT_DENY"; do
-		[ -f "$f" ] || continue
-		if ! cat "$f" >/dev/null; then
-			left=1
-			echo "$f could not be read (above): it may still name derm-$SLUG."
+		if there "$f.derm-tmp"; then
+			left "$f.derm-tmp, a new file that a stop left, is there" "rm $f.derm-tmp"
+		fi
+		there "$f" || continue
+		if [ -L "$f" ] || [ ! -f "$f" ]; then
+			left "$f is a link or a folder, which derm never makes. Look at it (ls -ld $f); take out any line derm-<slug> of an account that is gone"
 			continue
 		fi
-		for name in $(grep -Ex 'derm-[a-z0-9-]{1,15}' "$f" | sort -u); do
-			# A user of this Mac: not a line derm left.
-			if id -u "$name" >/dev/null 2>&1; then continue; fi
-			left=1
-			echo "$f names $name, an account that is gone:"
-			echo "   sudo sed -i '' '/^$name\$/d' $f"
+		if ! cat "$f" >/dev/null; then
+			left "$f could not be read (above): it may still name derm-$SLUG"
+			continue
+		fi
+		for name in $(derm_names <"$f"); do
+			if is_user "$name"; then
+				left "$f names $name, a user of this Mac without derm's mark. Look at it: that line may be its wall"
+			elif [ "$name" = "derm-$SLUG" ]; then
+				left "$f names $name, which is no user here" "sed -i '' '/^$name\$/d' $f"
+			else
+				left "$f names $name, which is no user here now: an agent account that is gone, or a user of a directory server that does not answer. If it was derm's, run this with --account ${name#derm-}"
+			fi
 		done
 	done
 	if there "$SSHD_DROPIN"; then
-		left=1
-		echo "$SSHD_DROPIN, derm's SSH rule, is there:"
-		echo "   sudo rm $SSHD_DROPIN"
+		left "$SSHD_DROPIN, derm's SSH rule, is there" "rm $SSHD_DROPIN"
 	fi
-	for f in "$VAR_LIB" "$VAR_DB" "$ETC_DERM" "$ROOT_LIB"; do
+	if said="$(launchctl print "system/$PF_LABEL" 2>&1)"; then
+		left "derm's LaunchDaemon is loaded" "launchctl bootout system/$PF_LABEL"
+	else
+		case "$said" in
+		*"Could not find service"*) ;; # launchd's words for one that is not loaded
+		*) left "launchctl could not be asked whether derm's LaunchDaemon is loaded ($said)" ;;
+		esac
+	fi
+	if there "$PF_PLIST"; then
+		left "$PF_PLIST, derm's LaunchDaemon, is there" "rm $PF_PLIST"
+	fi
+	# The rules, without pfctl's two lines on ALTQ. For an anchor that is not there
+	# it has its own words, whatever it exits with (EINVAL, xnu pf_ioctl.c:2964).
+	code=0
+	said="$(pfctl -a "$PF_ANCHOR" -s rules 2>&1)" || code=$?
+	said="$(printf '%s\n' "$said" | grep -v ALTQ)" || true
+	case "$code:$said" in
+	0: | *"pfctl: DIOCGETRULES: Invalid argument"*) ;;
+	[!0]* | *pfctl:*) left "pfctl could not be asked for derm's pf rules (exit $code: $said)" ;;
+	*) left "derm's pf rules are loaded" "pfctl -a $PF_ANCHOR -F all" ;;
+	esac
+	if there "$SUDOERS_D" && ! said="$(ls "$SUDOERS_D" 2>&1)"; then
+		left "$SUDOERS_D could not be read, so derm's sudoers rule may be in it ($said)"
+	fi
+	for f in "$SUDOERS_D"/derm-*; do
 		there "$f" || continue
-		left=1
-		echo "$f, a folder of derm's own, is there:"
-		echo "   sudo rm -fr $f"
+		shown="$(printf %s "$f" | LC_ALL=C tr -c 'A-Za-z0-9._/-' '?')"
+		if ! text="$(cat "$f")"; then
+			left "$shown could not be read (above): it may be derm's sudoers rule"
+			continue
+		fi
+		case "$text" in *"$ROOT_HELPER"*) ;; *) continue ;; esac # another program's
+		# derm's own is a file for a person's plain login name, and its whole text.
+		who="${f##*/derm-}"
+		case "$who" in root | [!a-z_]* | *[!a-z0-9_-]*) who="" ;; esac
+		if [ -n "$who" ] && [ "${#who}" -le 32 ] && [ ! -L "$f" ] && [ "$text" = "$(sudoers_rule "$who")" ]; then
+			left "$f, derm's sudoers rule, is there" "rm $f"
+		else
+			left "$shown names derm's root helper, but it is not the rule derm writes. Look at it, and take out only what is derm's"
+		fi
 	done
-	if [ "$left" = 0 ]; then
-		echo "Nothing of derm's agent accounts is left on this Mac."
+	for f in "$VAR_LIB" "$VAR_DB" "$ETC_DERM" "$ROOT_LIB"; do
+		if there "$f"; then left "$f, a folder of derm's own, is there" "rm -fr $f"; fi
+	done
+	if [ "$LEFT" = 0 ]; then
+		echo "Nothing of derm's agent accounts is left on this Mac: no account, group, crontab, deny line,"
+		echo "SSH or sudoers rule, LaunchDaemon, pf rule or folder."
 		exit 0
 	fi
 	echo "If one says \"Operation not permitted\": the file is locked (ls -lO shows uchg or schg; chflags"

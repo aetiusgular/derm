@@ -100,6 +100,20 @@ undo_one() { # $1 slug, $2 label
 	echo "  LEFT: $2 failed"
 	notes_of "$2" "$o"
 }
+# G2a line 2 (M1-5): the last account's undo takes the accounts' cron and at
+# lines and the SSH file out while derm's own program is there to ask macOS for
+# them. Asked once both undos have ended. What may not be looked up is not gone.
+undo_took_all() {
+	local f left=""
+	gone() { /usr/bin/perl -e 'exit(lstat($ARGV[0]) || !$!{ENOENT})' "$1"; }
+	for f in "$CRON/cron.deny" "$CRON/at.deny"; do
+		gone "$f" && continue
+		grep -qxE "$A|${A}b" "$f" 2>/dev/null
+		case $? in 0) left="$left $f" ;; 1) ;; *) left="$left $f (not read)" ;; esac
+	done
+	gone "$SSHD" || left="$left $SSHD"
+	[ -z "$left" ] && ok "the undo took the accounts' cron and at lines and derm's SSH file out (line 2)" || bad "after the undo derm's own is left in or at:$left"
+}
 # Fix round 3 (review L1): each path is there, not a link, a folder or a
 # regular file, root's (uid 0), with no group or world write bit, as
 # install.sh's check_one (contract C1's rule). The first that is not is
@@ -185,6 +199,10 @@ before_install() {
 # Sourced (scripts/auto/ci/test_bridge_mac.py), the script stops here:
 # functions only, no check run and nothing changed.
 [ "${BASH_SOURCE[0]}" = "$0" ] || return 0
+# Its own folder, by whatever name it was started, and then out of the one it was
+# started in, which the person and the accounts may not be able to read (why:
+# ../mac/steps/g2a-bridge).
+HERE="$(cd "$(dirname "$0")" && pwd)" && cd / || exit 2
 # derm's test-home guard (S-8): a debug derm in a Cargo build folder, or one
 # such a program started, stops unless DERM_TEST_HOME says which home is
 # meant. These checks mean the runner's real home: DERM_TEST_HOME=record. The
@@ -206,10 +224,10 @@ LIB=/usr/local/lib/derm SLUG=cim15 S=""
 SL=/private/tmp/derm-m15
 A=derm-$SLUG H=/private/var/lib/derm/agents/$SLUG
 for d in "$LIB" /private/etc/derm /private/var/lib/derm "$SL"; do { [ -e "$d" ] || [ -L "$d" ]; } && { echo "$d exists; this test starts from none" >&2; exit 2; }; done
-PKG="$(cd "$(dirname "$0")/../../.." && pwd)/packaging/macos/agent-user"
+PKG="$(cd "$HERE/../../.." && pwd)/packaging/macos/agent-user"
 # G2a line 4: CI's checked-in stand-ins (S5), and the root-only folder of the
 # pinned tarballs the workflow fetched once (C1).
-SA="$(cd "$(dirname "$0")" && pwd)/standin"
+SA="$HERE/standin"
 HCARGS=()
 [ -n "${DERM_CI_HARNESS_CACHE:-}" ] && HCARGS=(--harness-cache "$DERM_CI_HARNESS_CACHE")
 PH="$(dscl . -read "/Users/$P" NFSHomeDirectory | sed 's/^NFSHomeDirectory: //')"
@@ -253,9 +271,9 @@ echo "== one real account chat (M1-4)"
 TRIED_A=1
 sh "$PKG/install.sh" --account "$SLUG" --subscription CI --derm "$DERM_CI_DERM" ${HCARGS[@]+"${HCARGS[@]}"} --yes >"$S/install.out" 2>&1 || { bad "install.sh"; notes_of "install" "$S/install.out"; exit 1; }
 # Hangups ignored, and not by nohup: Apple's first leaves its console session, and
-# ends with 127 in the audit session of a run started by hand, which launchd does
-# not know. The daemon needs only the ignoring: it outlives this shell until the
-# clean-up ends it.
+# ends with 127 for a user whose session launchd does not know, as derm-runner is.
+# The daemon needs only the ignoring: it outlives this shell until the clean-up
+# ends it.
 as "$P" /bin/sh -c 'trap "" HUP; exec "$@"' _ "$DERM_CI_DAEMON" --foreground >"$S/log/daemon" 2>&1 </dev/null &
 DAEMON=1
 for _ in $(seq 1 50); do [ -S "$RUN/daemon.sock" ] && [ -f "$RUN/tap.endpoint" ] && break; sleep 0.2; done
@@ -291,9 +309,10 @@ echo "== G2a line 6: the daemon bridge"
 install -m 0644 "$SA/../daemon_client.py" "$S/daemon_client.py" || bad "could not copy daemon_client.py"
 DC() { as "$P" "$(command -v python3)" "$S/daemon_client.py" "$@"; }
 OTHER_CHAT=ci-other-p
-OTOK="$(DC mint "$RUN/daemon.sock" "$RUN/daemon.token" "$OTHER_CHAT" ffffffffffffffff 2>&1)"
+# The token alone: a user's first python3 looks for the real one, and may say so.
+OTOK="$(DC mint "$RUN/daemon.sock" "$RUN/daemon.token" "$OTHER_CHAT" ffffffffffffffff 2>"$S/log/mint")"
 printf '%s' "$OTHER_CHAT" >"$S/other-chat" && printf '%s' "$OTOK" >"$S/other-token" && chmod 0644 "$S/other-chat" "$S/other-token"
-[ "${#OTOK}" = 64 ] && ok "a chat of another project is registered (test 9's set-up)" || bad "token.mint: $OTOK"
+[ "${#OTOK}" = 64 ] && ok "a chat of another project is registered (test 9's set-up)" || bad "token.mint: $OTOK $(tail -n 3 "$S/log/mint" | tr '\n' ' ')"
 # Review M1: the other chat serves a screen, so a read reaches the
 # cross-project ask and not "serves no screen".
 PUT="$(DC screen "$RUN/daemon.sock" "$RUN/daemon.token" "$OTHER_CHAT" "derm-ci other project's screen" 2>&1)"
@@ -439,12 +458,7 @@ n="$(netstat -f unix -n 2>/dev/null | grep -c '/private/var/lib/derm/bridges')"
 [ "$n" = 0 ] && ok "no bridge socket is bound after the undo (test 12)" || bad "$n bridge sockets still listed by netstat"
 pkill -u "$P" -x derm-daemon; DAEMON=""
 for d in "$LIB" /private/etc/derm /private/var/lib/derm; do [ -e "$d" ] && bad "$d is left after the undo" || ok "no $d after the undo"; done
-# G2a line 2 (M1-5): the last undo takes these out while derm's own program is
-# there to ask macOS for them.
-left=""
-for d in "$CRON/cron.deny" "$CRON/at.deny"; do grep -qxE "$A|${A}b" "$d" 2>/dev/null && left="$left $d"; done
-{ [ -e "$SSHD" ] || [ -L "$SSHD" ]; } && left="$left $SSHD"
-[ -z "$left" ] && ok "the undo took the accounts' cron and at lines and derm's SSH file out (line 2)" || bad "after the undo derm's own is left in or at:$left"
+undo_took_all
 
 counts
 [ "$FAILED" = 0 ]

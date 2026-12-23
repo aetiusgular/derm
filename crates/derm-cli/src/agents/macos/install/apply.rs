@@ -322,6 +322,10 @@ fn run_steps(
             // Someone turned pf off, which drops every reference (V by run,
             // CI run 47683178483): there is nothing of derm's to release.
             done.notes.push("pf is off: no reference to release".into());
+        } else if step[0] == super::PFCTL && step[1] == "-X" && !pf_holds(host, &step[2]) {
+            // A run cut before it removed the token file gave it back already.
+            done.notes
+                .push("pf does not hold derm's reference: already released".into());
         } else if step[0] == TEST {
             done.failures.push(format!("{} is still there", step[3]));
         } else {
@@ -330,6 +334,12 @@ fn run_steps(
         }
     }
     all_gone
+}
+
+/// Whether pf holds the reference `token`; also when derm cannot read that.
+fn pf_holds(host: &mut dyn Host, token: &str) -> bool {
+    let r = run_words(host, &[super::PFCTL, "-s", "References"]);
+    r.code != 0 || super::walls::names_token(&r.out, token)
 }
 
 /// The commands that remove the file `path` and check that it is gone.
@@ -373,9 +383,22 @@ fn deny_text(host: &dyn Host, file: &str) -> Result<Option<String>, String> {
 
 /// Takes `names`' lines out of the cron and `at` deny files
 /// (`deny_file_text(.., false)`), every other line kept; a file not there
-/// is left alone.
+/// is left alone. With them goes the new file that a killed run left beside one
+/// ([`replace_file`]).
 fn take_deny_lines(host: &mut dyn Host, names: &[&str], done: &mut Undone) {
     for file in [CRON_DENY, AT_DENY] {
+        let new = new_file(file);
+        match host.lstat_checked(&new) {
+            Ok(None) => {}
+            Ok(Some(s)) if s.link || s.dir || s.uid != 0 => done.notes.push(format!(
+                "{new} is not a file of root's, so not derm's: left (look at it and remove it by hand)"
+            )),
+            Ok(Some(_)) => match take_file(host, &new) {
+                Ok(()) => done.notes.push(format!("{new}: removed")),
+                Err(e) => done.failures.push(e),
+            },
+            Err(e) => done.failures.push(e),
+        }
         let taken = match deny_text(host, file) {
             Ok(None) => {
                 done.notes.push(format!("{file}: not there"));
@@ -495,13 +518,8 @@ fn take_cron_jobs(host: &mut dyn Host, name: &str, uid: u32, done: &mut Undone) 
             }
             Ok(Some(_)) => {}
         }
-        let r = host.run(&[RM.to_string(), "-f".into(), path.clone()], None);
-        if r.code != 0 || !matches!(host.lstat_checked(&path), Ok(None)) {
-            done.failures.push(format!(
-                "{path} was not removed ({}): {}; {name}'s deny lines kept",
-                r.code,
-                r.out.trim()
-            ));
+        if let Err(e) = take_file(host, &path) {
+            done.failures.push(format!("{e}; {name}'s deny lines kept"));
             gone = false;
         } else {
             done.notes.push(format!("{path}: removed"));
@@ -510,17 +528,43 @@ fn take_cron_jobs(host: &mut dyn Host, name: &str, uid: u32, done: &mut Undone) 
     gone
 }
 
+/// Removes one file under `/usr/lib/cron` by `/bin/rm`, and reads that it is
+/// gone. The caller has looked at what is there. ([`run_steps`]' own check of
+/// the folders above does not fit: `/usr/lib/cron` is a link SIP protects.)
+fn take_file(host: &mut dyn Host, path: &str) -> Result<(), String> {
+    let r = run_words(host, &[RM, "-f", path]);
+    if r.code == 0 && matches!(host.lstat_checked(path), Ok(None)) {
+        return Ok(());
+    }
+    Err(format!(
+        "{path} was not removed ({}): {}",
+        r.code,
+        r.out.trim()
+    ))
+}
+
 /// Names the accounts in the cron and `at` deny files (contract C2 (2)),
-/// keeping every other line; a file not there is made with only them.
-pub(crate) fn write_deny_lines(host: &mut dyn Host, accounts: &[&str]) -> Result<(), String> {
+/// keeping every other line, and says which files name them. An absent
+/// `cron.deny` is made with only them. An absent `at.deny` stays absent: `at`
+/// is root's alone then (`super::cron`), and one made here would open it to
+/// everyone else.
+pub(crate) fn write_deny_lines(
+    host: &mut dyn Host,
+    accounts: &[&str],
+) -> Result<Vec<&'static str>, String> {
+    let mut named = Vec::new();
     for file in [CRON_DENY, AT_DENY] {
-        let old = deny_text(host, file)?.unwrap_or_default();
+        let old = match deny_text(host, file)? {
+            None if file == AT_DENY => continue,
+            old => old.unwrap_or_default(),
+        };
         let new = deny_file_text(&old, accounts, true)?;
         if new != old {
             host.rewrite(file, &new)?;
         }
+        named.push(file);
     }
-    Ok(())
+    Ok(named)
 }
 
 /// The account's keychain (contract C10): `<home>/Library/Keychains/derm.keychain-db`.
@@ -1049,9 +1093,9 @@ pub(crate) fn run_install(
     done.borrow_mut()
         .push(format!("keychain: {}", keychain_path(&home)));
     // C2 (2): cron and at.
-    write_deny_lines(host, &[a.name])?;
+    let named = write_deny_lines(host, &[a.name])?;
     done.borrow_mut()
-        .push(format!("{CRON_DENY}, {AT_DENY}: {}", a.name));
+        .push(format!("{}: {}", named.join(", "), a.name));
     // C2 (4): the optional ACL, recorded first so the undo can find it.
     if let Some(ph) = spec.person_home_acl {
         if !plain_path(ph) || !ph.starts_with("/Users/") {
@@ -1572,6 +1616,11 @@ pub(crate) struct SystemHost<S: SessionDrop> {
 #[cfg(unix)]
 const ROOT_PATH: &str = "/usr/bin:/bin:/usr/sbin:/sbin";
 
+/// The new file [`replace_file`] writes beside `path` before the rename.
+fn new_file(path: &str) -> String {
+    format!("{path}.derm-tmp")
+}
+
 /// Puts a new file holding `text` in place of `path`, by a rename: `mode`,
 /// and `owner` (uid, gid) when given. A new file has none of the old one's
 /// flags, extended attributes or ACL, and macOS may give it
@@ -1585,7 +1634,7 @@ fn replace_file(
 ) -> Result<(), String> {
     use std::io::Write;
     use std::os::unix::fs::{fchown, OpenOptionsExt, PermissionsExt};
-    let tmp = format!("{path}.derm-tmp");
+    let tmp = new_file(path);
     // M1-5: a file of that name is one a killed run left, and would stop
     // every run after it. Anything else there is not derm's.
     match super::cron::found(&tmp, std::fs::symlink_metadata(&tmp))? {

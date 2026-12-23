@@ -296,12 +296,10 @@ way_out() {
 		left="$left $uid"
 	done
 	[ -z "$left" ] && right "no process of an account's uid is running" || wrong "processes run as uid$left"
-	sed -n 's/^was //p' "$STATE" >"$S/before"
-	places | sed 's/^was //' >"$S/after"
-	if same_lists "$S/before" "$S/after" >"$S/changed"; then
+	if sed -n 's/^was //p' "$STATE" >"$S/before" && places | sed 's/^was //' >"$S/after" && same_lists "$S/before" "$S/after" >"$S/changed"; then
 		right "users, groups, sudoers.d, sshd_config.d, LaunchDaemons, pf and the deny files are as before"
 	else
-		wrong "changed since before (< gone, > new): $(sed -n -e 's/^diff \([<>]\) /\1 was /p' -e '/^\/.* not read$/p' "$S/changed" | tr '\n' ';' | cut -c1-600)"
+		wrong "changed since before (< gone, > new): $(sed -e '/^note: /d' -e 's/^diff \([<>]\) /\1 was /' "$S/changed" | tr '\n' ';' | cut -c1-600)"
 	fi
 	sed -n 's/^note: /  note: /p' "$S/changed"
 	rm -rf "$S"
@@ -317,6 +315,8 @@ way_out() {
 }
 # Sourced (g2b-mac.sh, test_g2b_mac.py), it stops here.
 [ "${BASH_SOURCE[0]}" = "$0" ] || return 0
+# Out of the folder it was started in (why: ../mac/steps/g2a-bridge).
+cd / || exit 2
 [ "${DERM_ROOT_MACOS_TEST:-}" = 1 ] || { echo "set DERM_ROOT_MACOS_TEST=1: this changes the system" >&2; exit 2; }
 [ "$(id -u)" = 0 ] && [ "$(uname -s)" = Darwin ] || { echo "run as root on macOS" >&2; exit 2; }
 lock_take || { stopped "g2b-mac.sh or another g2b-exit.sh is running, or was stopped as it began, less than a minute ago ($LOCK); nothing was removed"; exit 4; }

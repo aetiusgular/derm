@@ -66,10 +66,7 @@ pub(crate) fn pf_up(
     {
         return down("it is disabled", &again);
     }
-    if !get(&[PFCTL, "-s", "References"])?
-        .lines()
-        .any(|l| l.split_whitespace().nth(2) == Some(token.as_str()))
-    {
+    if !names_token(&get(&[PFCTL, "-s", "References"])?, &token) {
         return down("it does not hold derm's reference", &again);
     }
     let main = get(&[PFCTL, "-s", "rules"])?;
@@ -110,6 +107,14 @@ pub(crate) fn pf_up(
         );
     }
     Ok(())
+}
+
+/// Whether the references that pf holds, as `pfctl -s References` shows them,
+/// name `token`.
+pub(crate) fn names_token(shown: &str, token: &str) -> bool {
+    shown
+        .lines()
+        .any(|l| l.split_whitespace().nth(2) == Some(token))
 }
 
 /// The main ruleset's line that reaches derm's anchor.

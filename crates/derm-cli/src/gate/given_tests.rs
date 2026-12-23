@@ -416,3 +416,211 @@ fn g4_a_chat_in_the_layer_counts_only_from_a_read_only_mount() {
     std::fs::remove_file(&file).unwrap();
     no(&line(f, "ro"));
 }
+
+#[cfg(target_os = "linux")]
+const TOP: &str = "DERM_GIVEN_TOP";
+
+/// For the test below, by [`TOP`]: says what the first process of this user's
+/// line above it was started with. Without the variable, nothing.
+#[cfg(target_os = "linux")]
+#[test]
+fn helper_what_the_top_of_the_line_was_started_with() {
+    if std::env::var_os(TOP).is_some() {
+        println!("TOP {:?}", started_as_this_user(false, &[TOP]));
+    }
+}
+
+/// The unbroken line of this user's processes goes on past one whose name is
+/// no text: what counts is what the first of them was started with, and not
+/// what one beneath was given.
+#[cfg(target_os = "linux")]
+#[test]
+fn the_line_of_this_users_processes_goes_past_a_name_that_is_no_text() {
+    let home = home("top");
+    let given = format!("{TOP}=beneath");
+    let helper = [
+        "gate::given::tests::helper_what_the_top_of_the_line_was_started_with",
+        "--exact",
+        "--nocapture",
+        "--test-threads=1",
+    ];
+    let mut said = Vec::new();
+    for between in [
+        vec![
+            "sh".into(),
+            "-c".into(),
+            r#""$@"; exit $?"#.into(),
+            "sh".into(),
+        ],
+        crate::test_exec::a_cut_name(&home),
+    ] {
+        // The variable is not there at the top, and is from `env` on.
+        let out = std::process::Command::new(&between[0])
+            .args(&between[1..])
+            .args(["env", &given, "sh", "-c", r#""$@"; exit $?"#, "sh"])
+            .arg(std::env::current_exe().unwrap())
+            .args(helper)
+            .output()
+            .unwrap();
+        let text = String::from_utf8_lossy(&out.stdout).into_owned();
+        // libtest prints "test <name> ... " before the test's own output.
+        let line = text.lines().find_map(|l| l.split_once("TOP "));
+        said.push(line.unwrap_or_else(|| panic!("{out:?}")).1.to_string());
+    }
+    let _ = std::fs::remove_dir_all(&home);
+    assert_eq!(said, ["{}", "{}"]);
+}
+
+/// From the top down, and no process beneath the one that is taken: each start
+/// environment that is read may be megabytes.
+#[cfg(unix)]
+#[test]
+fn the_first_of_the_line_is_looked_for_from_the_top() {
+    let read = std::cell::RefCell::new(Vec::new());
+    // A chat's domain hides the two that made it.
+    let readable = |p: u32| {
+        read.borrow_mut().push(p);
+        p >= 30
+    };
+    assert_eq!(first_of(&[50, 40, 30, 20, 10], &readable), Some(30));
+    assert_eq!(*read.borrow(), [10, 20, 30]);
+    assert_eq!(first_of(&[20, 10], &readable), None);
+    assert_eq!(first_of(&[], &readable), None);
+}
+
+/// A gate that has not found out in time whether a chat started it refuses
+/// every call. An agent whose hook runs out of its own time may run the call.
+#[test]
+fn a_gate_that_looks_too_long_for_its_chat_refuses() {
+    let chat = BTreeMap::from([("DERM_CHAT_ID".to_string(), "c".to_string())]);
+    let quick = chat.clone();
+    assert_eq!(in_time(LOOKS_FOR, move || quick), chat);
+    let slow = in_time(Duration::from_millis(20), move || {
+        std::thread::sleep(Duration::from_secs(3));
+        chat
+    });
+    assert_eq!(slow.keys().collect::<Vec<_>>(), [REFUSED], "{slow:?}");
+    // Every agent's hook has 120 s (`connect/gates.json`), an ask 90 of them.
+    let ask = u64::from(crate::gate::core::HOOK_ASK_CAP_SECONDS);
+    assert!(LOOKS_FOR.as_secs() + ask <= 110);
+}
+
+/// The limit holds for the search a hook makes, and not only where a test calls
+/// [`in_time`].
+#[test]
+fn a_hook_looks_for_its_chat_no_longer_than_the_limit() {
+    LOOK.with(|l| {
+        l.set(|_, _, _| {
+            std::thread::sleep(LOOKS_FOR * 2);
+            BTreeMap::new()
+        })
+    });
+    let start = std::time::Instant::now();
+    let env = for_hook();
+    let took = start.elapsed();
+    LOOK.with(|l| l.set(find));
+    let why = env.get(REFUSED).unwrap_or_default().to_string();
+    let limit = format!("for {} seconds", LOOKS_FOR.as_secs());
+    assert!(why.contains(&limit), "{why}");
+    assert!(took < LOOKS_FOR * 3 / 2, "{took:?}");
+}
+
+/// Linux gives a running program's path with no link in it, so it is compared
+/// as it is. A look at it would wait on the file system the program is on, and
+/// while one that has stopped answering keeps a process waiting, the process
+/// does not end: the agent goes on waiting for a hook that has refused.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_program_above_is_not_looked_up_on_its_file_system() {
+    let dir = home("programs");
+    let me = dir.join("derm-dev");
+    std::fs::write(&me, "").unwrap();
+    let link = dir.join("agent");
+    std::os::unix::fs::symlink(&me, &link).unwrap();
+    assert!(is_derm(&me, &me));
+    for by_name in ["/x/derm", "/x/derm (deleted)"] {
+        assert!(is_derm(Path::new(by_name), &me), "{by_name}");
+    }
+    // Only a look would find out where this one leads.
+    assert!(!is_derm(&link, &me));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[cfg(target_os = "linux")]
+const NO_ROOM: &str = "DERM_GIVEN_NO_ROOM";
+
+/// For the test below, by [`NO_ROOM`]: looks for a chat where the system gives
+/// no thread, and says what came of it. Without the variable, nothing.
+#[cfg(target_os = "linux")]
+#[test]
+fn helper_looks_with_no_room_for_a_thread() {
+    if std::env::var_os(NO_ROOM).is_none() {
+        return;
+    }
+    // The memory it has now, and 1 MiB: room for its own small allocations, for
+    // which musl asks the system for more, and none for a thread's 2 MiB stack.
+    let statm = std::fs::read_to_string("/proc/self/statm").unwrap();
+    let pages: libc::rlim_t = statm.split(' ').next().unwrap().parse().unwrap();
+    // SAFETY: an all-zero rlimit is valid. getrlimit fills one, setrlimit reads
+    // one, and sysconf only answers.
+    let given = unsafe {
+        let page = libc::sysconf(libc::_SC_PAGESIZE) as libc::rlim_t;
+        let mut was: libc::rlimit = std::mem::zeroed();
+        assert_eq!(libc::getrlimit(libc::RLIMIT_AS, &mut was), 0);
+        let none = libc::rlimit {
+            rlim_cur: pages * page + (1 << 20),
+            ..was
+        };
+        assert_eq!(libc::setrlimit(libc::RLIMIT_AS, &none), 0);
+        let given = in_time(LOOKS_FOR, BTreeMap::new);
+        assert_eq!(libc::setrlimit(libc::RLIMIT_AS, &was), 0);
+        given
+    };
+    println!("GIVEN {given:?}");
+}
+
+/// A gate that cannot start to look for its chat refuses too, and says that:
+/// no 10 seconds have gone by. The system gives no thread at the user's limit
+/// of processes. Root has none, so here the thread's memory is what is missing,
+/// and the system's answer is the same (`EAGAIN`).
+#[cfg(target_os = "linux")]
+#[test]
+fn a_gate_that_cannot_start_to_look_for_its_chat_says_so() {
+    let out = std::process::Command::new(std::env::current_exe().unwrap())
+        .args([
+            "gate::given::tests::helper_looks_with_no_room_for_a_thread",
+            "--exact",
+            "--nocapture",
+            "--test-threads=1",
+        ])
+        .env(NO_ROOM, "1")
+        .output()
+        .unwrap();
+    let text = String::from_utf8_lossy(&out.stdout).into_owned();
+    let said = text.lines().find_map(|l| l.split_once("GIVEN "));
+    let said = said.unwrap_or_else(|| panic!("{out:?}")).1;
+    assert!(said.contains(REFUSED), "{said}");
+    assert!(said.contains("Resource temporarily unavailable"), "{said}");
+    assert!(!said.contains("seconds"), "{said}");
+}
+
+/// Each refusal says what kept the gate from an answer, and that the person can
+/// try again.
+#[test]
+fn a_gate_that_does_not_know_its_chat_says_why_and_to_try_again() {
+    let why = |limit, look: fn() -> BTreeMap<String, String>| {
+        let given = in_time(limit, look);
+        given.get(REFUSED).cloned().unwrap_or_default()
+    };
+    let late = why(Duration::from_secs(2), || {
+        std::thread::sleep(Duration::from_secs(5));
+        BTreeMap::new()
+    });
+    assert!(late.contains("for 2 seconds"), "{late}");
+    let failed = why(LOOKS_FOR, || panic!("a panic forced by a test"));
+    assert!(failed.contains("a bug in derm"), "{failed}");
+    assert!(!failed.contains("seconds"), "{failed}");
+    for said in [late, failed] {
+        assert!(said.contains("so it refuses: try again"), "{said}");
+    }
+}

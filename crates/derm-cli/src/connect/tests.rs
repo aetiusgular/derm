@@ -386,6 +386,19 @@ fn a_harness_that_is_not_installed_gets_the_entry_and_no_write() {
     assert!(!home.join(".codex/config.toml").exists());
 }
 
+/// A shim of derm's own (`setup::shims`) only leads to the program.
+#[cfg(unix)]
+#[test]
+fn a_shim_of_derms_own_is_no_cli_on_path() {
+    let bin = scratch("ownshim");
+    let on_path = || super::names::cli_on_path(bin.to_str().unwrap(), "codex");
+    let shim = format!("#!/bin/sh\n{}\n", crate::setup::shims::MARKER);
+    for (text, found) in [("#!/bin/sh\n", true), (shim.as_str(), false)] {
+        fs::write(bin.join("codex"), text).unwrap();
+        assert_eq!(on_path(), found, "{text}");
+    }
+}
+
 #[test]
 fn a_cli_on_path_counts_as_installed() {
     let home = scratch("onpath");

@@ -410,7 +410,7 @@ jobs:
           cp scripts/auto/mac/lib/inventory.sh "$st/scripts/auto/mac/lib/"
           cp "$ci/g2b/checks.py" /private/tmp/derm-ci-checks/g2b-required "$st/$ci/g2b/"
           # B3 and B4: the turns and their judge.
-          cp "$ci"/g2b/{turns.sh,turn_facts.py,store_facts.py,approver.py,judge_g2b.py,limited.pl} "$st/$ci/g2b/"
+          cp "$ci"/g2b/{turns.sh,turn_facts.py,store_facts.py,store_expiry.py,approver.py,judge_g2b.py,limited.pl} "$st/$ci/g2b/"
           cp -R "$ci/g2b/policies" "$st/$ci/g2b/policies"
           "$ci/g2b/cut.sh" "$ci/root-macos-chat.sh" "$ci/root-macos.sh" "$st/$ci/g2b/blocks"
           for c in spawn lf_tfp lf_target lf_swap; do cc -O0 -o "$st/bin/g2b-$c" "$ci/g2b/$c.c"; done
@@ -596,11 +596,11 @@ jobs:
           exit $rc
   # The bundle as the Mac's person starts it: by hand, with sudo, its work in an
   # audit session that the step opens for derm-runner (scripts/auto/ci/by-hand.sh
-  # says what of the Mac is not here). root-macos runs the same bundle in the
-  # job's own session, and there a line that only this session refuses stays
-  # green. A job of its own, about 25 minutes an image after root-macos: that
-  # one already takes over an hour, this one needs a machine that never held
-  # derm, and nothing it finds may keep the bundle from being made and pinned.
+  # says what of the Mac is not here). root-macos runs the same bundle as CI's own
+  # user, and there a line that fails only for derm-runner stays green. A job of
+  # its own, about 25 minutes an image after root-macos: that one already takes
+  # over an hour, this one needs a machine that never held derm, and nothing it
+  # finds may keep the bundle from being made and pinned.
   by-hand:
     if: ${{ !cancelled() && github.event_name == 'push' }}
     needs: root-macos

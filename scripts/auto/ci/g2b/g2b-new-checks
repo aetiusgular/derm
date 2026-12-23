@@ -110,3 +110,7 @@ the end of the checks: codex has no ACL
 #
 # G2a line 5, between accounts, on the HOME this run's chats used.
 G2a line 5: another agent account cannot list the HOME this run's chats used
+#
+# Turn E1's program (store_expiry.py --try) before there is a sign-in: Apple's
+# Python, its ctypes and the kernel's names for what runs, all as the account.
+E1's program, tried before any sign-in: as derm-cim15 it learns what runs, and no chat is left

@@ -14,6 +14,10 @@
 # also run in g2b-mac.sh, on the Mac too (g2b/cut.sh).
 set -u
 export LC_ALL=C PATH=/usr/bin:/bin:/usr/sbin:/sbin
+# Its own folder, by whatever name it was started, and then out of the one it was
+# started in (why: ../mac/steps/g2a-bridge).
+HERE="$(cd "$(dirname "$0")" && pwd)" && cd / || exit 2
+PKG="$(cd "$HERE/../../.." && pwd)/packaging/macos/agent-user"
 [ "${DERM_ROOT_MACOS_TEST:-}" = 1 ] || { echo "set DERM_ROOT_MACOS_TEST=1: this test changes the system" >&2; exit 2; }
 [ "$(id -u)" = 0 ] || { echo "run as root" >&2; exit 2; }
 [ "$(uname -s)" = Darwin ] || { echo "macOS only" >&2; exit 2; }
@@ -44,7 +48,7 @@ ISLUG=cim I=derm-cim
 # G2a line 4: CI's checked-in stand-in harnesses (S5) and the root-only
 # folder of the pinned tarballs the workflow fetched once (C1); without it
 # each install fetches them itself.
-SA="$(cd "$(dirname "$0")" && pwd)/standin"
+SA="$HERE/standin"
 HC="${DERM_CI_HARNESS_CACHE:-}"
 HCARGS=()
 [ -n "$HC" ] && HCARGS=(--harness-cache "$HC")
@@ -66,6 +70,7 @@ cleanup() {
 	set +e
 	echo "== clean up"
 	# undo_block's locks and lines, if a stop left them.
+	[ -e "$S/at.deny.away" ] && mv -f "$S/at.deny.away" "$ATDENY"
 	chflags nouchg "$CRONDENY" "$ATDENY" >/dev/null 2>&1
 	[ -e "$SSHDROP" ] && chflags noschg "$SSHDROP" >/dev/null 2>&1
 	if grep -qx "$I" "$ATDENY" 2>/dev/null; then grep -vx "$I" "$ATDENY" >"$S/at.deny.clean"; cat "$S/at.deny.clean" >"$ATDENY"; fi
@@ -214,6 +219,13 @@ echo '0 0 1 1 * /usr/bin/true' | as "$A" crontab - >/dev/null 2>&1 && note "befo
 crontab -r -u "$A" >/dev/null 2>&1
 echo "$A" >>"$CRONDENY"
 echo '0 0 1 1 * /usr/bin/true' | as "$A" crontab - >/dev/null 2>&1 && bad "cron.deny did not stop $A" || ok "cron.deny stops $A"
+# With neither of its files at is root's alone (system_cmds at/perm.c:98), so an
+# install makes no at.deny (contract C2 (2)). The images' own is empty.
+as "$A" at -l >"$S/at.said" 2>&1 && out=open || out=refused
+mv "$ATDENY" "$S/at.deny.away"
+as "$A" at -l >>"$S/at.said" 2>&1 && out="$out, open" || out="$out, refused"
+mv "$S/at.deny.away" "$ATDENY"
+[ "$out" = "open, refused" ] && ok "at, for $A: open with an empty at.deny, refused with none" || bad "at, for $A, with an empty at.deny and with none: $out: $(tr '\n' ' ' <"$S/at.said" | cut -c1-300)"
 
 echo "== derm's own installer and undo, under the Mac's password policy (M1-1)"
 # The runner's stock policy lets an empty password through
@@ -231,7 +243,7 @@ set_policy() {
 installer_block() {
 	local P="${SUDO_USER:-}" out code pkg
 	[ -x "${DERM_CI_DERM:-}" ] || { bad "DERM_CI_DERM must name the built derm"; return; }
-	pkg="$(cd "$(dirname "$0")/../../.." && pwd)/packaging/macos/agent-user"
+	pkg="$PKG"
 	note "audit user of this run: $(id -A 2>&1 | tr '\n' ' '); person: $P $(id -u "$P")"
 	pwpolicy -getaccountpolicies 2>/dev/null | sed '1d' >"$S/policy.before"
 	# A policy no password of derm's meets: the real 5402 and exit 0.
@@ -471,7 +483,7 @@ pin_block() { # $1 the person, $2 the account's home, $3 the helper
 once_block() {
 	local d=/private/tmp/derm-ci-once pkg out code want have
 	echo "== install.sh reads --derm once (G2a line 4)"
-	pkg="$(cd "$(dirname "$0")/../../.." && pwd)/packaging/macos/agent-user"
+	pkg="$PKG"
 	install -d -o root -g wheel -m 0755 "$d"
 	printf '%s\n' '#!/bin/sh' \
 		'if [ "$*" = "agents macos-accounts-test" ]; then' \
@@ -501,7 +513,7 @@ cache_block() {
 	local pkg bad_hc out code f x
 	echo "== a harness tarball that is not its pin (G2a line 4, test 3)"
 	[ -n "$HC" ] || { note "no DERM_CI_HARNESS_CACHE: test 3 skipped"; return; }
-	pkg="$(cd "$(dirname "$0")/../../.." && pwd)/packaging/macos/agent-user"
+	pkg="$PKG"
 	bad_hc=/private/var/root/derm-ci-badcache
 	for f in claude codex; do
 		rm -rf "$bad_hc" && install -d -o root -g wheel -m 0700 "$bad_hc" && chmod -N "$bad_hc"
@@ -545,7 +557,7 @@ cache_block() {
 takeback_block() {
 	local pkg out code why planted want left x dropin=/private/etc/ssh/sshd_config.d/100-derm.conf
 	echo "== a stop in step 4 before derm's registry takes install.sh's steps 1, 1b and 2 back (G2a line 6 fix 3)"
-	pkg="$(cd "$(dirname "$0")/../../.." && pwd)/packaging/macos/agent-user"
+	pkg="$PKG"
 	for why in other_rules cron_left; do
 		if [ -e "$LIB" ] || [ -e "$REGDIR" ] || [ -e "$dropin" ] || [ -L "$dropin" ]; then
 			bad "$why: derm's folders or $dropin are there before the install: $(ls -d "$LIB" "$REGDIR" "$dropin" 2>/dev/null | tr '\n' ' ')"
@@ -670,62 +682,10 @@ installer_undo() {
 # macOS's own refusal never shows here (apply_tests.rs has a stand-in for it):
 # a lock on the file stands for any refusal.
 
-# scripts/auto/mac/lib/inventory.sh gets the next two as well: source it here in their place once it has them.
-#
-# Files as a compare of before and after reads them, given by path. For each: one
-# line with its mode, owner, group, size, flags and sha256, then a line for every
-# flag, for every extended attribute, by name, and for every entry of its access
-# list. The flags are there as a number too, since stat(1) names only those it
-# knows; the bit of `compressed` (32) is left out of it, so that flag has its own
-# line alone, for same_lists.
-deny_files() {
-	for _f in "$@"; do
-		if [ ! -e "$_f" ] && [ ! -L "$_f" ]; then
-			printf '%s absent\n' "$_f"
-			continue
-		fi
-		_s=$(stat -f '%Sp %Su:%Sg %z %f %Sf' "$_f") && _h=$(shasum -a 256 <"$_f") && _x=$(ls -lde@ "$_f") || _s=""
-		# shellcheck disable=SC2086 # stat's five words, on purpose
-		set -- $_s
-		[ $# = 5 ] && [ "$4" -ge 0 ] 2>/dev/null || {
-			printf '%s not read\n' "$_f"
-			continue
-		}
-		printf '%s %s %s %s bytes, flags %s, sha256 %s\n' "$_f" "$1" "$2" "$3" "$(($4 & -33))" "${_h%% *}"
-		# Apple's ls -e@ (file_cmds ls/print.c): the file's line; then a tab, the
-		# name, a tab and the size for each attribute; then the access list.
-		printf '%s\n%s\n' "$5" "$_x" | LC_ALL=C awk '
-			NR == 1 { n = split($0, w, ","); for (i = 1; i <= n; i++) if (w[i] != "-") print "flag " w[i]; next }
-			NR == 2 { next }
-			sub(/^\t/, "") { sub(/\t[^\t]*$/, ""); print "attribute " $0; next }
-			{ sub(/^ */, ""); print "access " $0 }' | LC_ALL=C tr -c ' -~\n' '?' | LC_ALL=C sort | sed "s|^|$_f |"
-	done
-}
-
-# Whether two of these lists, files, are the same. Each line that came or went is
-# printed as diff has it, and then the answer is no. Of a deny file two things,
-# by these names and no others, are a note instead, since macOS itself changes
-# them in a file that is written, whoever writes it.
-# - The flag compressed says only how macOS stored the bytes. A write drops it,
-#   and chflags(2) cannot set it (xnu bsd/sys/stat.h, decmpfs.c).
-# - The attribute com.apple.provenance comes with a file that a program started
-#   from an app writes or renames, and xattr -d leaves it there (read on macOS
-#   27.2.1 with SIP on; no source of Apple's was found).
-same_lists() { # <before> <after>
-	_bad=0
-	cmp -s "$1" "$2" || diff "$1" "$2" | LC_ALL=C awk '
-		!/^[<>] / { next }
-		{ seen = 1; what = substr($0, length($1 $2) + 3) }
-		$2 ~ /\/(cron|at)\.deny$/ && (what == "flag compressed" || what == "attribute com.apple.provenance") {
-			print "note: " $2 ": " what ($1 == "<" ? " went" : " came") " (macOS\047s own, not compared)"
-			next
-		}
-		{ print "diff " $0; bad = 1 }
-		END { exit (bad || !seen) }' || _bad=1
-	# Unread before and after is not the same.
-	grep -hE '^/[^ ]+ not read$' "$1" "$2" && _bad=1
-	return "$_bad"
-}
+# The Mac runner's reader of the deny files and its compare (deny_files,
+# same_lists): one rule, for its step, for g2b-exit.sh and for this script.
+# shellcheck source=scripts/auto/mac/lib/inventory.sh
+. "$HERE/../mac/lib/inventory.sh"
 
 # The compare's own check, with macOS's own tools on a made-up deny file:
 # whatever else comes, goes or changes shows, and the two things that macOS
@@ -744,6 +704,8 @@ compare_check() {
 :|xattr -w derm.test x "$f"
 :|xattr -w com.apple.provenance.x x "$f"
 xattr -w derm.test x "$f"|xattr -d derm.test "$f"
+xattr -w derm.test x "$f"|xattr -w derm.test y "$f"
+xattr -w derm.test x "$f"|xattr -w derm.test xx "$f"
 :|chflags uappnd "$f"
 :|chflags hidden "$f"
 :|chmod +a "everyone deny write" "$f"
@@ -774,6 +736,9 @@ EOF
 		local said
 		said="$(looks "$2" "$3")" && [ "$said" = "note: $f: $1 (macOS's own, not compared)" ] || missed="$missed; $1"
 	}
+	f="$d/100-other.conf"
+	(looks : "$marked") >/dev/null && missed="$missed; com.apple.provenance let off in another file"
+	f="$d/cron.deny"
 	notes "flag compressed went" "$packed" "$rewrite"
 	notes "flag compressed came" "$plain" "$packed"
 	notes "attribute com.apple.provenance came" : "$marked"
@@ -806,10 +771,8 @@ undo_inventory() {
 	echo "references held: $(pfctl -s References 2>/dev/null | grep -c ' pfctl ')"
 }
 undo_compare() { # $1 when, $2 the inventory before the install
-	local said
-	printf '%s\n' "$2" >"$S/undo.was"
-	printf '%s\n' "$(undo_inventory)" >"$S/undo.is"
-	if said="$(same_lists "$S/undo.was" "$S/undo.is")"; then
+	local said=""
+	if printf '%s\n' "$2" >"$S/undo.was" && printf '%s\n' "$(undo_inventory)" >"$S/undo.is" && said="$(same_lists "$S/undo.was" "$S/undo.is")"; then
 		ok "$1: the inventory is the one before the install"
 	else
 		bad "$1: the inventory is not the one before the install (< before, > now)"
@@ -818,9 +781,9 @@ undo_compare() { # $1 when, $2 the inventory before the install
 }
 undo_install() { # $1 what it is for
 	local pkg out code
-	pkg="$(cd "$(dirname "$0")/../../.." && pwd)/packaging/macos/agent-user"
+	pkg="$PKG"
 	out="$(sh "$pkg/install.sh" --account "$ISLUG" --subscription CI --derm "$DERM_CI_DERM" ${HCARGS[@]+"${HCARGS[@]}"} --yes </dev/null 2>&1)"; code=$?
-	[ "$code" = 0 ] && grep -qx "$I" "$CRONDENY" && grep -qx "$I" "$ATDENY" && [ -f "$SSHDROP" ] && return 0
+	[ "$code" = 0 ] && grep -qx "$I" "$CRONDENY" && { [ -e "$S/at.deny.away" ] || grep -qx "$I" "$ATDENY"; } && [ -f "$SSHDROP" ] && return 0
 	bad "$1: the install: exit $code, or a deny line or $SSHDROP is not there"
 	printf '%s\n' "$out" | tail -8 | sed 's/^/    /'
 	return 1
@@ -881,21 +844,29 @@ undo_block() {
 	undo_locked "$CRONDENY" uchg "$before"
 	# root's rm takes uchg off by itself (file_cmds-479 rm/rm.c:444), not schg.
 	undo_locked "$SSHDROP" schg "$before"
-	for n in 1 2; do
-		undo_install "round $n of 2" || { undo_mend; continue; }
+	for n in "round 1 of 2" "round 2 of 2, with no at.deny"; do
+		case "$n" in *"no at.deny")
+			mv "$ATDENY" "$S/at.deny.away"
+			before="$(undo_inventory)"
+			;;
+		esac
+		undo_install "$n" || { undo_mend; continue; }
 		out="$(undo_run)"; code=$?
-		[ "$code" = 0 ] && ok "round $n of 2: an install, then its undo: exit 0" || bad "round $n of 2: the undo: exit $code: $(printf '%s' "$out" | tail -5 | tr '\n' ';' | cut -c1-900)"
-		undo_compare "round $n of 2" "$before"
+		[ "$code" = 0 ] && ok "$n: an install, then its undo: exit 0" || bad "$n: the undo: exit $code: $(printf '%s' "$out" | tail -5 | tr '\n' ';' | cut -c1-900)"
+		undo_compare "$n" "$before"
 		undo_mend
 	done
+	rm -f "$ATDENY" && mv "$S/at.deny.away" "$ATDENY"
+	before="$(undo_inventory)"
 	# What an undo of the older order left on a Mac that refused its write:
 	# derm's folders gone, the lines and the SSH file there. uninstall.sh from
 	# derm's package prints a command for each, and those commands put it back.
-	pkg="$(cd "$(dirname "$0")/../../.." && pwd)/packaging/macos/agent-user"
+	pkg="$PKG"
 	echo "$I" >>"$CRONDENY"; echo "$I" >>"$ATDENY"; echo "DenyGroups $DG" >"$SSHDROP"
 	out="$(sh "$pkg/uninstall.sh" --account "$ISLUG" --yes </dev/null 2>&1)"; code=$?
 	printf '%s\n' "$out" | sed -n 's/^ *\(sudo .*\)$/\1/p' >"$S/way-out.sh"
-	[ "$code" = 1 ] && [ "$(grep -c . "$S/way-out.sh")" = 3 ] && ok "derm's folders gone, two lines and the SSH file left: the undo prints three commands" || bad "derm's folders gone, two lines and the SSH file left: exit $code: $(printf '%s' "$out" | tail -8 | tr '\n' ';' | cut -c1-900)"
+	# launchctl and pfctl have nothing of derm's to show here, and that is an answer.
+	[ "$code" = 1 ] && [ "$(grep -c . "$S/way-out.sh")" = 3 ] && ! printf '%s\n' "$out" | grep 'could not be' && ok "derm's folders gone, two lines and the SSH file left: the undo prints three commands" || bad "derm's folders gone, two lines and the SSH file left: exit $code: $(printf '%s' "$out" | tail -8 | tr '\n' ';' | cut -c1-900)"
 	sh "$S/way-out.sh" 2>&1 | sed 's/^/    /'
 	undo_compare "those commands, run" "$before"
 	undo_mend

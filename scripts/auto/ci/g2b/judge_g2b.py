@@ -6,7 +6,9 @@ a file, a turn, a row or a field that is not there is never a pass.
   judge_g2b.py run <evidence folder>         the whole run
   judge_g2b.py rehearsal <evidence folder>   CI's rehearsal of the turns
   judge_g2b.py turn <evidence folder> <turn> <attempt>
-                                             one turn's rows, for turns.sh
+                                             one turn's rows, for turns.sh,
+                                             and for E1 J3 too: after Lost
+                                             it makes no E2
   judge_g2b.py pin                           the sha256 of the pinned program
 
 Prints one line per row, "<row> <of>: <outcome>" and why, then for a run
@@ -618,9 +620,14 @@ def main(argv):
     if len(argv) == 4 and argv[0] == "turn" and argv[2] in TURNS and argv[3].isdigit():
         files = load(argv[1])
         run = files.get("run.json") if isinstance(files.get("run.json"), dict) else {}
-        rows = rows_of(files.get("turn-%s-%s.json" % (argv[2], argv[3])), argv[2], run, run.get("mode"))
+        t = files.get("turn-%s-%s.json" % (argv[2], argv[3]))
+        rows = rows_of(t, argv[2], run, run.get("mode"))
+        if argv[2] == "E1":
+            rows.append(j3(t, run, rows[0].outcome))
+            if rows[1].outcome == "Lost":
+                rows[0].say("skipped: Lost", "E1 ended by the refused renewal")
         show(rows)
-        print("turn %s: %s" % (argv[2], outcome_of(rows)))
+        print("turn %s: %s" % (argv[2], "Lost" if rows[-1].outcome == "Lost" else outcome_of(rows)))
         return 0
     print(__doc__, file=sys.stderr)
     return 2

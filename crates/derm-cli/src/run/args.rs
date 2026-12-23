@@ -100,7 +100,8 @@ pub struct Args {
     pub ungated: bool,
     pub rest: Vec<String>,
     /// The program from `-- <program> ...` (case 80), when no harness id was
-    /// given. `None` means the harness's own command.
+    /// given; or its path, where one of derm's shims came before it on `PATH`.
+    /// `None` means the harness's own command.
     pub program: Option<String>,
 }
 

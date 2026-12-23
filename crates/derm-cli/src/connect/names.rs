@@ -102,7 +102,8 @@ pub fn absolute(p: &str) -> bool {
 
 /// Whether `cli` is a file in an absolute folder of the PATH value
 /// `path_var`, as a shell on this OS finds it: on Unix `:` between folders
-/// and the name as given; on Windows `;` between folders and the name tried
+/// and the name as given, and no shim of derm's own (`setup::shims`), which
+/// only leads to it; on Windows `;` between folders and the name tried
 /// with the program extensions (`platform::windows::shim::find_program`,
 /// the `derm status` lookup's rule), since a CLI npm installs there is
 /// started through its `.cmd` (case 224).
@@ -123,7 +124,8 @@ pub fn cli_on_path(path_var: &str, cli: &str) -> bool {
         path_var
             .split(':')
             .filter(|d| absolute(d))
-            .any(|d| Path::new(d).join(cli).is_file())
+            .map(|d| Path::new(d).join(cli))
+            .any(|p| p.is_file() && !crate::setup::shims::is_shim(&p))
     }
 }
 

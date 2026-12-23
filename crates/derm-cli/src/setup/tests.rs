@@ -683,6 +683,144 @@ fn a_shim_runs_derm_run_with_its_own_folder_off_path() {
     );
 }
 
+/// derm's half of it (`shims::leave_path`): the shims' folder goes however
+/// `PATH` names it, and every other entry stays as it was written.
+#[test]
+fn the_shim_folder_comes_off_path_however_it_is_written() {
+    let d = scratch("offpath");
+    let home = d.join("home");
+    std::fs::create_dir_all(shims::folder(&home)).unwrap();
+    std::os::unix::fs::symlink(&home, d.join("link")).unwrap();
+    let left = |path: &str| -> Option<Vec<String>> {
+        let l = shims::without(path.as_ref(), &home, &home)?;
+        let text = |p: PathBuf| p.into_os_string().into_string().unwrap();
+        Some(l.into_iter().map(text).collect())
+    };
+    let (h, link) = (home.display(), d.join("link"));
+    for own in [
+        format!("{h}/.derm/bin"),
+        format!("{h}/.derm/bin/"),
+        format!("{h}//.derm/./bin//"),
+        format!("{h}/.derm/../.derm/bin"),
+        format!("{}/.derm/bin", link.display()),
+        ".derm/bin".to_string(),
+        "./.derm/bin".to_string(),
+        "~/.derm/bin".to_string(),
+    ] {
+        let path = format!("{own}:/a//b/::{own}:c:");
+        assert_eq!(left(&path).unwrap(), ["/a//b/", "", "c", ""], "{own}");
+        assert_eq!(left(&own).unwrap(), [""; 0], "{own}");
+        assert_eq!(left(&format!(":{own}")).unwrap(), [""], "{own}");
+    }
+    for path in ["", ":", "/a:/b:", ".", "~", "bin"] {
+        assert_eq!(left(path), None, "{path:?}");
+    }
+    for near in ["", "/.derm", "/.derm/bin/pi", "/.derm/bin2"] {
+        assert_eq!(left(&format!("{h}{near}:/a")), None, "{near:?}");
+    }
+}
+
+/// derm writes no shim through a link, so a link at `~/.derm/bin` leaves the
+/// folder it leads to on `PATH`.
+#[test]
+fn a_link_at_the_shim_folder_does_not_take_the_persons_own_folder_off_path() {
+    let home = scratch("offlink");
+    let bin = home.join("bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    std::fs::create_dir_all(home.join(".derm")).unwrap();
+    std::os::unix::fs::symlink(&bin, shims::folder(&home)).unwrap();
+    let path = format!("{}:{}", shims::folder(&home).display(), bin.display());
+    assert_eq!(shims::without(path.as_ref(), &home, &home), Some(vec![bin]));
+}
+
+/// A shim is one wherever it lies. Nothing but a plain file is read for that:
+/// a FIFO with no writer would hold derm for good.
+#[test]
+fn a_shim_is_known_by_its_marker_line_and_nothing_but_a_file_is_read() {
+    let d = scratch("isshim");
+    let text = shims::text("pi", "pi", Path::new("/derm"), Path::new("/h/.derm/bin")).unwrap();
+    std::fs::create_dir(d.join("folder")).unwrap();
+    for (name, text) in [
+        ("shim", text.clone()),
+        ("other-sh", text.replace("#!/bin/sh", "#!/usr/bin/env sh")),
+        ("empty", String::new()),
+        (
+            "wrapper",
+            format!("#!/bin/sh\n# Not {}\nexec pi\n", shims::MARKER),
+        ),
+        ("late", format!("{}\n{text}", "#".repeat(256))),
+    ] {
+        std::fs::write(d.join(name), text).unwrap();
+    }
+    for (name, to) in [("link", "shim"), ("loop", "loop"), ("device", "/dev/zero")] {
+        std::os::unix::fs::symlink(to, d.join(name)).unwrap();
+    }
+    let fifo = std::ffi::CString::new(d.join("fifo").to_str().unwrap()).unwrap();
+    // SAFETY: a path this test owns.
+    assert_eq!(unsafe { libc::mkfifo(fifo.as_ptr(), 0o700) }, 0);
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        for (name, is) in [
+            ("shim", true),
+            ("other-sh", true),
+            ("link", true),
+            ("empty", false),
+            ("wrapper", false),
+            ("late", false),
+            ("loop", false),
+            ("device", false),
+            ("folder", false),
+            ("none", false),
+            ("fifo", false),
+        ] {
+            tx.send((name, shims::is_shim(&d.join(name)), is)).unwrap();
+        }
+    });
+    let mut n = 0;
+    while let Ok((name, got, is)) = rx.recv_timeout(std::time::Duration::from_secs(10)) {
+        assert_eq!(got, is, "{name}");
+        n += 1;
+    }
+    assert_eq!(n, 11, "the next one was waited for");
+}
+
+/// The next program by that name, as `execvp` would find it without the shim.
+#[test]
+fn derm_looks_past_a_shim_to_the_next_program_by_that_name() {
+    let d = scratch("past");
+    let shim = shims::text("pi", "pi", Path::new("/derm"), Path::new("/h/.derm/bin")).unwrap();
+    for (name, text, mode) in [
+        ("shim", shim.as_str(), 0o700),
+        ("shim2", shim.as_str(), 0o755),
+        ("data", "", 0o644),
+        ("real", "", 0o755),
+        (".", "", 0o755),
+    ] {
+        std::fs::create_dir_all(d.join(name)).unwrap();
+        std::fs::write(d.join(name).join("pi"), text).unwrap();
+        let mode = std::fs::Permissions::from_mode(mode);
+        std::fs::set_permissions(d.join(name).join("pi"), mode).unwrap();
+    }
+    std::fs::create_dir_all(d.join("folder/pi")).unwrap();
+    let past = |path: &str| shims::past("pi", path.as_ref(), &d);
+    let at = |name: &str| d.join(name).join("pi");
+    let real = d.join("real");
+    for path in [
+        "shim:real:.",
+        "shim:shim2:data:folder:none:real:.",
+        &format!("shim:{}", real.display()),
+    ] {
+        assert_eq!(past(path), Ok(Some(at("real"))), "{path}");
+    }
+    // An empty entry is the folder the chat starts in.
+    assert_eq!(past("shim::real"), Ok(Some(d.join("pi"))));
+    // No shim comes first: the name alone finds the same program, or none.
+    for path in ["real:shim", ":shim", "data:real:shim", "data:folder:none"] {
+        assert_eq!(past(path), Ok(None), "{path}");
+    }
+    assert_eq!(past("data:shim:shim2:folder"), Err(at("shim")));
+}
+
 #[test]
 fn a_shim_refuses_a_path_it_cannot_quote_and_a_name_that_is_not_plain() {
     let dir = Path::new("/home/u/.derm/bin");
