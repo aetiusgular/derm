@@ -13,6 +13,7 @@ mod claude_code;
 mod codex;
 mod droid;
 mod gemini;
+mod oh_my_pi;
 mod openclaude;
 mod pi;
 mod qwen_code;
