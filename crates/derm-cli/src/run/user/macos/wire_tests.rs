@@ -328,6 +328,36 @@ fn p3b_r4_the_agent_user_record_has_linuxs_keys_and_c11s() {
     assert!(r.get("how").is_some(), "{r}");
 }
 
+/// contracts/events.md 7.3 (request PA-2) asks for `agentUser.gate` and
+/// `run.start`'s `gate.route` in an agent account's chat, with no exception
+/// for macOS. Claude Code's gate is derm's own `--settings` block on both
+/// systems, so the record says there what Linux's does.
+#[test]
+fn pa_2_a_claude_code_chats_gate_names_its_route_as_on_linux() {
+    let record = |harness: &str| agent_user_record(&acct("max"), harness, "ab12", true, None);
+    let r = record("/usr/local/lib/derm/bin/claude");
+    let gate = json!({"expected": false, "how": "settings"});
+    assert_eq!(r["gate"], gate, "{r}");
+    #[cfg(target_os = "linux")]
+    {
+        let linux = crate::run::user::project::harness_gate(
+            "claude-code",
+            "/usr/local/bin/derm",
+            None,
+            None,
+        );
+        assert_eq!(gate, json!({"expected": linux.expected, "how": linux.how}));
+    }
+    // `run.start`'s own `gate`, once derm run has registered the block.
+    assert_eq!(
+        crate::run::account_gate_record(&r, true),
+        json!({"expected": true, "route": "settings"})
+    );
+    // Codex's route is its own (`codex_gate`).
+    let codex = record("/usr/local/lib/derm/bin/codex");
+    assert_ne!(codex["gate"]["how"], "settings", "{codex}");
+}
+
 /// I-6, Tony's call (b) of 6 Dec 2026: `run.start` is posted before the
 /// helper's sweep is known to have ended, so `sweep` says what derm run
 /// asked for and never what came of it.
