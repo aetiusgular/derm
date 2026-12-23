@@ -11,8 +11,9 @@ use super::*;
 /// after all others, and does not wait for one that is `async`. Here those are all at work.
 /// Where it cannot match the condition of one it runs none. In a worktree of its own
 /// (`--worktree`) it reads the settings there, and it takes the skills of each folder that
-/// its line adds.
+/// its line adds. It may stay.
 const OPENCLAUDE: &str = r#"#!/bin/sh
+[ "$2" != stay ] || { echo >"@ROOT/up" && exec sleep 20 >/dev/null 2>&1; }
 echo "$*" >"@ROOT/line"
 main=$(sed -n 's:^gitdir\: \(.*\)/.git/worktrees/.*:\1:p' .git 2>/dev/null)
 flag=
@@ -292,6 +293,67 @@ fn derm_does_not_start_beside_a_condition_too_long_to_match() {
     ] {
         c.brings(".openclaude/agents/x.md", text);
         assert_eq!(c.call("-p hi").is_ok(), starts, "{}", &text[..40]);
+    }
+}
+
+/// OpenClaude takes up the files of the project while it runs.
+#[test]
+fn a_chat_ends_where_a_condition_too_long_to_match_comes_in() {
+    for (name, file) in [
+        ("oc-comes", ".openclaude/commands/x.md"),
+        // One that the chat has made, or that another has.
+        (
+            "oc-tree",
+            ".openclaude/worktrees/w/.openclaude/skills/x/SKILL.md",
+        ),
+    ] {
+        let c = openclaude(name);
+        let mut chat = c.stays("stay");
+        c.brings(file, &note_if(" x", 900));
+        std::thread::sleep(std::time::Duration::from_millis(700));
+        assert!(chat.try_wait().unwrap().is_none(), "{name}");
+        let file = c.brings(file, &note_if(" x", 9000));
+        let said = chat.wait_with_output().unwrap().stderr;
+        let said = String::from_utf8(said).unwrap();
+        let why = format!(
+            "derm run: ended this chat, since {} has hooks",
+            file.display()
+        );
+        let fix =
+            "shorten that and go on with `derm run openclaude -- --continue`, or start with --ungated";
+        assert!(said.contains(&why) && said.contains(fix), "{said}");
+    }
+}
+
+/// A program that the chat runs can read what only derm's hook has in its command: the
+/// name drawn for you, or beside an entry from an earlier release the chat's own.
+#[test]
+fn a_chat_ends_where_a_hook_in_place_of_derms_comes_in() {
+    for (name, own) in [("oc-drawn", LINE), ("oc-chat", EARLIER)] {
+        let c = openclaude(name);
+        c.yours(".openclaude/settings.json", &with_gate(own, TIMEOUT));
+        let mut chat = c.stays("stay");
+        // One with neither is no matter.
+        c.brings(".openclaude/settings.json", &with_gate(EARLIER, ASYNC));
+        std::thread::sleep(std::time::Duration::from_millis(700));
+        assert!(chat.try_wait().unwrap().is_none(), "{name}");
+        let settings = std::fs::read_dir(c.home(".derm/run/settings")).unwrap();
+        let settings = settings.flatten().next().unwrap().path();
+        let line = match own {
+            LINE => LINE.to_string(),
+            _ => format!(
+                "{EARLIER} --chat {}",
+                settings.file_stem().unwrap().to_str().unwrap()
+            ),
+        };
+        let file = c.brings(".openclaude/settings.json", &with_gate(&line, ASYNC));
+        let said = chat.wait_with_output().unwrap().stderr;
+        let said = String::from_utf8(said).unwrap();
+        let why = format!(
+            "derm run: ended this chat, since {}, line 1, has a hook that can run in place of derm's gate: take it out and go on with",
+            file.display()
+        );
+        assert!(said.contains(&why), "{name}: {said}");
     }
 }
 

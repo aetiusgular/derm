@@ -125,6 +125,22 @@ impl Case {
         self.call_by(&mut self.derm("", words))
     }
 
+    /// A chat by `derm run <agent> -- <words>` whose agent stays, once it is up: it has
+    /// written a line into `up`.
+    fn stays(&self, words: &str) -> std::process::Child {
+        let mut derm = self.derm("", words);
+        let chat = derm.stderr(Stdio::piped()).spawn().unwrap();
+        let up = self.root.join("up");
+        let is_up = || std::fs::read_to_string(&up).is_ok_and(|text| text.ends_with('\n'));
+        for _ in 0..600 {
+            if is_up() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        chat
+    }
+
     /// What derm says at the start of a chat that has one prompt.
     fn notes(&self) -> String {
         let said = self.derm("", "-p hi").output().unwrap().stderr;

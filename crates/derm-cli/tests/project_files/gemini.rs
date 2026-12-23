@@ -7,8 +7,20 @@ use super::*;
 /// `GEMINI_CLI_HOME` names: in its environment, else in the first environment file above
 /// the project, else in yours. Of two hooks with one name and command it runs the
 /// project's, once the values of variables are in. It fails where the `matcher` of one is no
-/// text, and then runs none.
+/// text, and then runs none. It may stay, and it or what it started not end when it is told
+/// to.
 const GEMINI: &str = r#"#!/bin/sh
+case "$*" in stay*)
+  case "$*" in *deaf) trap '' TERM ;; *behind) trap 'exit 0' TERM ;; esac
+  (
+    [ "$*" != "stay behind" ] || trap '' TERM
+    exec sleep 20 >/dev/null 2>&1
+  ) &
+  echo $! >"@ROOT/up"
+  wait
+  sleep 20
+  ;;
+esac
 printenv GEMINI_CLI_HOME >"@ROOT/variable"
 value() { # <file> <key>
   sed 's:// .*$::' "$1" 2>/dev/null | tr -d '\n' |
@@ -238,6 +250,68 @@ fn a_project_does_not_move_the_home_of_the_extensions() {
         std::fs::remove_file(c.home(".env")).unwrap();
     }
     assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// Gemini CLI reads the file again when it starts itself again within the chat.
+#[test]
+fn a_chat_ends_where_a_project_switches_the_hooks_off_while_it_runs() {
+    let off = r#"{"hooksConfig":{"enabled":false}}"#;
+    // It reads what derm cannot.
+    let unread = off.replacen('{', r#"{"x":"\ud800","#, 1);
+    let unread = (
+        unread.as_str(),
+        " is not JSON that derm can read,",
+        "fix it or move it",
+    );
+    let off = (
+        off,
+        ", line 1, sets hooksConfig.enabled,",
+        "take the line out",
+    );
+    let own = ".gemini/settings.json";
+    let tree = ".gemini/worktrees/w/.gemini/settings.json";
+    for (words, name, (text, what, fix)) in [
+        ("stay", own, off),
+        ("stay deaf", own, unread),
+        // The agent ends at once, as if all went well, and what it started does not.
+        ("stay behind", own, off),
+        // It starts itself again in the worktree that its words started it in.
+        ("stay --worktree", tree, off),
+    ] {
+        let c = gemini(&format!("gemini-{}", words.len()));
+        let mut chat = c.stays(words);
+        if name == own {
+            // Of another chat.
+            c.brings(tree, off.0);
+        }
+        // One that leaves them on, and one that is half written.
+        for text in [r#"{"hooksConfig":{"enabled":true}}"#, r#"{"hooksConfig":"#] {
+            c.brings(name, text);
+            std::thread::sleep(std::time::Duration::from_millis(700));
+            assert!(chat.try_wait().unwrap().is_none(), "{words}, {text}");
+        }
+        let file = c.brings(name, text);
+        let out = chat.wait_with_output().unwrap();
+        let said = String::from_utf8(out.stderr).unwrap();
+        assert!(!out.status.success(), "{words}");
+        let why = format!("derm run: ended this chat, since {}{what}", file.display());
+        let fix = format!(
+            "{fix} and go on with `derm run gemini -- --resume latest`, or start with --ungated"
+        );
+        assert!(said.contains(&why) && said.contains(&fix), "{said}");
+        // What it had started is gone too.
+        let below = std::fs::read_to_string(c.root.join("up")).unwrap();
+        let state = Command::new("ps")
+            .args(["-o", "stat=", "-p", below.trim()])
+            .output();
+        let state = String::from_utf8(state.unwrap().stdout).unwrap();
+        // One that has ended may still wait for its parent to ask after it.
+        let is_gone = state.trim().is_empty() || state.starts_with('Z');
+        if !is_gone {
+            let _ = Command::new("kill").args(["-9", below.trim()]).output();
+        }
+        assert!(is_gone, "{words}: {state}");
+    }
 }
 
 /// What you switch off in your own settings stays off, and `--ungated` leaves the

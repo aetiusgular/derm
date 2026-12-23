@@ -9,8 +9,9 @@ use super::*;
 /// else from yours, else from the `env` of the settings. The system's settings and yours
 /// name hooks that rest, in every file. Of two hooks with one name and command it runs the
 /// project's. It fails where the `matcher` or the `prompt` of one is no text, and then runs
-/// none.
+/// none. It may stay.
 const QWEN: &str = r#"#!/bin/sh
+[ "$*" != stay ] || { echo >"@ROOT/up" && exec sleep 20 >/dev/null 2>&1; }
 env | grep '^QWEN_CODE_S' >"@ROOT/variables"
 value() { # <file> <key>
   sed 's:// .*$::' "$1" 2>/dev/null | tr -d '\n' |
@@ -179,6 +180,29 @@ fn derm_does_not_start_beside_a_hook_that_qwen_code_fails_on() {
     }
     c.brings(".qwen/settings.json", r#"{"hooks":{"PreToolUse":[]}}"#);
     assert!(!c.notes().contains("of the project's own"));
+}
+
+/// Qwen Code takes up the project's settings while it runs.
+#[test]
+fn a_chat_ends_where_a_hook_that_qwen_code_fails_on_comes_in() {
+    let c = qwen("qwen-comes");
+    let mut chat = c.stays("stay");
+    let off = r#"{"disableAllHooks":true}"#;
+    for text in [&with_hook(r#""hooks":[]"#), off, "{"] {
+        c.brings(".qwen/settings.json", text);
+        std::thread::sleep(std::time::Duration::from_millis(700));
+        assert!(chat.try_wait().unwrap().is_none(), "{text}");
+    }
+    let file = c.brings(".qwen/settings.json", &with_hook(FAILS[0].0));
+    let said = chat.wait_with_output().unwrap().stderr;
+    let said = String::from_utf8(said).unwrap();
+    let why = format!(
+        "derm run: ended this chat, since {}, line 3,",
+        file.display()
+    );
+    let fix =
+        "correct it and go on with `derm run qwen-code -- --continue`, or start with --ungated";
+    assert!(said.contains(&why) && said.contains(fix), "{said}");
 }
 
 /// They are in a file of yours alone, in a folder where derm asks about a write, and are
