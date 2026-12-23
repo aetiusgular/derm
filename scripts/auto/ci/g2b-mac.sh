@@ -475,6 +475,22 @@ block bridges-gone
 install -o root -g wheel -m 0755 "$S/claude.real" "$LIB/bin/claude"
 install -o root -g wheel -m 0755 "$S/codex.real" "$LIB/bin/codex"
 harness_copies "the end of the checks"
+# What comes next may be a sign-in, for turn E1 among others. Its program asks
+# the kernel what runs, by Apple's Python and ctypes and as the account. If that
+# cannot work it is said here, and not after somebody signed in and five turns
+# were made. It opens and changes nothing. What a chat left may take a moment to
+# end, as in turns.sh, which starts it the same way.
+cp "$HERE/g2b/store_expiry.py" "$S/ci/" && chmod go=u-w "$S/ci/store_expiry.py"
+for _ in 1 2 3 4 5 6 7 8 9 10; do
+	out="$(cd / && as "$A" "$(/usr/bin/python3 -I -c 'import sys; print(sys.executable)')" -I "$S/ci/store_expiry.py" --try "$SLUG" 2>&1)"
+	code=$?
+	case "$out" in *"is running, and that may be a chat: "*) sleep 1 ;; *) break ;; esac
+done
+id="E1's program, tried before any sign-in: as $A it learns what runs, and no chat is left"
+case "$code $out" in
+"0 ready, run from /"*) ok "$id" && note "E1's program: $out" ;;
+*) bad "$id: $(printf '%s' "${out:-no answer}" | tail -1 | cut -c1-360) (exit $code)" ;;
+esac
 
 echo
 echo "== the checks that ran, against $REQUIRED"

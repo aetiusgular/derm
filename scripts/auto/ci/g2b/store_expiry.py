@@ -4,6 +4,7 @@ time, so that the next turn must renew it (plan g2b_stage1_eval_plan.md 2.3;
 turn E1, judge J3). turns.sh runs it, as that account, with no chat running.
 
   store_expiry.py <the run's account> <its store's .credentials.json>
+  store_expiry.py --try <the run's account>
 
 It overwrites the 13 digits of one number in place, claudeAiOauth.expiresAt,
 with the time an hour ago. The file keeps its length and every other byte. It
@@ -15,6 +16,11 @@ why then says what became of the number. That is unsaid only when the program is
 killed or cannot print, and turns.sh then reads the time itself. Nothing else of
 the sign-in is printed, logged, copied or saved; the tokens pass through its
 memory while it runs.
+
+--try is for before the sign-in, and g2b-mac.sh runs it. It asks all that turn
+E1 asks before it opens a file, so a fault there, of Apple's ctypes say, shows
+before anybody signs in. It opens no file and changes nothing. It prints "ready,
+run from <its own program, as the kernel names it>", or a why as above.
 
 It takes one file and no other: the store of the test account g2b-mac.sh makes,
 by derm's own path, with no link on the way, and only as that account. So never
@@ -33,7 +39,6 @@ designOauth, cloudSessionsOauth) can hold an expiresAt of their own; a test
 account has none of them, so a second one is not expected.
 """
 
-import ctypes
 import errno
 import json
 import os
@@ -86,16 +91,24 @@ def me():
 
 
 def program(pid):
-    """The file that the kernel runs pid from, or "" where it does not say. ps's
-    own name for it is argv[0] on macOS: what the process calls itself."""
+    """The file that the kernel runs pid from. ps's own name for it is argv[0] on
+    macOS: what the process calls itself."""
+    path = ""
     try:
         if sys.platform != "darwin":  # where the tests run too
-            return os.readlink("/proc/%d/exe" % pid)
-        path = ctypes.create_string_buffer(4096)  # PROC_PIDPATHINFO_MAXSIZE
-        length = ctypes.CDLL("/usr/lib/libSystem.B.dylib").proc_pidpath(pid, path, len(path))
-        return os.fsdecode(path.value) if length > 0 else ""
+            path = os.readlink("/proc/%d/exe" % pid)
+        else:
+            import ctypes
+            buf = ctypes.create_string_buffer(4096)  # PROC_PIDPATHINFO_MAXSIZE
+            if ctypes.CDLL("/usr/lib/libSystem.B.dylib").proc_pidpath(pid, buf, len(buf)) > 0:
+                path = os.fsdecode(buf.value)
+    except ImportError:
+        raise No("Python's ctypes cannot be loaded, so nothing tells what runs") from None
     except (OSError, AttributeError):
-        return ""
+        # Elsewhere it is /proc that has no such process.
+        need(sys.platform != "darwin", "macOS's proc_pidpath cannot be called, so nothing tells what runs")
+    need(path, "the kernel does not name the program of a process")
+    return path
 
 
 def running(uid):
@@ -111,34 +124,52 @@ def running(uid):
         pid, parent, euid, ruid = map(int, line.split())
         pids.append(pid)
         if uid in (euid, ruid) and pid not in (os.getpid(), p.pid):
-            path = program(pid)
+            try:
+                path = program(pid)
+            except No:
+                path = ""  # which may be a chat's
             if parent != 1 or not path.startswith(APPLES) or path.startswith(WRITABLE):
                 theirs.append((pid, parent, path))
     need(p.returncode == 0 and os.getpid() in pids, "the list of processes could not be read")
     return theirs
 
 
+def plain(path):
+    """A program's path in at most 60 plain signs."""
+    path = re.sub("[^ -~]", "?", path)
+    return path if len(path) <= 60 else path[:20] + "..." + path[-37:]
+
+
 def named(theirs):
     """Which processes those are, in at most 280 plain signs: the Mac's report
     cuts a line at 400."""
-    said = []
-    for pid, parent, path in theirs[:3]:
-        path = re.sub("[^ -~]", "?", path) or "a program the kernel does not name"
-        said.append("%s (pid %d, parent %d)" % (path if len(path) <= 60 else path[:20] + "..." + path[-37:], pid, parent))
+    said = ["%s (pid %d, parent %d)" % (plain(path) or "a program the kernel does not name", pid, parent) for pid, parent, path in theirs[:3]]
     return ", ".join(said) + (" and %d more" % (len(theirs) - 3) if len(theirs) > 3 else "")
 
 
-def caller(account, path):
-    """The uid, once this is the test account, on its own store, by itself."""
+def caller(account):
+    """The uid, once this is the test account, and not in a chat."""
     uid, euid, name = me()
     need(0 not in (uid, euid), "it was started as root")
     need(account == ACCOUNT, "that is not the test account")
     need(uid == euid and name == "derm-" + ACCOUNT, "whoever started it is not the test account")
-    need(path == "/".join((AGENTS, ACCOUNT) + STORE + (FILE,)), "the path is not the test account's store")
     need(not [x for x in CHAT if os.environ.get(x)], "it was started inside a chat")
+    return uid
+
+
+def alone(uid):
+    """Nothing of the account's runs that may be a chat."""
     theirs = running(uid)
     need(not theirs, "a program of the account is running, and that may be a chat: " + named(theirs))
-    return uid
+
+
+def tried(account):
+    """The program this is run from, as the kernel names it, once all that turn
+    E1 asks before it opens a file can be asked, and the answer is as it needs."""
+    uid = caller(account)
+    mine = program(os.getpid())
+    alone(uid)
+    return plain(mine)
 
 
 def opened(uid):
@@ -278,7 +309,9 @@ def change(fd, uid, path, made):
 
 
 def expire(account, path, made):
-    uid = caller(account, path)
+    uid = caller(account)
+    need(path == "/".join((AGENTS, ACCOUNT) + STORE + (FILE,)), "the path is not the test account's store")
+    alone(uid)
     fd = opened(uid)
     try:
         change(fd, uid, path, made)
@@ -294,6 +327,9 @@ def main(argv):
     made = []
     try:
         need(len(argv) == 2, "it takes two words, the account and the path")
+        if argv[0] == "--try":
+            print("ready, run from " + tried(argv[1]))
+            return 0
         expire(*argv, made)
         print("%d %d" % tuple(made))
         return 0
