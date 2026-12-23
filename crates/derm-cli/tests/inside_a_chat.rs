@@ -123,7 +123,11 @@ fn under(d: &Path, parent: &str, above: Above, words: &str, tty: bool) -> (Optio
     .env("DERM_INSIDE_HELPER", words)
     .env("DERM_INSIDE_PROGRAM", derm(d, above))
     .env("DERM_TEST_HOME", "env")
-    .env("PATH", std::env::var_os("PATH").unwrap_or_default())
+    // First what a test puts there itself, in `bin`.
+    .env("PATH", {
+        let path = std::env::var("PATH").unwrap_or_default();
+        format!("{}:{path}", d.join("bin").display())
+    })
     .env("HOME", d.join("home"))
     .current_dir(d.join("home"))
     .stdin(Stdio::null())
@@ -149,6 +153,7 @@ fn under(d: &Path, parent: &str, above: Above, words: &str, tty: bool) -> (Optio
         // SAFETY: both are open and owned by nothing else.
         let (m, s) = unsafe { (OwnedFd::from_raw_fd(m), OwnedFd::from_raw_fd(s)) };
         c.stdin(Stdio::from(s.try_clone().unwrap()))
+            .stdout(Stdio::from(s.try_clone().unwrap()))
             .stderr(Stdio::from(s));
         screen = Some(std::fs::File::from(m));
     }
@@ -184,13 +189,14 @@ fn under(d: &Path, parent: &str, above: Above, words: &str, tty: bool) -> (Optio
     (code, String::from_utf8_lossy(&said).into_owned())
 }
 
-const VERBS: [&str; 8] = [
+const VERBS: [&str; 9] = [
     "secret remove derm-m1-none",
     "agents logout claude-code --account none",
     "audit anchor --file /nonexistent/anchor",
     "init",
     "signin mode claude-code auto",
     "setup",
+    "setup sandbox",
     "run --boundary none --ungated --dry-run -- true",
     "project add /nonexistent/derm-m1-none",
 ];
@@ -258,4 +264,33 @@ fn a_terminal_the_chat_opened_itself_does_not_let_it_remove_a_secret() {
             "{above:?}: {said}"
         );
     }
+}
+
+/// With no mode in the person's settings, a chat started at their terminal
+/// takes its sign-in unasked, and one started inside a chat asks first. The
+/// default goes by the same rule. A dry run says which, and starts nothing.
+#[test]
+fn a_chat_started_inside_a_chat_asks_about_its_sign_in_by_default() {
+    let d = dir("signin");
+    let bin = d.0.join("bin");
+    std::fs::create_dir(&bin).unwrap();
+    // A dry run looks for the program.
+    test_exec::write_exec(&bin.join("codex"), b"#!/bin/sh\nexit 1\n", 0o755);
+    let words = "run codex --boundary none --no-daemon --dry-run";
+    let mut wrong = Vec::new();
+    for above in BOTH {
+        for (parent, mode) in [
+            (
+                "derm",
+                "ask mode (default for a chat started from inside a chat)",
+            ),
+            ("other", "auto mode (default at a terminal)"),
+        ] {
+            let (code, said) = under(&d.0, parent, *above, words, true);
+            if code != Some(0) || !said.contains(&format!("sign-in: codex in {mode}")) {
+                wrong.push(format!("under {parent} ({above:?}): {code:?} {said}"));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
 }
