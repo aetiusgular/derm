@@ -290,3 +290,49 @@ inventory() {
 	printf '== sshd_config\n'
 	shasum -a 256 /private/etc/ssh/sshd_config | awk '{print $1}'
 }
+
+# Cron's and at's deny files, given by path: for each a line with its mode,
+# owner, group, size, flags and sha256, then one for every flag, extended
+# attribute (its name alone) and entry of its access list. The flags' number is
+# there for those that have no name, less the 32 of compressed.
+deny_files() {
+	for _f in "$@"; do
+		if [ ! -e "$_f" ] && [ ! -L "$_f" ]; then
+			printf '%s absent\n' "$_f"
+			continue
+		fi
+		_s=$(stat -f '%Sp %Su:%Sg %z %f %Sf' "$_f") && _h=$(shasum -a 256 <"$_f") && _x=$(ls -lde@ "$_f") || _s=""
+		# shellcheck disable=SC2086 # stat's five words, on purpose
+		set -- $_s
+		[ $# = 5 ] && [ "$4" -ge 0 ] 2>/dev/null || {
+			printf '%s not read\n' "$_f"
+			continue
+		}
+		printf '%s %s %s %s bytes, flags %s, sha256 %s\n' "$_f" "$1" "$2" "$3" "$(($4 & -33))" "${_h%% *}"
+		# ls: the file's line, a tab before each attribute, then the access list.
+		printf '%s\n%s\n' "$5" "$_x" | LC_ALL=C awk '
+			NR == 1 { n = split($0, w, ","); for (i = 1; i <= n; i++) if (w[i] != "-") print "flag " w[i]; next }
+			NR == 2 { next }
+			sub(/^\t/, "") { sub(/\t[^\t]*$/, ""); print "attribute " $0; next }
+			{ sub(/^ */, ""); print "access " $0 }' | LC_ALL=C tr -c ' -~\n' '?' | LC_ALL=C sort | sed "s|^|$_f |"
+	done
+}
+
+# Whether two such lists, files, are the same; prints what came or went. Of a
+# deny file two things, by these names and no others, are a note: macOS itself
+# changes them in a file that is written (why: DenyFiles, test_mac_runner.py).
+same_lists() { # <before> <after>
+	_bad=0
+	cmp -s "$1" "$2" || diff "$1" "$2" | LC_ALL=C awk '
+		!/^[<>] / { next }
+		{ seen = 1; what = substr($0, length($1 $2) + 3) }
+		$2 ~ /\/(cron|at)\.deny$/ && (what == "flag compressed" || what == "attribute com.apple.provenance") {
+			print "note: " $2 ": " what ($1 == "<" ? " went" : " came") " (macOS\047s own, not compared)"
+			next
+		}
+		{ print "diff " $0; bad = 1 }
+		END { exit (bad || !seen) }' || _bad=1
+	# Not read twice is not the same.
+	grep -hE '^/[^ ]+ not read$' "$1" "$2" && _bad=1
+	return "$_bad"
+}

@@ -27,7 +27,8 @@
 #   5. tests 6 to 12 (the artifact's scripts/auto/ci/bridge-mac.sh, base
 #      round only), with derm-runner as the person; that script installs
 #      two derm accounts and removes them in every case;
-#   6. the inventory after, compared with the one before. The tests'
+#   6. the inventory after, compared with the one before (same_lists: of the
+#      two deny files, what macOS itself changes is a note). The tests'
 #      verdict and the inventory are said apart; PASS needs both. What
 #      derm's own undo leaves (M1-5, G2a line 2) is named as LEFT and never
 #      touched: cleaning it up is Tony's, by hand.
@@ -234,10 +235,7 @@ derm_inventory() {
 		if [ -e "$d" ] || [ -L "$d" ]; then printf '%s present\n' "$d"; else printf '%s absent\n' "$d"; fi
 	done
 	printf '== cron and at\n'
-	for f in "$AT/cron.deny" "$AT/at.deny"; do
-		if [ -f "$f" ]; then printf '%s %s %s\n' "$f" "$(ls -lO "$f" | awk '{print $1, $3, $4, $5}')" "$(shasum -a 256 "$f" | awk '{print $1}')"
-		else printf '%s absent\n' "$f"; fi
-	done
+	deny_files "$AT/cron.deny" "$AT/at.deny"
 	ls -1 "$AT/tabs" "$AT/jobs" 2>&1 | sed 's/^/listing: /'
 	printf '== pf\n'
 	[ -f /private/etc/pf.conf ] && printf '/private/etc/pf.conf %s\n' "$(shasum -a 256 /private/etc/pf.conf | awk '{print $1}')"
@@ -462,13 +460,10 @@ if [ "$home_before" != "$home_after" ]; then
 fi
 after=$(derm_inventory)
 same=no
-if [ "$before" = "$after" ]; then
-	same=yes
-else
-	printf '%s\n' "$before" >"$W/i.a"
-	printf '%s\n' "$after" >"$W/i.b"
-	diff "$W/i.a" "$W/i.b" | sed 's/^/diff /' | head -n 80 >>"$OUT"
-fi
+printf '%s\n' "$before" >"$W/i.a"
+printf '%s\n' "$after" >"$W/i.b"
+same_lists "$W/i.a" "$W/i.b" >"$W/i.d" && same=yes
+head -n 80 "$W/i.d" >>"$OUT"
 np=${counts% *} nf=${counts#* }
 [ -n "$counts" ] || np="?" nf="?"
 # Review F1: the tests' verdict and the inventory, apart; PASS needs both.
@@ -480,7 +475,9 @@ fi
 log "$tests"
 if [ "$same" = yes ]; then
 	inv="inventory: equal"
-	log "inventory: equal to the one before"
+	but=""
+	grep -q '^note: ' "$W/i.d" && but=", but for what the notes above say of the deny files"
+	log "inventory: equal to the one before$but"
 else
 	inv="inventory: NOT equal"
 	log "inventory: NOT equal to the one before (the diff lines above; LEFT lines name what derm's undo left)"

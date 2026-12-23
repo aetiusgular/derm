@@ -14,14 +14,19 @@
 # at Anthropic. The logout that comes first then belongs to the sign-in part
 # (B3), which is not built; until it is, this program cannot get past there.
 # Ends 0 only when all this run installed is gone and the lists of users,
-# groups, sudoers, sshd and LaunchDaemon files and pf's own state are the ones
-# from before; the state file goes last. derm's data in the person's home
-# (projects, records) stays, and is named as LEFT. The runner's undo must refuse while the state file is there (B5).
-# Written for /bin/bash 3.2. bridge-mac.sh gives it root_alone and notes_of.
+# groups, sudoers, sshd and LaunchDaemon files, pf's own state and the two deny
+# files of cron and at are the ones from before (same_lists: what macOS itself
+# changes in a deny file is a note); the state file goes last. derm's data in
+# the person's home (projects, records) stays, and is named as LEFT. The
+# runner's undo must refuse while the state file is there (B5).
+# Written for /bin/bash 3.2. bridge-mac.sh gives it root_alone and notes_of, and
+# the Mac runner's library deny_files and same_lists.
 set -u
 export LC_ALL=C PATH=/usr/bin:/bin:/usr/sbin:/sbin
 # shellcheck source=scripts/auto/ci/bridge-mac.sh
 . "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/bridge-mac.sh"
+# shellcheck source=scripts/auto/mac/lib/inventory.sh
+. "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/../mac/lib/inventory.sh"
 # Beside the runner's lock (steps/g2a-bridge's LOCK).
 STATE=/private/var/db/derm-g2b-stage1.state
 LOCK=/private/var/db/derm-g2b-stage1.lock
@@ -83,6 +88,8 @@ places() { # the lists an install and its undo must leave as they were
 	pfctl -s rules 2>/dev/null | sed 's/^/was pf rule /'
 	pfctl -s Anchors 2>/dev/null | sed 's/^ */was pf anchor /'
 	pfctl -a com.apple/derm-agents -s rules 2>/dev/null | sed "s/^/was derm's pf rule /"
+	# shellcheck disable=SC2086 # two files, one word each
+	deny_files $DENY | sed 's/^/was /'
 }
 # One of the two programs at a time. A lock whose process is gone (by its pid
 # and start time) is cleared. One with no pid yet may be a program between its
@@ -272,8 +279,6 @@ way_out() {
 			notes_of "derm-$slug's undo" "$S/undo.out" 8
 		fi
 	done
-	rm -rf "$S"
-	S=""
 	# Its fixed name. Root's alone, or it is not the run's and is named below.
 	if there "$WORK" && root_alone "$WORK" >/dev/null && [ -d "$WORK" ]; then rm -rf "$WORK"; fi
 	left=""
@@ -291,8 +296,16 @@ way_out() {
 		left="$left $uid"
 	done
 	[ -z "$left" ] && right "no process of an account's uid is running" || wrong "processes run as uid$left"
-	left="$(diff <(grep '^was ' "$STATE") <(places) | grep '^[<>]' | tr '\n' ';' | cut -c1-600)"
-	[ -z "$left" ] && right "users, groups, sudoers.d, sshd_config.d, LaunchDaemons and pf are as before" || wrong "changed since before (< gone, > new): $left"
+	sed -n 's/^was //p' "$STATE" >"$S/before"
+	places | sed 's/^was //' >"$S/after"
+	if same_lists "$S/before" "$S/after" >"$S/changed"; then
+		right "users, groups, sudoers.d, sshd_config.d, LaunchDaemons, pf and the deny files are as before"
+	else
+		wrong "changed since before (< gone, > new): $(sed -n -e 's/^diff \([<>]\) /\1 was /p' -e '/^\/.* not read$/p' "$S/changed" | tr '\n' ';' | cut -c1-600)"
+	fi
+	sed -n 's/^note: /  note: /p' "$S/changed"
+	rm -rf "$S"
+	S=""
 	if [ "$EXIT_FAILED" != 0 ]; then
 		echo "g2b-exit: FAIL: $EXIT_FAILED wrong; the state file stays, so start this again once it is mended"
 		return 1

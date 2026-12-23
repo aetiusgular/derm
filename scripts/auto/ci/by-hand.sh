@@ -42,7 +42,8 @@ MAC="$HERE/../mac"
 LIB=/usr/local/lib/derm-auto ETC=/usr/local/etc/derm-auto DB=/private/var/db
 STEP=$LIB/steps/g2a-bridge RECORD=$DB/derm-g2a-bridge.txt
 PASSED=0 FAILED=0
-# The runner's own readers (dscl_read, nested_groups) and its time limit (lim).
+# The runner's own readers (dscl_read, nested_groups, deny_files) and its time
+# limit (lim).
 # shellcheck source=scripts/auto/mac/lib/inventory.sh
 . "$MAC/lib/inventory.sh"
 
@@ -136,9 +137,16 @@ the_runner() {
 	fi
 }
 audit_user() { id -A 2>/dev/null | sed -n 's/^auid=\([0-9][0-9]*\)$/\1/p'; }
-# The two deny files as they are now, for the reader: flags, access lists, and
-# the names and sizes of extended attributes, never what one holds.
-deny_files() { echo "    the two deny files $1:" && ls -lOe@ /private/var/at/cron.deny /private/var/at/at.deny 2>&1 | sed 's/^/      /'; }
+# The two deny files as they are now, for the reader: as macOS's ls has them, and
+# as the step's inventory does (never what an attribute holds). Neither of the
+# two things that the compare leaves out is ever on them here (run 51256675637),
+# so no run in CI shows a note.
+show_deny_files() {
+	set -- "$1" /private/var/at/cron.deny /private/var/at/at.deny
+	echo "    the two deny files $1:"
+	ls -lOe@ "$2" "$3" 2>&1 | sed 's/^/      /'
+	deny_files "$2" "$3" | sed 's/^/      /'
+}
 
 # What is so in the step's session. nohup's word on it is a note: it is why
 # nothing in the bundle starts a program by it.
@@ -181,7 +189,7 @@ bridge() {
 	echo "    the installed step and the copy started here:"
 	diff "$STEP" "$S/step" | sed 's/^/      /'
 	[ "$(diff "$STEP" "$S/step" | grep -c '^[<>]')" = 4 ] && ok "the copy is the installed step but for two lines: SIP, and whose curl answers the fetch" || bad "the copy differs from the installed step in other than two lines"
-	deny_files "before"
+	show_deny_files "before"
 	say "the step, started by hand by $WHO"
 	(cd "$START" && lim 1500 /usr/bin/sudo -n -u "$WHO" /usr/bin/sudo -n /bin/sh "$S/step") </dev/null >"$S/said" 2>&1
 	rc=$?
@@ -201,39 +209,8 @@ bridge() {
 		ok "it fetched once, what root's pin names" || bad "what it asked of curl: $(cat "$S/bin/asked" 2>&1)"
 	out="$(cd / && lim 60 /usr/bin/sudo -n -u derm-runner "$LIB/steps/g2a-bridge-result" </dev/null 2>&1)"
 	[ -n "$last" ] && [ "$out" = "$(cat "$RECORD")" ] && ok "g2a-bridge-result gives derm-runner the whole record" || bad "g2a-bridge-result: $(printf '%s' "$out" | tail -n 3 | tr '\n' ' ')"
-	deny_files "after"
+	show_deny_files "after"
 	nothing_left "the step"
-	an_attribute
-}
-
-# Which extended attribute macOS itself puts on a file, and when. Notes and no
-# check. Published research has it so: a program that carries com.apple.provenance
-# marks each file it makes, writes or renames (github.com/FFRI/ShowProvenanceInfo).
-# No source of Apple's was found. SIP is off here, and with it perhaps the wall
-# that keeps the attribute.
-an_attribute() {
-	local w="$S/w"
-	say "an attribute of macOS's own (notes)"
-	# As derm rewrites a deny file: a new file beside it, then a rename.
-	cc -o "$w" -x c - <<-'EOF' || { note "no compiler answered"; return; }
-		#include <fcntl.h>
-		#include <stdio.h>
-		#include <unistd.h>
-		int main(int n, char **a) {
-			char t[1024];
-			snprintf(t, sizeof t, "%s.tmp", a[1]);
-			int f = open(t, O_CREAT | O_EXCL | O_WRONLY, 0644);
-			return n != 2 || f < 0 || write(f, "x\n", 2) != 2 || close(f) || rename(t, a[1]);
-		}
-	EOF
-	"$w" "$S/w.plain"
-	note "a file rewritten by a program without it carries: $(xattr "$S/w.plain" 2>&1 | tr '\n' ' ')"
-	xattr -wx com.apple.provenance 0102000102030405060708 "$w" 2>"$S/w.err"
-	note "xattr -w on the program: exit $?, $(head -c 200 "$S/w.err" | tr '\n' ' ') it carries: $(xattr "$w" 2>&1 | tr '\n' ' ')"
-	"$w" "$S/w.marked"
-	note "a file rewritten by the program with it: exit $?, it carries: $(xattr "$S/w.marked" 2>&1 | tr '\n' ' ')"
-	xattr -d com.apple.provenance "$S/w.marked" 2>"$S/w.err"
-	note "xattr -d on that file: exit $?, $(head -c 200 "$S/w.err" | tr '\n' ' ') it carries: $(xattr "$S/w.marked" 2>&1 | tr '\n' ' ')"
 }
 
 # A file's lines as they come, until the process $2 that writes them has ended.
@@ -253,7 +230,7 @@ g2b() {
 	the_session
 	mkdir -m 0700 "$b" && tar -xf "$BUNDLE" -C "$b" --no-same-owner && chown -R root:wheel "$b" && install -d -o root -g wheel -m 0700 "$b/evidence" || { bad "the bundle does not unpack"; return; }
 	[ -s "$b/scripts/auto/ci/g2b/g2b-required" ] || { bad "the bundle holds no part of stage 1 (root-macos says why)"; return; }
-	deny_files "before"
+	show_deny_files "before"
 	: >"$S/exits"
 	: >"$S/said"
 	(cd "$START" && exec /bin/sh "$S/session.sh" /bin/bash "$HERE/by-hand.sh" parts "$b" "$S/exits") </dev/null >"$S/said" 2>&1 &
@@ -270,7 +247,7 @@ g2b() {
 	ended g2b-mac.sh '^g2b-mac: [1-9][0-9]* passed, 0 failed, 0 NF with SIP on: PASS$' "every required check passed, and no other ran"
 	ended turns.sh '^g2b-stage1: REHEARSAL OK$' "the turns were rehearsed"
 	ended g2b-exit.sh '^g2b-exit: PASS: everything this run installed is gone$' "the install was taken back out"
-	deny_files "after"
+	show_deny_files "after"
 	nothing_left "stage 1's parts"
 }
 

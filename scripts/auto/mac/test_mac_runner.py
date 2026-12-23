@@ -54,6 +54,37 @@ elif [ -e "$p" ]; then echo "-rwxr-x$m 1 $u 0 64 Jan 1 00:00 $p"
 else exit 1; fi
 """
 
+# Apple's two readers of a deny file as deny_files calls them (file_cmds
+# stat/stat.c; ls/print.c printlong, printxattr, printacl): the file's own mode
+# and size, and what a file of its name in the folder @MARKS@ gives it, a line
+# each: "flag <name>", "bits <n>" (flags with no name), "owner <user>:<group>",
+# "attribute <name>", "access <entry>", or "refused".
+MARKED_STAT = """[ "$1 $2" = "-f %Sp %Su:%Sg %z %f %Sf" ] && {
+m="@MARKS@/${3##*/}"; [ -e "$m" ] || m=/dev/null
+grep -q "^refused stat" "$m" && { echo "stat: $3: Operation not permitted" >&2; exit 1; }
+n=0 names=""
+for f in $(sed -n "s/^flag //p" "$m"); do
+	case $f in compressed) n=$((n + 32)) ;; uchg) n=$((n + 2)) ;; hidden) n=$((n + 32768)) ;; *) n=$((n + 1)) ;; esac
+	names="$names,$f"
+done
+for f in $(sed -n "s/^bits //p" "$m"); do n=$((n + f)); done
+names=${names#,}
+who=$(sed -n "s/^owner //p" "$m")
+echo "$(/usr/bin/stat -c %A "$3" 2>/dev/null || /usr/bin/stat -f %Sp "$3") ${who:-root:wheel} $(wc -c <"$3" | tr -d ' ') $n ${names:--}"
+exit
+}
+"""
+MARKED_LS = """[ "$1" = -lde@ ] && {
+m="@MARKS@/${2##*/}"; [ -e "$m" ] || m=/dev/null
+grep -q "^refused ls" "$m" && { echo "ls: $2: Operation not permitted" >&2; exit 1; }
+s=" "; grep -q "^access " "$m" && s="+"; grep -q "^attribute " "$m" && s="@"
+echo "-rw-r--r--$s 1 root  wheel  6 Dec 22 20:31 $2"
+sed -n "s/^attribute \\(.*\\)/	\\1	  11 /p" "$m"
+sed -n "s/^access / /p" "$m"
+exit
+}
+"""
+
 
 # Review R11-1: the line that, on a second run, offers the undo before step 2.
 R11_EARLY = (
@@ -679,6 +710,200 @@ class Lib(unittest.TestCase):
         self.assertNotIn("SECRET", out)
         inv = LIB.read_text().split("inventory() {")[1]
         self.assertIn("printf '== ssh host keys\\n'\n\thost_key_names /private/etc/ssh\n", inv)
+
+
+class DenyFiles(unittest.TestCase):
+    """What of cron's and at's deny files an install, which writes them, and its
+    undo, which writes them back, may leave otherwise (inventory.sh, deny_files
+    and same_lists). Two things, by name, each said in a note, since macOS
+    changes them itself and no program can put them back:
+
+    - the flag compressed: how macOS stored the file's bytes, and nothing else.
+      Any write drops it (V by run on macOS 26.7.3 and 27.0.1, CI run
+      51256675637; xnu bsd/kern/decmpfs.c), and no program may set it
+      (chflags(2), UF_COMPRESSED);
+    - the attribute com.apple.provenance: a file gets it that a program started
+      from an app wrote, or only renamed, and xattr -d does not take it off (V
+      by run on a Mac, macOS 27.2.1, SIP on; no source of Apple's was found).
+
+    Everything else counts. CI's own two files carry neither (that run), so no
+    run there shows a note, and these tests hold the rule by themselves. Apple's
+    stat and ls are stand-ins, from their source (file_cmds, stat/stat.c and
+    ls/print.c)."""
+
+    COMPRESSED = "flag compressed\n"
+    PROVENANCE = "attribute com.apple.provenance\n"
+
+    def setUp(self):
+        t = tempfile.TemporaryDirectory()
+        self.addCleanup(t.cleanup)
+        self.d = Path(os.path.realpath(t.name))
+        self.f = self.d / "at/cron.deny"
+        for n in ("at", "bin", "marks"):
+            (self.d / n).mkdir()
+        for name, text in (("stat", MARKED_STAT), ("ls", MARKED_LS)):
+            p = self.d / "bin" / name
+            p.write_text("#!/bin/sh\n" + text.replace("@MARKS@", str(self.d / "marks")) + "exit 9\n")
+            p.chmod(0o755)
+
+    def lines(self, marks="", text="Guest\n", mode=0o644):
+        """deny_files's lines on a file as described; no text, no file."""
+        if self.f.is_dir():
+            self.f.rmdir()
+        self.f.unlink(missing_ok=True)
+        if text is not None:
+            self.f.write_text(text)
+            self.f.chmod(mode)
+        (self.d / "marks/cron.deny").write_bytes(marks.encode())
+        return self.read()
+
+    def read(self):
+        rc, out = lib(f'deny_files "{self.f}"', path=f"{self.d}/bin:/usr/bin:/bin")
+        self.assertEqual(rc, 0, out)
+        return out
+
+    def same(self, before, after):
+        """Whether same_lists says so, and its lines, the file's path left out."""
+        (self.d / "a").write_text(before)
+        (self.d / "b").write_text(after)
+        rc, out = lib(f'same_lists "{self.d}/a" "{self.d}/b"')
+        self.assertIn(rc, (0, 1), out)
+        return rc == 0, out.replace(str(self.f), "F").splitlines()
+
+    def note(self, what):
+        return f"note: F: {what} (macOS's own, not compared)"
+
+    def test_each_fact_has_a_line(self):
+        text = "Guest\nsecret-user\n"
+        out = self.lines(self.COMPRESSED + "flag uchg\nbits 64\n" + self.PROVENANCE + "attribute com.apple.quarantine\naccess 0: group:everyone deny write\n", text)
+        sha = hashlib.sha256(text.encode()).hexdigest()
+        self.assertEqual(out.replace(str(self.f), "F").splitlines(), [
+            f"F -rw-r--r-- root:wheel 18 bytes, flags 66, sha256 {sha}",
+            "F access 0: group:everyone deny write",
+            "F attribute com.apple.provenance",
+            "F attribute com.apple.quarantine",
+            "F flag compressed",
+            "F flag uchg",
+        ])
+        # No line of the file, and no attribute's size or value.
+        self.assertNotIn("secret-user", out)
+        self.assertNotRegex(LIB.read_text(), r"xattr -[a-z]*[pl]")
+        self.assertEqual(self.lines(text="").count("\n"), 1)
+        self.assertEqual(self.lines(text=None), f"{self.f} absent\n")
+
+    def test_what_macos_itself_changes_is_a_note(self):
+        for before, after, notes in (
+            ("", "", []),
+            (self.COMPRESSED + self.PROVENANCE, self.COMPRESSED + self.PROVENANCE, []),
+            # Each alone, either way; then both, as the Mac's own run had them.
+            (self.COMPRESSED, "", ["flag compressed went"]),
+            ("", self.COMPRESSED, ["flag compressed came"]),
+            ("", self.PROVENANCE, ["attribute com.apple.provenance came"]),
+            (self.PROVENANCE, "", ["attribute com.apple.provenance went"]),
+            (self.COMPRESSED, self.PROVENANCE, ["flag compressed went", "attribute com.apple.provenance came"]),
+            (self.PROVENANCE, self.COMPRESSED, ["attribute com.apple.provenance went", "flag compressed came"]),
+            # Beside something that stays as it was.
+            (self.COMPRESSED + "flag uchg\naccess 0: user:nobody deny write\nattribute x\n",
+             self.PROVENANCE + "flag uchg\naccess 0: user:nobody deny write\nattribute x\n",
+             ["flag compressed went", "attribute com.apple.provenance came"]),
+        ):
+            with self.subTest(before=before, after=after):
+                same, said = self.same(self.lines(before), self.lines(after))
+                self.assertTrue(same, said)
+                self.assertEqual(sorted(said), sorted(map(self.note, notes)))
+
+    def test_with_anything_else_changed_it_is_not_the_same(self):
+        others = (
+            (dict(marks="flag uchg\n"), "diff > F flag uchg"),
+            (dict(marks="flag hidden\n"), "diff > F flag hidden"),
+            # A flag stat has no name for (UF_TRACKED, 64).
+            (dict(marks="bits 64\n"), "flags 64, "),
+            (dict(marks="attribute com.apple.quarantine\n"), "diff > F attribute com.apple.quarantine"),
+            (dict(marks="access 0: group:everyone deny write\n"), "diff > F access 0: group:everyone deny write"),
+            (dict(marks="owner daemon:wheel\n"), "diff > F -rw-r--r-- daemon:wheel 6 bytes, "),
+            (dict(marks="owner root:staff\n"), "diff > F -rw-r--r-- root:staff 6 bytes, "),
+            (dict(mode=0o600), "diff > F -rw------- root:wheel 6 bytes, "),
+            (dict(text="Guest\nderm-cim15\n"), "diff > F -rw-r--r-- root:wheel 17 bytes, "),
+            (dict(text="guest\n"), "diff > F -rw-r--r-- root:wheel 6 bytes, "),
+            (dict(text=None), "diff > F absent"),
+        )
+        for was, now, notes in (
+            ("", "", []),
+            (self.COMPRESSED, "", ["flag compressed went"]),
+            ("", self.PROVENANCE, ["attribute com.apple.provenance came"]),
+            (self.COMPRESSED, self.PROVENANCE, ["flag compressed went", "attribute com.apple.provenance came"]),
+        ):
+            before = self.lines(was)
+            for change, words in others:
+                with self.subTest(was=was, now=now, change=change):
+                    after = self.lines(**{**change, "marks": now + change.get("marks", "")})
+                    same, said = self.same(before, after)
+                    self.assertFalse(same, said)
+                    self.assertIn(words, "\n".join(said))
+                    if change.get("text", "") is not None:
+                        self.assertEqual(sorted(x for x in said if x.startswith("note: ")), sorted(map(self.note, notes)))
+                    # And back again: what went counts as what came does.
+                    self.assertFalse(self.same(after, before)[0])
+
+    def test_a_name_that_only_looks_like_one_of_the_two_counts(self):
+        names = ["com.apple.provenance2", "com.apple.provenance.x", "com.apple.provenanc", "x.com.apple.provenance", "com.apple.provenance ",
+                 " com.apple.provenance", "com.apple.provenance x", "COM.APPLE.PROVENANCE", "com.apple.provenance\x01", "com.apple.provenance\t",
+                 "com.apple.\u200bprovenance", "com.apple", "provenance", ""]
+        for name in names:
+            for beside in ("", self.PROVENANCE):
+                with self.subTest(name=name, beside=beside):
+                    same, said = self.same(self.lines(), self.lines(f"attribute {name}\n{beside}"))
+                    self.assertFalse(same, said)
+                    self.assertEqual([x for x in said if x.startswith("note: ")], [self.note("attribute com.apple.provenance came")] if beside else [])
+                    self.assertEqual(len([x for x in said if x.startswith("diff > F attribute")]), 1, said)
+        for flag in ("compressed2", "uncompressed", "compressed "):
+            with self.subTest(flag=flag):
+                self.assertEqual(self.same("x\n", f"x\n{self.f} flag {flag}\n"), (False, [f"diff > F flag {flag}"]))
+
+    def test_only_a_deny_file_is_let_off(self):
+        for path in ("/private/etc/ssh/sshd_config.d/x.conf", "/private/var/at/acron.deny", "/private/var/at/at.deny.derm-tmp", "/private/var/at"):
+            for what in ("flag compressed", "attribute com.apple.provenance"):
+                with self.subTest(path=path, what=what):
+                    self.assertEqual(self.same("x\n", f"x\n{path} {what}\n"), (False, [f"diff > {path} {what}"]))
+        for path in ("/private/var/at/at.deny", "/usr/lib/cron/cron.deny"):
+            same, said = self.same("x\n", f"x\n{path} flag compressed\n")
+            self.assertEqual((same, said), (True, [f"note: {path}: flag compressed came (macOS's own, not compared)"]))
+
+    def test_what_was_not_read_is_never_the_same(self):
+        for marks in ("refused stat\n", "refused ls\n"):
+            with self.subTest(marks):
+                was, now = self.lines(marks), self.lines(marks)
+                self.assertEqual((was, now), (f"{self.f} not read\n",) * 2)
+                self.assertEqual(self.same(was, now), (False, ["F not read", "F not read"]))
+        was = self.lines()
+        self.f.unlink()
+        self.f.mkdir()
+        self.assertEqual(self.read(), f"{self.f} not read\n")
+        self.assertFalse(self.same(was, self.read())[0])
+        # A list that is missing is no answer.
+        rc, _ = lib(f'same_lists "{self.d}/a" "{self.d}/none"')
+        self.assertEqual(rc, 1)
+
+    def test_every_other_line_of_a_list_counts(self):
+        a = "== users\nroot 0\nann 501\n== pf\nStatus: Disabled\n"
+        self.assertEqual(self.same(a, a), (True, []))
+        self.assertEqual(self.same(a, a.replace("ann", "bob")), (False, ["diff < ann 501", "diff > bob 501"]))
+        self.assertEqual(self.same(a, a + "\n"), (False, ["diff > "]))
+
+    def test_every_compare_of_the_two_files_has_this_rule(self):
+        # A copy of the two functions is their code, whatever its comments say.
+        def code(text, name):
+            body = re.search(rf"(?ms)^{name}\(\) \{{.*?^\}}$", text)
+            return body and "\n".join(x for x in body.group(0).splitlines()[1:] if not x.lstrip().startswith("#"))
+        ci = HERE.parent / "ci"
+        for f in ci.rglob("*.sh"):
+            for name in ("deny_files", "same_lists"):
+                self.assertIn(code(f.read_text(), name), (None, code(LIB.read_text(), name)), f"{f.name}: {name}")
+        for f in (HERE / "steps/g2a-bridge", ci / "g2b-exit.sh"):
+            text = f.read_text()
+            self.assertIn("deny_files ", text, f.name)
+            self.assertIn("if same_lists " if f.name == "g2b-exit.sh" else "same_lists ", text, f.name)
+            self.assertNotRegex(text, r"compressed|provenance", f.name)
 
 
 class Block(unittest.TestCase):
@@ -1697,8 +1922,10 @@ class Bridge(unittest.TestCase):
         self.bin = d / "bin"
         self.bin.mkdir()
         self.calls = d / "calls"
+        self.marks = d / "marks"
+        self.marks.mkdir()
         fakes = {
-            "ls": FAKE_LS,
+            "ls": FAKE_LS.replace("\n", "\n" + MARKED_LS.replace("@MARKS@", str(self.marks)), 1),
             "csrutil": '#!/bin/sh\nprintf "%s\\n" "${FAKE_SIP-System Integrity Protection status: enabled.}"\n',
             "curl": (
                 "#!/bin/sh\n"
@@ -1727,7 +1954,8 @@ class Bridge(unittest.TestCase):
             "stat": (
                 # %Lp, the mode the step reads: GNU stat -c on Linux, the real
                 # BSD stat on macOS (CI run 50329688349: BSD stat has no -c).
-                '#!/bin/sh\n[ "$1" = -f ] && [ "$2" = %Lp ] && { /usr/bin/stat -c %a "$3" 2>/dev/null || /usr/bin/stat -f %Lp "$3"; exit; }\n'
+                '#!/bin/sh\n' + MARKED_STAT.replace("@MARKS@", str(self.marks)) +
+                '[ "$1" = -f ] && [ "$2" = %Lp ] && { /usr/bin/stat -c %a "$3" 2>/dev/null || /usr/bin/stat -f %Lp "$3"; exit; }\n'
                 '[ "$1" = -f ] && { [ -e "$3" ] && echo "drwxr-xr-x root:wheel"; exit 0; }\nexec /usr/bin/stat "$@"\n'
             ),
         }
@@ -2052,6 +2280,50 @@ class Bridge(unittest.TestCase):
             "g2a-bridge: end: FAIL (tests 6 to 12: PASS, 7 passed, 0 failed, exit 0; inventory: NOT equal)",
         )
         self.assertIn("\ntests 6 to 12: PASS, 7 passed, 0 failed, exit 0\ninventory: NOT equal to the one before", res)
+
+    def marked(self, cron, at):
+        """Shell lines that give the two deny files these marks (MARKED_STAT)."""
+        return f"printf '{cron}' >'{self.marks}/cron.deny'\nprintf '{at}' >'{self.marks}/at.deny'\n"
+
+    def test_what_macos_itself_changes_in_a_deny_file_is_a_note_and_no_fail(self):
+        """The two deny files as a Mac's first run by hand had them, SIP on:
+        cron.deny came compressed, and both came out of derm's writes with an
+        attribute of macOS's own. No undo can put either back."""
+        (self.marks / "cron.deny").write_text("flag compressed\n")
+        z, size, sha = bridge_bundle(self.d, run=self.marked("attribute com.apple.provenance\\n", "attribute com.apple.provenance\\n"))
+        self.write_pin(size, sha)
+        rc, out = self.run_step(FAKE_ZIP=z)
+        res = self.result.read_text()
+        self.assertEqual(rc, 0, res)
+        self.assertEqual(sorted(x for x in res.splitlines() if x.startswith("note: ")), [
+            f"note: {self.at}/at.deny: attribute com.apple.provenance came (macOS's own, not compared)",
+            f"note: {self.at}/cron.deny: attribute com.apple.provenance came (macOS's own, not compared)",
+            f"note: {self.at}/cron.deny: flag compressed went (macOS's own, not compared)",
+        ])
+        self.assertNotIn("diff ", res)
+        self.assertIn("\ninventory: equal to the one before, but for what the notes above say of the deny files\n", res)
+        self.assertEqual(
+            res.splitlines()[-1],
+            "g2a-bridge: end: PASS (tests 6 to 12: PASS, 7 passed, 0 failed, exit 0; inventory: equal)",
+        )
+
+    def test_any_other_change_to_a_deny_file_is_a_fail(self):
+        for n, (cron, at, said) in enumerate((
+            ("attribute com.apple.provenance\\nattribute com.apple.quarantine\\n", "", "cron.deny attribute com.apple.quarantine"),
+            ("", "flag uchg\\n", "at.deny flag uchg"),
+            ("flag compressed\\naccess 0: group:everyone deny write\\n", "", "cron.deny access 0: group:everyone deny write"),
+        )):
+            with self.subTest(said):
+                (self.marks / "cron.deny").write_text("flag compressed\n")
+                (self.marks / "at.deny").write_text("")
+                z, size, sha = bridge_bundle(Path(self.d, f"b{n}"), run=self.marked(cron, at))
+                self.write_pin(size, sha)
+                rc, out = self.run_step(FAKE_ZIP=z)
+                res = self.result.read_text()
+                self.assertEqual(rc, 1, res)
+                self.assertIn(f"\ndiff > {self.at}/{said}\n", res)
+                self.assertIn("\ninventory: NOT equal to the one before", res)
+                self.assertTrue(res.splitlines()[-1].endswith("; inventory: NOT equal)"), res)
 
     def test_m1_5_the_undos_known_traces_are_reported_never_touched(self):
         """Review F1 (changed test, recorded: was "removed by the step and

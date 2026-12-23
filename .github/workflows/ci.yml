@@ -404,8 +404,10 @@ jobs:
         run: |
           set -euo pipefail
           st="$RUNNER_TEMP/g2b-stage" ci=scripts/auto/ci
-          rm -rf "$st" "$st.done" && mkdir -p "$st/bin" "$st/$ci/g2b"
+          rm -rf "$st" "$st.done" && mkdir -p "$st/bin" "$st/$ci/g2b" "$st/scripts/auto/mac/lib"
           cp "$ci/g2b-mac.sh" "$ci/g2b-exit.sh" "$st/$ci/"
+          # The way out compares by the Mac runner's own library.
+          cp scripts/auto/mac/lib/inventory.sh "$st/scripts/auto/mac/lib/"
           cp "$ci/g2b/checks.py" /private/tmp/derm-ci-checks/g2b-required "$st/$ci/g2b/"
           # B3 and B4: the turns and their judge.
           cp "$ci"/g2b/{turns.sh,turn_facts.py,store_facts.py,approver.py,judge_g2b.py,limited.pl} "$st/$ci/g2b/"

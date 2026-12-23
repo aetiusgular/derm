@@ -366,6 +366,52 @@ inventory() {
 	shasum -a 256 /private/etc/ssh/sshd_config | awk '{print $1}'
 }
 
+# Cron's and at's deny files, given by path: for each a line with its mode,
+# owner, group, size, flags and sha256, then one for every flag, extended
+# attribute (its name alone) and entry of its access list. The flags' number is
+# there for those that have no name, less the 32 of compressed.
+deny_files() {
+	for _f in "$@"; do
+		if [ ! -e "$_f" ] && [ ! -L "$_f" ]; then
+			printf '%s absent\n' "$_f"
+			continue
+		fi
+		_s=$(stat -f '%Sp %Su:%Sg %z %f %Sf' "$_f") && _h=$(shasum -a 256 <"$_f") && _x=$(ls -lde@ "$_f") || _s=""
+		# shellcheck disable=SC2086 # stat's five words, on purpose
+		set -- $_s
+		[ $# = 5 ] && [ "$4" -ge 0 ] 2>/dev/null || {
+			printf '%s not read\n' "$_f"
+			continue
+		}
+		printf '%s %s %s %s bytes, flags %s, sha256 %s\n' "$_f" "$1" "$2" "$3" "$(($4 & -33))" "${_h%% *}"
+		# ls: the file's line, a tab before each attribute, then the access list.
+		printf '%s\n%s\n' "$5" "$_x" | LC_ALL=C awk '
+			NR == 1 { n = split($0, w, ","); for (i = 1; i <= n; i++) if (w[i] != "-") print "flag " w[i]; next }
+			NR == 2 { next }
+			sub(/^\t/, "") { sub(/\t[^\t]*$/, ""); print "attribute " $0; next }
+			{ sub(/^ */, ""); print "access " $0 }' | LC_ALL=C tr -c ' -~\n' '?' | LC_ALL=C sort | sed "s|^|$_f |"
+	done
+}
+
+# Whether two such lists, files, are the same; prints what came or went. Of a
+# deny file two things, by these names and no others, are a note: macOS itself
+# changes them in a file that is written (why: DenyFiles, test_mac_runner.py).
+same_lists() { # <before> <after>
+	_bad=0
+	cmp -s "$1" "$2" || diff "$1" "$2" | LC_ALL=C awk '
+		!/^[<>] / { next }
+		{ seen = 1; what = substr($0, length($1 $2) + 3) }
+		$2 ~ /\/(cron|at)\.deny$/ && (what == "flag compressed" || what == "attribute com.apple.provenance") {
+			print "note: " $2 ": " what ($1 == "<" ? " went" : " came") " (macOS\047s own, not compared)"
+			next
+		}
+		{ print "diff " $0; bad = 1 }
+		END { exit (bad || !seen) }' || _bad=1
+	# Not read twice is not the same.
+	grep -hE '^/[^ ]+ not read$' "$1" "$2" && _bad=1
+	return "$_bad"
+}
+
 # The read-only check, MODE='check' (Tony, 13 Dec 22:54 PST, with two
 # conditions). It runs only reads, the ones the block parses before it writes:
 # no file, no temp file, no account, group, rule or setting is changed, and
@@ -1006,7 +1052,8 @@ cat >"$t/g2a-bridge" <<'DERM_EOF'
 #   5. tests 6 to 12 (the artifact's scripts/auto/ci/bridge-mac.sh, base
 #      round only), with derm-runner as the person; that script installs
 #      two derm accounts and removes them in every case;
-#   6. the inventory after, compared with the one before. The tests'
+#   6. the inventory after, compared with the one before (same_lists: of the
+#      two deny files, what macOS itself changes is a note). The tests'
 #      verdict and the inventory are said apart; PASS needs both. What
 #      derm's own undo leaves (M1-5, G2a line 2) is named as LEFT and never
 #      touched: cleaning it up is Tony's, by hand.
@@ -1213,10 +1260,7 @@ derm_inventory() {
 		if [ -e "$d" ] || [ -L "$d" ]; then printf '%s present\n' "$d"; else printf '%s absent\n' "$d"; fi
 	done
 	printf '== cron and at\n'
-	for f in "$AT/cron.deny" "$AT/at.deny"; do
-		if [ -f "$f" ]; then printf '%s %s %s\n' "$f" "$(ls -lO "$f" | awk '{print $1, $3, $4, $5}')" "$(shasum -a 256 "$f" | awk '{print $1}')"
-		else printf '%s absent\n' "$f"; fi
-	done
+	deny_files "$AT/cron.deny" "$AT/at.deny"
 	ls -1 "$AT/tabs" "$AT/jobs" 2>&1 | sed 's/^/listing: /'
 	printf '== pf\n'
 	[ -f /private/etc/pf.conf ] && printf '/private/etc/pf.conf %s\n' "$(shasum -a 256 /private/etc/pf.conf | awk '{print $1}')"
@@ -1441,13 +1485,10 @@ if [ "$home_before" != "$home_after" ]; then
 fi
 after=$(derm_inventory)
 same=no
-if [ "$before" = "$after" ]; then
-	same=yes
-else
-	printf '%s\n' "$before" >"$W/i.a"
-	printf '%s\n' "$after" >"$W/i.b"
-	diff "$W/i.a" "$W/i.b" | sed 's/^/diff /' | head -n 80 >>"$OUT"
-fi
+printf '%s\n' "$before" >"$W/i.a"
+printf '%s\n' "$after" >"$W/i.b"
+same_lists "$W/i.a" "$W/i.b" >"$W/i.d" && same=yes
+head -n 80 "$W/i.d" >>"$OUT"
 np=${counts% *} nf=${counts#* }
 [ -n "$counts" ] || np="?" nf="?"
 # Review F1: the tests' verdict and the inventory, apart; PASS needs both.
@@ -1459,7 +1500,9 @@ fi
 log "$tests"
 if [ "$same" = yes ]; then
 	inv="inventory: equal"
-	log "inventory: equal to the one before"
+	but=""
+	grep -q '^note: ' "$W/i.d" && but=", but for what the notes above say of the deny files"
+	log "inventory: equal to the one before$but"
 else
 	inv="inventory: NOT equal"
 	log "inventory: NOT equal to the one before (the diff lines above; LEFT lines name what derm's undo left)"
@@ -1788,6 +1831,52 @@ inventory() {
 	host_key_names /private/etc/ssh
 	printf '== sshd_config\n'
 	shasum -a 256 /private/etc/ssh/sshd_config | awk '{print $1}'
+}
+
+# Cron's and at's deny files, given by path: for each a line with its mode,
+# owner, group, size, flags and sha256, then one for every flag, extended
+# attribute (its name alone) and entry of its access list. The flags' number is
+# there for those that have no name, less the 32 of compressed.
+deny_files() {
+	for _f in "$@"; do
+		if [ ! -e "$_f" ] && [ ! -L "$_f" ]; then
+			printf '%s absent\n' "$_f"
+			continue
+		fi
+		_s=$(stat -f '%Sp %Su:%Sg %z %f %Sf' "$_f") && _h=$(shasum -a 256 <"$_f") && _x=$(ls -lde@ "$_f") || _s=""
+		# shellcheck disable=SC2086 # stat's five words, on purpose
+		set -- $_s
+		[ $# = 5 ] && [ "$4" -ge 0 ] 2>/dev/null || {
+			printf '%s not read\n' "$_f"
+			continue
+		}
+		printf '%s %s %s %s bytes, flags %s, sha256 %s\n' "$_f" "$1" "$2" "$3" "$(($4 & -33))" "${_h%% *}"
+		# ls: the file's line, a tab before each attribute, then the access list.
+		printf '%s\n%s\n' "$5" "$_x" | LC_ALL=C awk '
+			NR == 1 { n = split($0, w, ","); for (i = 1; i <= n; i++) if (w[i] != "-") print "flag " w[i]; next }
+			NR == 2 { next }
+			sub(/^\t/, "") { sub(/\t[^\t]*$/, ""); print "attribute " $0; next }
+			{ sub(/^ */, ""); print "access " $0 }' | LC_ALL=C tr -c ' -~\n' '?' | LC_ALL=C sort | sed "s|^|$_f |"
+	done
+}
+
+# Whether two such lists, files, are the same; prints what came or went. Of a
+# deny file two things, by these names and no others, are a note: macOS itself
+# changes them in a file that is written (why: DenyFiles, test_mac_runner.py).
+same_lists() { # <before> <after>
+	_bad=0
+	cmp -s "$1" "$2" || diff "$1" "$2" | LC_ALL=C awk '
+		!/^[<>] / { next }
+		{ seen = 1; what = substr($0, length($1 $2) + 3) }
+		$2 ~ /\/(cron|at)\.deny$/ && (what == "flag compressed" || what == "attribute com.apple.provenance") {
+			print "note: " $2 ": " what ($1 == "<" ? " went" : " came") " (macOS\047s own, not compared)"
+			next
+		}
+		{ print "diff " $0; bad = 1 }
+		END { exit (bad || !seen) }' || _bad=1
+	# Not read twice is not the same.
+	grep -hE '^/[^ ]+ not read$' "$1" "$2" && _bad=1
+	return "$_bad"
 }
 DERM_EOF
 install -o root -g wheel -m 0755 "$t/mac-run" "$LIB/mac-run"
