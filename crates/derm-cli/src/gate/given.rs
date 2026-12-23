@@ -202,9 +202,13 @@ pub fn for_hook() -> Env {
         }
         env.0.insert("DERM_CHAT_ID".into(), chat.into());
     }
+    #[cfg(not(test))]
+    let look: Look = find;
+    #[cfg(test)]
+    let look = LOOK.with(std::cell::Cell::get);
     let given = in_time(LOOKS_FOR, {
         let (env, started_with) = (env.clone(), started_with.clone());
-        move || find(&env, &started_with, argument)
+        move || look(&env, &started_with, argument)
     });
     let refused = match given.get(REFUSED) {
         Some(_) => None,
@@ -213,6 +217,15 @@ pub fn for_hook() -> Env {
     env.0.extend(given);
     env.0.extend(refused.map(|why| (REFUSED.to_string(), why)));
     env
+}
+
+/// How a gate looks for its chat ([`find`]).
+type Look = fn(&Env, &Env, Option<&str>) -> BTreeMap<String, String>;
+
+#[cfg(test)]
+thread_local! {
+    /// A unit test's stand-in for [`find`], for [`for_hook`] on its thread.
+    static LOOK: std::cell::Cell<Look> = const { std::cell::Cell::new(find) };
 }
 
 /// What `look` finds within `limit`, else why every call is refused. A `look`

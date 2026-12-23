@@ -505,6 +505,26 @@ fn a_gate_that_looks_too_long_for_its_chat_refuses() {
     assert!(LOOKS_FOR.as_secs() + ask <= 110);
 }
 
+/// The limit holds for the search a hook makes, and not only where a test calls
+/// [`in_time`].
+#[test]
+fn a_hook_looks_for_its_chat_no_longer_than_the_limit() {
+    LOOK.with(|l| {
+        l.set(|_, _, _| {
+            std::thread::sleep(LOOKS_FOR * 2);
+            BTreeMap::new()
+        })
+    });
+    let start = std::time::Instant::now();
+    let env = for_hook();
+    let took = start.elapsed();
+    LOOK.with(|l| l.set(find));
+    let why = env.get(REFUSED).unwrap_or_default().to_string();
+    let limit = format!("for {} seconds", LOOKS_FOR.as_secs());
+    assert!(why.contains(&limit), "{why}");
+    assert!(took < LOOKS_FOR * 3 / 2, "{took:?}");
+}
+
 /// Linux gives a running program's path with no link in it, so it is compared
 /// as it is. A look at it would wait on the file system the program is on, and
 /// while one that has stopped answering keeps a process waiting, the process
