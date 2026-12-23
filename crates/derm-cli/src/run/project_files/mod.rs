@@ -29,6 +29,7 @@ mod copilot_cli;
 mod crush;
 mod droid;
 mod gemini;
+mod goose;
 mod oh_my_pi;
 mod openclaude;
 pub(crate) mod pi;
@@ -75,6 +76,7 @@ pub fn refusal(a: &Args, cwd: &Path, acp: bool) -> Result<(), String> {
         "copilot-cli" => copilot_cli::taken(&a.rest, &env),
         "droid" => droid::unread(&a.rest, &env),
         "gemini" => gemini::taken(&a.rest, &env),
+        "goose" => goose::taken(&env),
         "openclaude" => openclaude::taken(&a.rest, &env, None),
         "pi" => pi::unread(&env),
         "qwen-code" => qwen_code::taken(&env),
@@ -264,6 +266,7 @@ pub fn here(id: &str, env: &Env) -> Option<Registered> {
             codex::here(cwd, &codex_home)
         }
         "gemini" => gemini::here(env),
+        "goose" => stops(goose::taken(env)),
         "oh-my-pi" => oh_my_pi::here(env),
         "openclaude" => openclaude::here(env),
         "pi" => pi::here(env),
