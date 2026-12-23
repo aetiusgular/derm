@@ -27,6 +27,7 @@ mod gemini;
 mod openclaude;
 pub(crate) mod pi;
 mod qwen_code;
+pub mod watch;
 
 /// What takes derm's gate away, or may, and what to do about it.
 pub struct Taken {

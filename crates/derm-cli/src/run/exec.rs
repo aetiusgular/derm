@@ -195,6 +195,51 @@ pub fn wait(child: &mut Child) -> std::io::Result<ExitStatus> {
     }
 }
 
+/// Ends the chat whose agent is `child`, this process's own: it and every program below it
+/// are told to, and are ended after `grace`. An agent may be a small program that starts the
+/// real one, which goes on when that small one has ended.
+pub fn end(child: u32, grace: Duration) {
+    use derm_core::peer::{ancestors, start_time};
+    let uid = derm_core::platform::real_user();
+    let running = || {
+        let all = derm_core::kinfo::processes_of(uid);
+        all.map_or(vec![child], |all| {
+            let all = all.iter().filter(|p| !p.zombie);
+            all.map(|p| p.pid).collect()
+        })
+    };
+    // Looked up now: once the agent has ended, what it started has another parent. With its
+    // start an id names one program, and a later one with that id is another.
+    let named = |pid: &u32| (*pid, start_time(*pid));
+    let is_below = |pid: &&u32| **pid == child || ancestors(**pid).contains(&child);
+    let chat: Vec<_> = running().iter().filter(is_below).map(named).collect();
+    let is_one = |pid: &u32| chat.contains(&named(pid));
+    let send = |signal| {
+        let mut left = running();
+        left.retain(|pid| is_one(pid) || ancestors(*pid).iter().any(is_one));
+        for pid in &left {
+            // SAFETY: a signal, or 0 for none, to a program whose id was just read.
+            unsafe { libc::kill(*pid as libc::pid_t, signal) };
+        }
+        !left.is_empty()
+    };
+    send(libc::SIGTERM);
+    let start = std::time::Instant::now();
+    while start.elapsed() < grace {
+        if !send(0) {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    // What one of them starts meanwhile is there the next time.
+    for _ in 0..50 {
+        if !send(libc::SIGKILL) {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
 /// The exit code `derm run` returns: the child's, or 128 + the signal.
 pub fn code(status: &ExitStatus) -> (u8, Option<i32>) {
     use std::os::unix::process::ExitStatusExt;

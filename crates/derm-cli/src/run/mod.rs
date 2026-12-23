@@ -1837,8 +1837,9 @@ fn run_io(argv: &[String], env: &RunEnv, filter: Option<StdioFilter>) -> Result<
         let on_account = false;
         !on_account && a.boundary != Boundary::Sbx
     };
+    let acp = filter.is_some();
     if gate_is_yours {
-        project_files::refusal(&a, Path::new(&cwd), filter.is_some()).map_err(|e| (2, e))?;
+        project_files::refusal(&a, Path::new(&cwd), acp).map_err(|e| (2, e))?;
     }
 
     // Step P (request PA-6 and the base's; contracts/projects.md 1.4,
@@ -3180,6 +3181,10 @@ fn run_io(argv: &[String], env: &RunEnv, filter: Option<StdioFilter>) -> Result<
         )),
         _ => None,
     };
+    let watch = match gate_is_yours {
+        true => project_files::watch::Watch::start(&a, Path::new(&cwd), acp, &chat, pid),
+        false => None,
+    };
     #[cfg(unix)]
     let waited = match (pty_session.as_mut(), child.as_mut()) {
         (Some(s), _) => s.wait(publisher.as_ref()),
@@ -3191,6 +3196,11 @@ fn run_io(argv: &[String], env: &RunEnv, filter: Option<StdioFilter>) -> Result<
         Some(c) => exec::wait(c),
         None => Err(std::io::Error::other("no harness")),
     };
+    let ended = watch.and_then(project_files::watch::Watch::end);
+    if let Some((why, fix)) = &ended {
+        // The agent may have left the cursor in a line of its own.
+        eprintln!("\nderm run: ended this chat, since {why}: {fix}");
+    }
     let status = waited.map_err(|e| (1, format!("waiting for {}: {e}", p.program)))?;
     #[cfg(unix)]
     let screens = publisher.map(|pb| {
@@ -3266,6 +3276,9 @@ fn run_io(argv: &[String], env: &RunEnv, filter: Option<StdioFilter>) -> Result<
         if a.boundary.name() == "srt" {
             detail["exitOf"] = json!("srt");
         }
+        if let Some((why, _)) = &ended {
+            detail["endedByDerm"] = json!(why);
+        }
         // LOG-1: hooks the chat's bridge turned away, whose records are not
         // in this log.
         if bridge_refused > 0 {
@@ -3304,6 +3317,10 @@ fn run_io(argv: &[String], env: &RunEnv, filter: Option<StdioFilter>) -> Result<
     drop(cleanup);
     if let Some(why) = refused_after_start {
         return Err((1, why));
+    }
+    // An agent may say that all went well when it is told to end.
+    if ended.is_some() && code == 0 {
+        return Ok(1);
     }
     Ok(code)
 }

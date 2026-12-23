@@ -14,7 +14,7 @@
 //!
 //! Where it fails on a hook, since the hook's `matcher` or `prompt` is no text, it runs no
 //! hook at all for the call. No settings help against that, so derm does not start it
-//! beside such a hook of the project's.
+//! beside such a hook of the project's, and ends a chat that one comes into.
 //!
 //! Run with Qwen Code 0.31.0: a project that switches the hooks off, has a copy of your
 //! hook, names derm's among those that rest, sets each mode, moves each file, by its
@@ -138,6 +138,11 @@ pub(super) fn taken(env: &Env) -> Option<Taken> {
         Ok(_) => unmatched(env),
         Err(unread) => Some(unread),
     }
+}
+
+/// The files of the project that can take derm's gate away while a chat runs.
+pub(super) fn files(env: &Env) -> Vec<PathBuf> {
+    env.cwd.iter().map(|cwd| project_settings(cwd)).collect()
 }
 
 /// The settings of the project in `cwd`.

@@ -17,7 +17,8 @@
 //!
 //! Where it cannot match the condition of a hook (its `if`), since that is too long, it
 //! runs no hook at all for the call. Nothing on its line helps against that, so derm does
-//! not start it beside such a hook of the project's, or one with derm's name.
+//! not start it beside such a hook of the project's, or one with derm's name, and ends a
+//! chat that one comes into.
 //!
 //! derm looks in the worktrees that OpenClaude has made too, since a chat can go into one
 //! and has its settings then, and for skills in the folders that the line adds. It does not
