@@ -398,6 +398,12 @@ fn a_rule_for_a_whole_server_is_read_as_it_is() {
         ("a__b/*", "claude-code", "mcp__a__b__drop"),
         ("a__b/*", "claude-code", "mcp__plugin_team_a__b__drop"),
         ("a__b/drop", "claude-code", "mcp__a__b__drop"),
+        // `My Server (prod)`
+        (
+            "my_server__prod/*",
+            "claude-code",
+            "mcp__My_Server__prod___drop",
+        ),
     ] {
         let with = |action: &str| answer(&["allow *", &format!("{action} {rule}")], agent, tool);
         assert_eq!(

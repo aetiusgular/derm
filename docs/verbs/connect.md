@@ -37,7 +37,7 @@ OpenCode, Kilo and oh-my-pi name an MCP tool `<server>_<tool>`, so a server call
 
 Some agents shorten the name of an MCP tool, and derm's gate is given the short one. Pi, Hermes, oh-my-pi and OpenClaw cut a name at 64 characters, Qwen Code at 63 and Codex at 128. Pi and Codex put a hash behind the names of two tools that differ only in characters such as `-` and `_`, and Codex behind those of two such servers. oh-my-pi leaves the server's name out of a tool's name that begins with it.
 
-In your policy write the tool's whole name, in small letters and with `_` for every other character: `knowledge/delete_customer_records`. A `deny` or an `ask` for it holds under the short name too. An `allow` does not, since the short name does not say which tool it was: the call asks. To allow such a tool, or to decide one of two that share a name, write the name that the agent shows, with its hash: `kb/drop_it_59e1b8f7` for `mcp__kb__drop_it_59e1b8f7`.
+In your policy write the tool's whole name, in small letters and with `_` for every other character: `knowledge/delete_customer_records`. Where a server's name ends in such a character, leave that last `_` out: `my_server__prod/*` for the server `My Server (prod)`. A `deny` or an `ask` for it holds under the short name too. An `allow` does not, since the short name does not say which tool it was: the call asks. To allow such a tool, or to decide one of two that share a name, write the name that the agent shows, with its hash: `kb/drop_it_59e1b8f7` for `mcp__kb__drop_it_59e1b8f7`.
 
 ## Registering a gate: `--gate` and `--ungate`
 
