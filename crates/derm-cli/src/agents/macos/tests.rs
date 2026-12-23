@@ -798,6 +798,10 @@ fn handwritten_logout_posts_the_record_of_a_revoke_it_asked_for() {
     assert_eq!(e.harness, "claude-code");
     assert_eq!(e.chat_id, "agents-work");
     assert_eq!(
+        e.summary,
+        "claude-code's own logout as derm-work exited 0; the sign-in file is gone"
+    );
+    assert_eq!(
         e.detail,
         serde_json::json!({
             "account": "derm-work",
@@ -825,12 +829,17 @@ fn handwritten_logout_posts_the_record_of_a_revoke_it_asked_for() {
 }
 
 /// A logout of Claude Code on `h` that shows no revoke: its record's detail is
-/// `want`, and its last line says `why`.
-fn no_revoke(mut h: Rec, want: serde_json::Value, why: &str) {
+/// `want`, its summary ends in `ended`, and its last line says `why`.
+fn no_revoke(mut h: Rec, want: serde_json::Value, ended: &str, why: &str) {
     let (o, kept) = derm_agents(&mut h, false, true, &LOGOUT);
     assert_eq!(want["exitCode"], o.code, "{why}: {}{}", o.out, o.err);
     assert_eq!(kept.len(), 1, "{why}: {kept:?}\n{}", o.out);
     assert_eq!(kept[0].detail, want, "{why}");
+    assert_eq!(
+        kept[0].summary,
+        format!("claude-code's own logout as derm-work {ended}"),
+        "{why}"
+    );
     assert!(!o.out.contains(claude().revoke), "{why}: {}", o.out);
     let last = format!("no revoke was shown to reach Anthropic ({why}), so sign the claude-code sign-in out in claude.ai's settings (https://claude.ai/settings/account, \"Where you're logged in\") too");
     assert_eq!(o.out.lines().last(), Some(last.as_str()), "{}", o.out);
@@ -849,6 +858,7 @@ fn handwritten_logout_claims_no_revoke_that_was_not_shown() {
         },
         json!({"account": "derm-work", "exitCode": 0, "hadFile": true, "fileAfter": "no",
             "revoked": null, "revokeAsked": false, "admitted": [], "failed": []}),
+        "exited 0; the sign-in file is gone",
         "no connection reached platform.claude.com",
     );
     no_revoke(
@@ -858,9 +868,11 @@ fn handwritten_logout_claims_no_revoke_that_was_not_shown() {
         },
         json!({"account": "derm-work", "exitCode": 0, "hadFile": false, "fileAfter": "no",
             "revoked": null, "revokeAsked": false, "admitted": ["platform.claude.com:443"], "failed": []}),
+        "exited 0; there is no sign-in file",
         "there was no sign-in file to revoke",
     );
-    // The logout failed, or a signal ended it: the file stays.
+    // The logout failed, the root helper refused, or a signal ended it: the
+    // file stays.
     for login_exit in [Some(1), None] {
         no_revoke(
             Rec {
@@ -869,6 +881,7 @@ fn handwritten_logout_claims_no_revoke_that_was_not_shown() {
             },
             json!({"account": "derm-work", "exitCode": 1, "hadFile": true, "fileAfter": "yes",
                 "revoked": null, "revokeAsked": false, "admitted": ["platform.claude.com:443"], "failed": []}),
+            "failed or was refused; the sign-in file is still there",
             "the logout did not end well",
         );
     }
@@ -884,6 +897,7 @@ fn handwritten_logout_claims_no_revoke_that_was_not_shown() {
         },
         json!({"account": "derm-work", "exitCode": 0, "hadFile": true, "fileAfter": "no",
             "revoked": null, "revokeAsked": false, "admitted": [], "failed": [refused]}),
+        "exited 0; the sign-in file is gone",
         &format!("the tunnel could not reach {refused}"),
     );
     // The root helper cannot say whether the file is there.
@@ -893,9 +907,10 @@ fn handwritten_logout_claims_no_revoke_that_was_not_shown() {
             present_exit: Some(1),
             ..host()
         },
-        json!({"account": "derm-work", "exitCode": 0, "hadFile": false, "fileAfter": "unknown",
+        json!({"account": "derm-work", "exitCode": 0, "hadFile": null, "fileAfter": "unknown",
             "revoked": null, "revokeAsked": false, "admitted": ["platform.claude.com:443"], "failed": []}),
-        "there was no sign-in file to revoke",
+        "exited 0; derm could not check for the sign-in file",
+        "derm could not check for a sign-in file before it",
     );
 }
 

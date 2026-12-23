@@ -2135,6 +2135,103 @@ fn sbt_17_a_logout_is_recorded_in_the_activity_log() {
     );
 }
 
+/// contracts/events.md 7.7: the record's summary says how the logout ended and
+/// what became of the file, not "signed out" of a logout that failed or that
+/// derm's helper refused; and a file that derm could not look for is `null` in
+/// `hadFile`, as it is "unknown" in `fileAfter`, and not `false`.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_logouts_record_says_how_it_ended_and_tells_unknown_from_no() {
+    let st = setup("logout-summary", false);
+    let store = st.home.join("signin/claude-code");
+    std::fs::create_dir_all(&store).unwrap();
+    let ran = st.d.0.join("ran");
+    let logout = |there: bool, end: &str, change: &dyn Fn(&mut Ctx<'_>)| {
+        let file = store.join(".credentials.json");
+        let _ = std::fs::remove_file(&file);
+        let _ = std::fs::remove_file(&ran);
+        if there {
+            std::fs::write(&file, "made-up").unwrap();
+        }
+        script(
+            &st.d.0,
+            "claude",
+            &format!(
+                "echo x > '{}'\nfile=\"$HOME/signin/claude-code/.credentials.json\"\n{end}",
+                ran.display()
+            ),
+        );
+        let kept = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let into = kept.clone();
+        let r = go(
+            &st,
+            &["logout", "claude-code", "--account", "max"],
+            move |c| {
+                c.record = std::sync::Arc::new(move |e: &derm_core::event::Event| {
+                    into.lock().unwrap().push(e.clone());
+                    Ok(())
+                });
+                change(c);
+            },
+        );
+        let kept = kept.lock().unwrap().clone();
+        assert_eq!(kept.len(), 1, "{} {}", r.out, r.err);
+        let d = &kept[0].detail;
+        let facts = serde_json::json!([d["exitCode"], d["hadFile"], d["fileAfter"]]);
+        (kept[0].summary.clone(), facts, r, ran.exists())
+    };
+    let deletes = "rm -f \"$file\"";
+    let as_is = |_: &mut Ctx<'_>| {};
+    // The logout fails, or derm's helper refuses and it never runs.
+    let refuses = script(&st.d.0, "refuses", "exit 126");
+    let (summary, facts, _, started) = logout(true, "exit 1", &as_is);
+    let (refused, facts_refused, _, never) = logout(true, deletes, &|c| {
+        c.helper = Ok(refuses.clone());
+    });
+    assert!(started && !never);
+    for (summary, facts) in [(summary, facts), (refused, facts_refused)] {
+        assert_eq!(
+            summary,
+            "claude-code's own logout as derm-max failed or was refused; the sign-in file is still there"
+        );
+        assert_eq!(facts, serde_json::json!([1, true, "yes"]));
+    }
+    // derm cannot look for the file: sudo gives no answer to the question.
+    let no_answer = script(&st.d.0, "no-answer", "exit 1");
+    let (summary, facts, r, _) = logout(true, deletes, &|c| c.sh = no_answer.clone());
+    assert_eq!(
+        summary,
+        "claude-code's own logout as derm-max exited 0; derm could not check for the sign-in file"
+    );
+    assert_eq!(facts, serde_json::json!([0, null, "unknown"]));
+    assert!(
+        r.out
+            .contains("(derm could not check for a sign-in file before it)"),
+        "{}",
+        r.out
+    );
+    // It ends well.
+    let (summary, facts, ..) = logout(true, deletes, &as_is);
+    assert_eq!(
+        summary,
+        "claude-code's own logout as derm-max exited 0; the sign-in file is gone"
+    );
+    assert_eq!(facts, serde_json::json!([0, true, "no"]));
+    let (summary, facts, ..) = logout(false, deletes, &as_is);
+    assert_eq!(
+        summary,
+        "claude-code's own logout as derm-max exited 0; there is no sign-in file"
+    );
+    assert_eq!(facts, serde_json::json!([0, false, "no"]));
+    // It exits 0 and deletes nothing.
+    let (summary, facts, ..) = logout(true, "", &as_is);
+    assert_eq!(
+        summary,
+        "claude-code's own logout as derm-max exited 0; the sign-in file is still there"
+    );
+    assert_eq!(facts, serde_json::json!([0, true, "yes"]));
+}
+
 /// Review SR-2: the line on the revoke says what was shown. That one was
 /// asked for, only after a logout that exited 0, with a sign-in file there
 /// before, a connection admitted to its sign-in host and none that failed.
