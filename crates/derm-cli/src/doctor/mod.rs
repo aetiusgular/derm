@@ -1101,6 +1101,31 @@ fn is_launcher(hook: &Path) -> bool {
     hook.file_name().is_some_and(|n| n == "derm-gate.sh")
 }
 
+/// The hook of derm's plugin in Codex's cache, and the folder of its copies.
+/// Only found: who may write it is asked before it is run ([`checked_hook`]).
+fn codex_plugin_hook(env: &Env, home: &Path) -> Result<(PathBuf, PathBuf), String> {
+    let codex = env
+        .var("CODEX_HOME")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| home.join(".codex"));
+    let dir = codex.join("plugins/cache/derm/derm");
+    // The highest version folder, read as a version; a name that is not one
+    // is never picked (security review L9: `zzz` sorted last). Codex keeps
+    // one copy: `plugin add` puts it in the place of the one before
+    // (0.167.2 and 0.180.0, run).
+    let best = std::fs::read_dir(&dir)
+        .map_err(|e| format!("{}: {e}", dir.display()))?
+        .filter_map(|e| e.ok())
+        .filter_map(|e| {
+            let name = e.file_name().to_string_lossy().into_owned();
+            semver(&name).map(|v| (v, e.path()))
+        })
+        .filter_map(|(v, p)| plugin_hook(&p).map(|h| (v, h)))
+        .max_by_key(|(v, _)| *v)
+        .ok_or_else(|| format!("no installed copy under {}", dir.display()))?;
+    Ok((best.1, dir))
+}
+
 fn installed_hook(id: &str, env: &Env) -> Result<PathBuf, String> {
     let home = env.home.as_ref().ok_or("HOME is not set")?;
     match id {
@@ -1161,26 +1186,8 @@ fn installed_hook(id: &str, env: &Env) -> Result<PathBuf, String> {
             }))
         }
         "codex" => {
-            let codex = env
-                .var("CODEX_HOME")
-                .map(PathBuf::from)
-                .unwrap_or_else(|| home.join(".codex"));
-            let dir = codex.join("plugins/cache/derm/derm");
-            // The highest version folder, read as a version; a name that is
-            // not one is never picked (security review L9: `zzz` sorted last).
-            // Which copy Codex itself loads when several are cached is not
-            // verified; the highest is the one it installed last.
-            let best = std::fs::read_dir(&dir)
-                .map_err(|e| format!("{}: {e}", dir.display()))?
-                .filter_map(|e| e.ok())
-                .filter_map(|e| {
-                    let name = e.file_name().to_string_lossy().into_owned();
-                    semver(&name).map(|v| (v, e.path()))
-                })
-                .filter_map(|(v, p)| plugin_hook(&p).map(|h| (v, h)))
-                .max_by_key(|(v, _)| *v)
-                .ok_or_else(|| format!("no installed copy under {}", dir.display()))?;
-            checked_hook(&best.1, &dir)
+            let (hook, dir) = codex_plugin_hook(env, home)?;
+            checked_hook(&hook, &dir)
         }
         // Gemini installs an extension by copying it into
         // `~/.gemini/extensions/<name>` (gemini-cli 0.68.0,
@@ -1781,9 +1788,13 @@ fn on_failure(id: &str, row: &Value, env: &Env, installed: Option<&str>) -> OnFa
         return out;
     }
     let own = codex_hooks_json_blocks(env);
-    let plugin = installed_hook(id, env)
-        .ok()
-        .map(|hook| blocks_on_failure(&hook));
+    // Read here, not run: a copy that a group may write counts too, since Codex
+    // runs it.
+    let plugin = env
+        .home
+        .as_deref()
+        .and_then(|home| codex_plugin_hook(env, home).ok())
+        .map(|(hook, _)| blocks_on_failure(&hook));
     let sets = own == Some(true) || plugin == Some(true);
     let version = installed.and_then(codex_version);
     let reads = version.as_ref().map(|(_, reads)| *reads);
