@@ -1196,6 +1196,9 @@ class Expiry(Folder):
     # No piece of these may ever be said.
     HELD = {"accessToken": "sk-ant-oat01-made-up-access-QWERTZUIOP", "refreshToken": "sk-ant-ort01-made-up-refresh-ASDFGHJKL", "rateLimitTier": "tier_made_up_YXCVBNM",
             "clientId": "client-made-up-0a1b2c3d", "trustedDeviceToken": "device-made-up-8c9d0e1f"}
+    # The numbers a "not judged" may say, and where: what became of the time,
+    # at its end, and which processes run.
+    NUMBERS = r"; its expiry time (?:reads \d{13}|was \d{13} and may now be \d{13})(?=\n)|(?<= \(pid )\d+, parent \d+(?=\))"
 
     def setUp(self):
         super().setUp()
@@ -1271,7 +1274,7 @@ class Expiry(Folder):
         self.assertEqual(err, "")
         self.assertRegex(out, r"\A(\d{13} \d{13}|not judged: [ -~]+)\n\Z")
         if out.startswith("not judged"):
-            self.assertNotRegex(out, r"\d{5}")
+            self.assertNotRegex(re.sub(self.NUMBERS, "", out), r"\d{5}")
         for v in (*self.HELD.values(), "user:inference", "user:profile"):
             for i in range(len(v) - 5):
                 self.assertNotIn(v[i:i + 6], out)
@@ -1449,7 +1452,7 @@ class Expiry(Folder):
             with unittest.mock.patch.dict(os.environ, {name: "x"}):
                 self.refused("inside a chat")
         asked = []
-        self.m.running = lambda uid: asked.append(uid) or [77]
+        self.m.running = lambda uid: asked.append(uid) or [(77, 900, "/usr/local/lib/derm/bin/claude")]
         self.refused("is running")
         self.assertEqual(asked, [self.uid])
 
@@ -1467,38 +1470,127 @@ class Expiry(Folder):
         self.addCleanup(p.wait)
         self.addCleanup(p.kill)
         self.assertEqual(p.stdout.readline(), "up\n")
-        mine = m.running(os.getuid())
-        self.assertIn(p.pid, mine)
+        mine = {x[0]: x[1:] for x in m.running(os.getuid())}
+        self.assertEqual(mine[p.pid], (os.getpid(), m.program(p.pid)))
         self.assertNotIn(os.getpid(), mine)
         self.assertEqual(m.running(54321), [])
         # A list that cannot be read, or that is not whole, is no answer.
-        for what, body in (("fails", "echo $PPID 1 0 0 x; exit 1"), ("is empty", "exit 0"), ("is not of numbers", "echo a b c d e"), ("leaves this program out", "echo 1 0 0 0 launchd")):
+        for what, body in (("fails", "echo $PPID 1 0 0; exit 1"), ("is empty", "exit 0"), ("is not of numbers", "echo a b c d"), ("has not its numbers", "echo $PPID 1 0"), ("has more than its numbers", "echo $PPID 1 0 0 0"),
+                           ("leaves this program out", "echo 1 0 0 0")):
             with self.subTest(what):
                 (self.d / "ps").write_text("#!/bin/sh\n%s\n" % body)
                 (self.d / "ps").chmod(0o755)
                 m.PS = str(self.d / "ps")
                 self.refused("ValueError" if "numbers" in what else "the list of processes could not be read")
 
-    def test_which_programs_may_be_a_chats(self):
-        # The account's, by either uid, with any parent and wherever they are;
-        # not the agents that launchd runs for any user.
-        m = self.asks_ps()
+    def lists(self, m, *those):
+        """m's ps lists these (pid, parent, uid, ruid), and what is always there:
+        launchd, this program, and ps, which macOS starts as root by its
+        set-uid bit for the one who asks. Asked for their names it gives what
+        macOS's does, argv[0], and each of them says there that it is lsd."""
+        lines = ["1 0 0 0", "$PPID 1 0 0", "$$ $PPID 0 %d" % self.uid, *("%5d %5d %5d %5d" % x for x in those)]
         m.PS = str(self.d / "ps")
-        (self.d / "ps").touch(mode=0o755)
+        (self.d / "ps").write_text('#!/bin/sh\ncase "$*" in "-axo pid=,ppid=,uid=,ruid=") name= ;; "-axo pid=,ppid=,uid=,ruid=,comm=") name=" /usr/libexec/lsd" ;; *) exit 9 ;; esac\n%s\n' % "\n".join('echo "%s$name"' % x for x in lines))
+        (self.d / "ps").chmod(0o755)
 
-        def listed(*lines):
-            (self.d / "ps").write_text("#!/bin/sh\n[ \"$*\" = \"-axo pid=,ppid=,uid=,ruid=,comm=\" ] || exit 9\necho $PPID 1 0 0 x\ncat <<'END'\n%s\nEND\n" % "\n".join(lines))
+    def test_which_programs_may_be_a_chats(self):
+        # The account's, by either uid, with any parent and wherever their
+        # program is; not the agents that launchd runs for any user.
+        m, names = self.asks_ps(), {}
+        m.program = lambda pid: names.get(pid, "")
         me, no = self.uid, self.uid + 1
-        agents = ["1 0 0 0 /sbin/launchd", "78 1 %d %d /usr/libexec/lsd" % (me, me), "79 1 %d %d /usr/sbin/cfprefsd" % (me, me), "80 1 %d %d /System/Library/Frameworks/A B.framework/x" % (me, me)]
-        for line in ("77 900 %d %d /usr/local/lib/derm/bin/claude" % (me, me), "77 1 %d %d /usr/local/lib/derm/bin/claude" % (me, me), "77 900 %d %d /usr/local/lib/derm/bin/derm-macos-account" % (no, me), "77 900 %d %d claude" % (me, no),
-                     "77 1 %d %d /bin/sleep" % (me, me), "77 1 %d %d (sleep)" % (me, me), "77 1 %d %d" % (me, me), "77 900 %d %d /usr/libexec/lsd" % (me, me), "77 1 %d %d /usr/libexecutable" % (me, me), "77 1 %d %d x/usr/libexec/lsd" % (me, me)):
-            with self.subTest(line):
-                listed(*agents, line)
-                self.assertEqual(m.running(me), [77])
+        agents = {78: "/usr/libexec/lsd", 79: "/usr/sbin/cfprefsd", 80: "/System/Library/Frameworks/A B.framework/x", 81: "/System/Volumes/Preboot/Cryptexes/OS/usr/libexec/x"}
+        claude = "/usr/local/lib/derm/bin/claude"
+        for parent, uid, ruid, name in (
+                (900, me, me, claude), (1, me, me, claude), (900, no, me, "/usr/local/lib/derm/bin/derm-macos-account"), (900, me, no, "claude"), (1, me, me, "/bin/sleep"), (1, me, me, "(sleep)"), (900, me, me, "/usr/libexec/lsd"),
+                (1, me, me, "/usr/libexecutable"), (1, me, me, "x/usr/libexec/lsd"), (1, me, me, "/usr/sbinx/y"), (1, me, me, "/Systems/y"), (0, me, me, "/usr/libexec/lsd"), (11, me, me, "/usr/libexec/lsd"),
+                # Folders that are Apple's too, or look so, but where a chat's
+                # own programs or another maker's agents are.
+                (1, me, me, "/usr/bin/nohup"), (1, me, me, "/usr/bin/perl5.34"), (1, me, me, "/bin/zsh"), (1, me, me, "/sbin/launchd"), (1, me, me, "/Library/LaunchAgents/x"), (1, me, me, "/Library/Application Support/A B/agent"),
+                (1, me, me, "/Library/Apple/usr/libexec/x"), (1, me, me, "/usr/local/libexec/x"), (1, me, me, "/Applications/x.app/Contents/MacOS/x"), (1, me, me, "/opt/homebrew/bin/node"),
+                (1, me, me, "/private/var/lib/derm/agents/cim15/projects/x/home/usr/libexec/lsd"), (1, me, me, "/Users/x/System/y"),
+                # The disk that can be written, by its other name.
+                (1, me, me, "/System/Volumes/Data/x/lsd"), (1, me, me, "/System/Volumes/Data/usr/libexec/lsd"),
+                # What the kernel does not say.
+                (1, me, me, ""), (900, me, me, "")):
+            with self.subTest("%d %d %d %s" % (parent, uid - me, ruid - me, name)):
+                names.update(agents)
+                names[77] = name
+                self.lists(m, *((pid, 1, me, me) for pid in agents), (77, parent, uid, ruid))
+                self.assertEqual(m.running(me), [(77, parent, name)])
                 self.refused("a program of the account is running")
-        listed(*agents, "77 900 %d %d /usr/local/lib/derm/bin/claude" % (no, no))
+        # Another user's is not the account's, whatever it is and whoever cannot
+        # say so.
+        names[77] = claude
+        self.lists(m, *((pid, 1, me, me) for pid in agents), (77, 900, no, no), (82, 1, no, no))
         self.assertEqual(m.running(me), [])
         self.changed()
+
+    def test_a_process_does_not_choose_its_name(self):
+        # On macOS ps's comm is argv[0]: this one's says that it is lsd. What it
+        # is, the kernel says, here and on macOS.
+        m = self.asks_ps()
+        p = subprocess.Popen(["/usr/libexec/lsd", "-c", "echo up; read x"], executable="/bin/bash", stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+        self.addCleanup(p.wait)
+        self.addCleanup(p.stdout.close)
+        self.addCleanup(p.stdin.close)
+        self.assertEqual(p.stdout.readline(), b"up\n")
+        # An orphan, by the list: launchd's child.
+        self.lists(m, (p.pid, 1, self.uid, self.uid))
+        out = self.refused("a program of the account is running")
+        bash = os.path.realpath("/bin/bash")
+        self.assertIn("may be a chat: %s (pid %d, parent 1)\n" % (bash, p.pid), out)
+        self.assertEqual((m.program(p.pid), m.running(self.uid)), (bash, [(p.pid, 1, bash)]))
+
+    def test_a_program_that_cannot_be_read_may_be_a_chat(self):
+        m = self.asks_ps()
+        p = subprocess.Popen([sys.executable, "-c", ""])
+        p.wait()
+        self.lists(m, (p.pid, 1, self.uid, self.uid))
+        self.refused("may be a chat: a program the kernel does not name (pid %d, parent 1)" % p.pid)
+        self.assertEqual((m.program(p.pid), m.running(self.uid)), ("", [(p.pid, 1, "")]))
+        # macOS's own call, by what a made-up libSystem gives back.
+        asked = []
+
+        class Lib:
+            def __init__(self, name):
+                asked.append(name)
+                if name in broken:
+                    raise broken[name]
+
+            @staticmethod
+            def proc_pidpath(pid, buf, size):
+                asked.append((pid, size))
+                buf.value = b"/usr/libexec/lsd"
+                return said
+        with unittest.mock.patch.object(m.sys, "platform", "darwin"), unittest.mock.patch.object(m.ctypes, "CDLL", Lib):
+            for said, want in ((16, "/usr/libexec/lsd"), (0, ""), (-1, "")):
+                with self.subTest("proc_pidpath says %d" % said):
+                    broken = {}
+                    del asked[:]
+                    self.assertEqual(m.program(77), want)
+                    # libproc takes 1024 to 4096 bytes, and no more.
+                    self.assertEqual(asked, ["/usr/lib/libSystem.B.dylib", (77, 4096)])
+            for e in (OSError("no such library"), AttributeError("no such function")):
+                with self.subTest(repr(e)):
+                    broken = {"/usr/lib/libSystem.B.dylib": e}
+                    self.assertEqual(m.program(77), "")
+
+    def test_what_runs_is_named_in_the_answer(self):
+        m, them = self.m, []
+        m.running = lambda uid: them
+        claude, first = "/usr/local/lib/derm/bin/claude", "not judged: a program of the account is running, and that may be a chat: "
+        long = "/Library/Application Support/Some Maker/Some Agent.app/Contents/MacOS/Some Agent Helper"
+        for those, want in (([(77, 900, claude)], claude + " (pid 77, parent 900)"), ([(77, 900, claude), (78, 77, "/bin/zsh")], claude + " (pid 77, parent 900), /bin/zsh (pid 78, parent 77)"),
+                            ([(77, 1, "")], "a program the kernel does not name (pid 77, parent 1)"), ([(70 + i, 1, "/x/%d" % i) for i in range(3)], "/x/0 (pid 70, parent 1), /x/1 (pid 71, parent 1), /x/2 (pid 72, parent 1)"),
+                            ([(70 + i, 1, "/x/%d" % i) for i in range(4)], "/x/0 (pid 70, parent 1), /x/1 (pid 71, parent 1), /x/2 (pid 72, parent 1) and 1 more"),
+                            ([(70 + i, 1, "/x/%d" % i) for i in range(12)], "/x/0 (pid 70, parent 1), /x/1 (pid 71, parent 1), /x/2 (pid 72, parent 1) and 9 more"),
+                            ([(77, 1, "/x" * 30)], "/x" * 30 + " (pid 77, parent 1)"), ([(77, 1, long)], long[:20] + "..." + long[-37:] + " (pid 77, parent 1)"),
+                            # One line of plain signs, whatever a file is called.
+                            ([(77, 1, "/x\n\x1b[2J/\u00e9\udcff\t~")], "/x??[2J/???~ (pid 77, parent 1)")):
+            with self.subTest(want):
+                them[:] = those
+                self.assertEqual(self.refused("is running"), first + want + "\n")
 
     def test_a_sign_in_that_is_not_as_expected(self):
         d = str(self.old)
@@ -1530,6 +1622,21 @@ class Expiry(Folder):
                 self.refused(words)
         self.put(right)
         self.changed()
+
+    def test_a_change_just_before_the_write(self):
+        # In place, once the file was read and before a byte is written: the
+        # clock is asked between the two.
+        was, real = self.path.read_bytes(), time.time
+        for what, theirs in (("the same fields", was.replace(b"max", b"pro")), ("fields in another order", self.another_layout(was)), ("shorter", b"{}"), ("longer", was + b" ")):
+            with self.subTest(what):
+                self.put(was)
+
+                def clock():
+                    self.path.write_bytes(theirs)
+                    return real()
+                with unittest.mock.patch.object(time, "time", clock), unittest.mock.patch.object(os, "pwrite", side_effect=AssertionError) as w:
+                    self.assertEqual(self.says(), (1, "not judged: the store's file changed while it was open\n"))
+                self.assertEqual((w.call_count, self.path.read_bytes()), (0, theirs))
 
     def test_a_file_that_grows_while_it_is_read(self):
         real = os.pread
@@ -1596,38 +1703,217 @@ class Expiry(Folder):
         self.assertEqual((code, len(done), out), (1, 1, "not judged: the store's file is not what was written; the old number was put back\n"))
         self.assertEqual(self.path.read_bytes(), was.replace(b"max", b"pro"))
 
+    def cut(self, *lengths):
+        """os.pwrite, each call for so many bytes; the last for all others. Less
+        than nothing: it says all were written, and none was. An error comes
+        after 7 bytes, or with "" as its text before the first."""
+        left, real = list(lengths), os.pwrite
+
+        def write(fd, data, at):
+            n = left.pop(0) if len(left) > 1 else left[0]
+            if isinstance(n, BaseException):
+                if n.args[-1:] != ("",):
+                    real(fd, data[:7], at)
+                raise n
+            return len(data) if n < 0 else real(fd, data[:n], at)
+        return unittest.mock.patch.object(os, "pwrite", write)
+
+    def apart(self):
+        """A sign-in whose time has another digit than the new one at each
+        place, so that every byte of a write shows; and the clock for it.
+        (its bytes, the old digits, the new ones, the clock)."""
+        new = "1796996400500"
+        old = "".join(str((int(c) + 1) % 10) for c in new)
+        self.old = int(old)
+        self.put(self.signed_in())
+        return self.path.read_bytes(), old, new, unittest.mock.patch.object(time, "time", lambda: 1_797_000_000.5)
+
     def test_a_write_that_is_cut_short(self):
-        was, real = self.path.read_bytes(), os.pwrite
-
-        def cut(*lengths):
-            """pwrite, each call for so many bytes; the last for all others.
-            Less than nothing: it says all were written, and none was."""
-            left = list(lengths)
-
-            def write(fd, data, at):
-                n = left.pop(0) if len(left) > 1 else left[0]
-                if isinstance(n, BaseException):
-                    real(fd, data[:3], at)
-                    raise n
-                return len(data) if n < 0 else real(fd, data[:n], at)
-            return unittest.mock.patch.object(os, "pwrite", write)
-        full = OSError(28, self.HELD["accessToken"])
-        for what, lengths, why in (("5 of 13", (5, 99), "the write was cut short"), ("none", (0, 99), "the write was cut short"), ("12, and the old ones in pieces", (12, 5), "the write was cut short"), ("one at a time", (1,), "the write was cut short"),
-                                   ("an error", (full, 99), "stopped by OSError"), ("a stop", (KeyboardInterrupt(), 99), "stopped by KeyboardInterrupt"), ("nothing, and it does not say so", (-1, 99), "the store's file is not what was written")):
-            with self.subTest(what):
-                with cut(*lengths):
-                    self.assertEqual(self.says(), (1, "not judged: %s; the old number was put back\n" % why))
+        was, old, new, clock = self.apart()
+        full, none = OSError(28, self.HELD["accessToken"]), OSError(28, "")
+        back, nothing = "the old number was put back", "nothing was changed"
+        for what, lengths, why, then in (
+                ("5 of 13", (5, 99), "the write was cut short", back), ("12, and the old ones in pieces", (12, 5), "the write was cut short", back), ("one at a time", (1,), "the write was cut short", back), ("an error", (full, 99), "stopped by OSError", back),
+                ("a stop", (KeyboardInterrupt("x"), 99), "stopped by KeyboardInterrupt", back),
+                # Where nothing was written, nothing is put back, or could not be.
+                ("none", (0, 99), "the write was cut short", nothing), ("none, and none after it", (0,), "the write was cut short", nothing), ("an error before the first", (none,), "stopped by OSError", nothing),
+                ("nothing, and it does not say so", (-1, 99), "the store's file is not what was written", nothing), ("nothing, and never a word of it", (-1,), "the store's file is not what was written", nothing)):
+            with self.subTest(what), clock:
+                with self.cut(*lengths):
+                    self.assertEqual(self.says(), (1, "not judged: %s; %s\n" % (why, then)))
                 self.assertEqual(self.path.read_bytes(), was)
-        # Nor is it said when it is not so.
-        for what, lengths in (("cut, and none after it", (5, 0)), ("cut, and an error after it", (5, full)), ("cut, and then nothing that says it was all", (5, -1))):
-            with self.subTest(what):
+        # Nor is it said when it is not so, and what is there now is said.
+        for what, lengths, now in (("cut, and none after it", (5, 0), new[:5] + old[5:]), ("cut, and an error after it", (5, none), new[:5] + old[5:]), ("cut, and an error in the way back", (9, full), old[:7] + new[7:9] + old[9:]),
+                                   ("cut, and then nothing that says it was all", (5, -1), new[:5] + old[5:]), ("cut, and a way back that stops", (12, 3, 0), old[:3] + new[3:12] + old[12:])):
+            with self.subTest(what), clock:
                 self.put(was)
-                with cut(*lengths):
+                with self.cut(*lengths):
                     code, out = self.says()
                 self.assertEqual(code, 1)
-                self.assertRegex(out, r"^not judged: .*; the old number could NOT be put back\n$")
-                now = self.path.read_bytes()
-                self.assertEqual((len(now), now[:was.index(b'"expiresAt"')], now[was.index(b',"refreshTokenExpiresAt"'):]), (len(was), was[:was.index(b'"expiresAt"')], was[was.index(b',"refreshTokenExpiresAt"'):]))
+                self.assertRegex(out, r"^not judged: the write was cut short; the old number could NOT be put back; its expiry time reads %s\n$" % now)
+                self.assertEqual(self.path.read_bytes(), was.replace(old.encode(), now.encode(), 1))
+
+    @staticmethod
+    def another_layout(was):
+        """The same fields in another order, and so of the same length: where the
+        time was, there is now a piece of the refresh token."""
+        v = json.loads(was)
+        r = v["claudeAiOauth"]
+        v["claudeAiOauth"] = {**{k: r[k] for k in ("expiresAt", "subscriptionType")}, **r}
+        return json.dumps(v, separators=(",", ":")).encode()
+
+    def rewritten(self, theirs, after, most=99, error=None):
+        """os.pwrite, and another who writes the open file in place, all of it:
+        right after the program's write number `after`, or before the first.
+        And the writes of the program, each for `most` bytes at the most and
+        with `error` for an answer."""
+        real, done = os.pwrite, []
+
+        def write(fd, data, at):
+            if after == len(done) == 0:
+                self.path.write_bytes(theirs)
+            done.append((data, at))
+            n = real(fd, data[:most], at)
+            if after == len(done):
+                self.path.write_bytes(theirs)
+            if error:
+                raise error
+            return n
+        return unittest.mock.patch.object(os, "pwrite", write), done
+
+    def test_the_way_back_never_goes_into_anothers_file(self):
+        was, old, new, clock = self.apart()
+        at = was.index(old.encode())
+        moved = self.another_layout(was)
+        self.assertEqual(len(moved), len(was))
+        self.assertIn(moved[at:at + 13].decode(), self.HELD["refreshToken"])
+        ours = was.replace(old.encode(), new.encode(), 1)
+        reads, unread = "its expiry time reads %s", "its expiry time cannot be read"
+        for what, theirs, then in (
+                ("fields in another order", moved, reads % old), ("another time at the same place", was.replace(old.encode(), b"1797028800123", 1), reads % "1797028800123"), ("the old time, and another token", was.replace(b"ASDF", b"QQQQ"), reads % old),
+                ("a blank more", ours + b" ", reads % new), ("the new time in a longer file", ours.replace(b"device", b"a-device"), reads % new), ("the new time in a shorter file", ours.replace(b"device-", b""), reads % new),
+                ("a time of 12 digits", was.replace(old.encode(), old[:12].encode(), 1), unread), ("no more a sign-in", b"{}", unread), ("nothing", b"", unread), ("no JSON", was[:-1] + b"]", unread)):
+            for most, why in ((99, "the store's file is not what was written"), (5, "the write was cut short")):
+                with self.subTest("%s, after %d bytes" % (what, min(most, 13))), clock:
+                    self.put(was)
+                    patch, writes = self.rewritten(theirs, 1, most)
+                    with patch:
+                        code, out = self.says()
+                    self.assertEqual((code, writes), (1, [(new.encode(), at)]), out)
+                    self.assertEqual(out, "not judged: %s; the file was changed underneath, so nothing more was written to it; %s\n" % (why, then))
+                    self.assertEqual(self.path.read_bytes(), theirs)
+
+    def test_whatever_digits_the_two_times_share(self):
+        # They share the first five for most of the day, and fewer as a round
+        # number goes by. No test here may hang on the hour it is run at.
+        for shared, now in ((5, 1_797_050_000), (4, 1_797_100_000), (3, 1_798_000_000), (2, 1_790_000_000), (1, 1_800_000_000), (0, 2_000_000_000)):
+            with self.subTest(shared), unittest.mock.patch.object(time, "time", lambda: now + 0.5):
+                self.old, new = now * 1000 + 500 + 8 * HOUR, now * 1000 + 500 - HOUR
+                self.assertEqual(len(os.path.commonprefix([str(self.old), str(new)])), shared)
+                self.put(self.signed_in())
+                was = self.path.read_bytes()
+                # Cut short among them a write changes nothing; a digit more,
+                # and there is something to put back.
+                for n, then in ((shared, "nothing was changed"), (shared + 1, "the old number was put back")):
+                    with self.cut(n, 99):
+                        self.assertEqual(self.says(), (1, "not judged: the write was cut short; %s\n" % then))
+                    self.assertEqual(self.path.read_bytes(), was)
+                # And then nothing goes back into a file that another wrote.
+                theirs = was.replace(b"ASDF", b"QQQQ")
+                patch, writes = self.rewritten(theirs, 1, shared)
+                with patch:
+                    self.assertEqual(self.says(), (1, "not judged: the write was cut short; the file was changed underneath, so nothing more was written to it; its expiry time reads %d\n" % self.old))
+                self.assertEqual((len(writes), self.path.read_bytes()), (1, theirs))
+                self.put(was)
+                self.assertEqual(self.changed(), new)
+
+    def test_digits_that_went_into_anothers_file_are_said(self):
+        # Another writes between the last look and the write: some of its bytes
+        # are lost, and no old number would bring them back.
+        was, old, new, clock = self.apart()
+        at = was.index(old.encode())
+        moved = self.another_layout(was)
+        self.assertNotEqual(moved[at:at + 1], new[:1].encode())
+        for what, theirs, then in (("fields in another order", moved, "reads " + old), ("shorter", b"{}", "cannot be read"), ("no JSON", was[:at] + b"x" * (len(was) - at), "cannot be read")):
+            for most, error in ((99, None), (5, None), (1, None), (5, OSError(5, self.HELD["accessToken"]))):
+                with self.subTest("%s, %d bytes, %s" % (what, min(most, 13), type(error).__name__)), clock:
+                    self.put(was)
+                    patch, writes = self.rewritten(theirs, 0, most, error)
+                    with patch:
+                        code, out = self.says()
+                    self.assertEqual((code, writes), (1, [(new.encode(), at)]), out)
+                    self.assertRegex(out, r"^not judged: [^;]+; the file was changed underneath, and this program's digits may have damaged it; nothing more was written to it; its expiry time %s\n$" % then)
+                    self.assertEqual(self.path.read_bytes(), (theirs + b"\0" * at)[:at] + new[:most].encode() + theirs[at + min(most, 13):])
+            # No byte of this program's went in: then none is said to be there.
+            with self.subTest(what + ", no byte"), clock:
+                self.put(was)
+                patch, writes = self.rewritten(theirs, 0, 0)
+                with patch:
+                    code, out = self.says()
+                self.assertEqual((code, len(writes), self.path.read_bytes()), (1, 1, theirs))
+                self.assertIn("; the file was changed underneath, so nothing more was written to it; its expiry time " + then, out)
+
+    def test_the_way_back_in_pieces_looks_before_each(self):
+        was, old, new, clock = self.apart()
+        at, moved = was.index(old.encode()), self.another_layout(was)
+        with clock:
+            patch, writes = self.rewritten(moved, 2, 5)
+            with patch:
+                self.assertEqual(self.says(), (1, "not judged: the write was cut short; the file was changed underneath, so nothing more was written to it; its expiry time reads %s\n" % old))
+        self.assertEqual(writes, [(new.encode(), at), (old.encode(), at)])
+        self.assertEqual(self.path.read_bytes(), moved)
+
+    def test_a_file_that_can_no_longer_be_read(self):
+        was, old, new, clock = self.apart()
+        real = os.pread
+
+        def pread(*a):
+            if self.path.read_bytes() != was:
+                raise OSError(5, self.HELD["accessToken"])
+            return real(*a)
+        with clock, unittest.mock.patch.object(os, "pread", pread), unittest.mock.patch.object(os, "pwrite", side_effect=os.pwrite) as w:
+            self.assertEqual(self.says(), (1, "not judged: stopped by OSError; its expiry time was %s and may now be %s\n" % (old, new)))
+        self.assertEqual(w.call_count, 1)
+        self.assertEqual(self.path.read_bytes(), was.replace(old.encode(), new.encode(), 1))
+
+    def closing(self, e):
+        """os.close, which closes the store's file and then fails with e."""
+        real = os.close
+
+        def close(fd):
+            plain = stat.S_ISREG(os.fstat(fd).st_mode)
+            real(fd)
+            if plain:
+                raise e
+        return unittest.mock.patch.object(os, "close", close)
+
+    def test_the_new_number_is_never_there_unsaid(self):
+        was, old, new, clock = self.apart()
+        now = was.replace(old.encode(), new.encode(), 1)
+        tail = "; its expiry time was %s and may now be %s\n" % (old, new)
+        full = OSError(5, self.HELD["accessToken"])
+        with clock:
+            for e, why in ((full, "the store's file could not be closed"), (KeyboardInterrupt(self.HELD["accessToken"]), "stopped by KeyboardInterrupt")):
+                with self.subTest("after a right write: " + why):
+                    self.put(was)
+                    with self.closing(e):
+                        self.assertEqual(self.says(), (1, "not judged: " + why + tail))
+                    self.assertEqual(self.path.read_bytes(), now)
+            with self.subTest("a stop in the way back"):
+                self.put(was)
+                with self.cut(5, KeyboardInterrupt("")):
+                    self.assertEqual(self.says(), (1, "not judged: stopped by KeyboardInterrupt" + tail))
+            # And where it is not there, no failed close hides why.
+            with self.subTest("a write that was undone"):
+                self.put(was)
+                with self.cut(5, 99), self.closing(full):
+                    self.assertEqual(self.says(), (1, "not judged: the write was cut short; the old number was put back\n"))
+                self.assertEqual(self.path.read_bytes(), was)
+            with self.subTest("no write"):
+                self.path.chmod(0o644)
+                with self.closing(full):
+                    self.assertEqual(self.says(), (1, "not judged: the store's file has a mode that is not 0600\n"))
+                self.assertEqual(self.path.read_bytes(), was)
 
     def test_an_error_nobody_thought_of_says_its_kind_alone(self):
         for where in ("pread", "fstat"):
@@ -1659,23 +1945,34 @@ class Expiry(Folder):
     def test_all_that_it_may_do(self):
         text = (G2B / "store_expiry.py").read_text(encoding="utf-8")
         tree = ast.parse(text)
-        calls = [ast.unparse(n.func) for n in ast.walk(tree) if isinstance(n, ast.Call)]
-        # Of the system: these, and one program, the list of processes.
-        self.assertEqual({c for c in calls if c.split(".")[0] in ("os", "subprocess", "open", "io", "sys", "pwd")},
-                         {"os.open", "os.close", "os.fstat", "os.lstat", "os.pread", "os.pwrite", "os.path.samestat", "os.getuid", "os.geteuid", "os.getpid", "os.environ.get", "pwd.getpwuid", "subprocess.Popen", "sys.exit"})
-        self.assertEqual({x.names[0].name for x in ast.walk(tree) if isinstance(x, ast.Import)}, {"errno", "json", "os", "pwd", "re", "stat", "subprocess", "sys", "time"})
+        every = [n for n in ast.walk(tree) if isinstance(n, ast.Call)]
+        calls = [ast.unparse(n.func) for n in every]
+        # Of the system: these, one program, the list of processes, and one
+        # function of macOS's, which only reads.
+        self.assertEqual({c for c in calls if c.split(".")[0] in ("os", "subprocess", "open", "io", "sys", "pwd", "ctypes")},
+                         {"os.open", "os.close", "os.fstat", "os.lstat", "os.pread", "os.pwrite", "os.path.samestat", "os.getuid", "os.geteuid", "os.getpid", "os.environ.get", "os.readlink", "os.fsdecode", "pwd.getpwuid", "subprocess.Popen", "sys.exit",
+                          "ctypes.create_string_buffer", "ctypes.CDLL", "ctypes.CDLL('/usr/lib/libSystem.B.dylib').proc_pidpath"})
+        self.assertEqual([ast.unparse(n.args[0]) for n in every if ast.unparse(n.func) == "os.readlink"], ["'/proc/%d/exe' % pid"])
+        self.assertEqual({x.names[0].name for x in ast.walk(tree) if isinstance(x, ast.Import)}, {"ctypes", "errno", "json", "os", "pwd", "re", "stat", "subprocess", "sys", "time"})
         self.assertFalse([x for x in ast.walk(tree) if isinstance(x, ast.ImportFrom)])
         # The one open to write takes no link and makes nothing.
-        flags = [ast.unparse(n.args[1]) for n in ast.walk(tree) if isinstance(n, ast.Call) and ast.unparse(n.func) == "os.open"]
+        flags = [ast.unparse(n.args[1]) for n in every if ast.unparse(n.func) == "os.open"]
         self.assertEqual(sorted(flags), ["os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW", "os.O_RDWR | os.O_NOFOLLOW | os.O_NONBLOCK"])
-        # What it prints: two numbers, a text of its own, an error's kind.
-        self.assertEqual(sorted(ast.unparse(n) for n in ast.walk(tree) if isinstance(n, ast.Call) and ast.unparse(n.func) == "print"),
-                         ["print('%d %d' % expire(*argv))", "print('not judged: %s' % e)", "print('not judged: stopped by %s' % type(e).__name__)"])
-        # Every why is written out here, but for an error's number and kind.
-        whys = [n.args[-1] for n in ast.walk(tree) if isinstance(n, ast.Call) and ast.unparse(n.func) in ("No", "need")]
-        made = [ast.parse(x, mode="eval").body for x in ('"%s; the old number %s put back" % (why, "was" if put_back(fd, was, at) else "could NOT be")',
-                                                         '"the store\'s file could not be opened (%s)" % errno.errorcode.get(e.errno, "no name")', "why")]
-        self.assertEqual(sorted(ast.unparse(x) for x in whys if not isinstance(x, ast.Constant)), sorted(map(ast.unparse, made)))
+        # Two writes: the new digits, and the old ones.
+        self.assertEqual(sorted(ast.unparse(n) for n in every if ast.unparse(n.func) == "os.pwrite"), ["os.pwrite(fd, digits, at)", "os.pwrite(fd, was[done:], at + done)"])
+        # What it prints: two numbers, or a why.
+        self.assertEqual(sorted(ast.unparse(n) for n in every if ast.unparse(n.func) == "print"), ["print('%d %d' % tuple(made))", "print('not judged: ' + why)"])
+        # Every why is written out here, but for an error's number and kind,
+        # which processes run, and what became of the write.
+        whys = [n.args[-1] for n in every if ast.unparse(n.func) in ("No", "need")]
+        made = ['"the store\'s file could not be opened (%s)" % errno.errorcode.get(e.errno, "no name")', '"a program of the account is running, and that may be a chat: " + named(theirs)', "why", "why"]
+        self.assertEqual(sorted(ast.unparse(x) for x in whys if not isinstance(x, ast.Constant)), sorted(ast.unparse(ast.parse(x)) for x in made))
+        # All that is put into a text or bytes: numbers, those two, a process.
+        puts = [ast.unparse(n.right) for n in ast.walk(tree) if isinstance(n, ast.BinOp) and isinstance(n.op, ast.Mod)]
+        self.assertEqual(sorted(puts), sorted(ast.unparse(ast.parse(x)) for x in (
+            "pid", '(path if len(path) <= 60 else path[:20] + "..." + path[-37:], pid, parent)', "(len(theirs) - 3)", 'errno.errorcode.get(e.errno, "no name")', "number", "new", "found(held(fd))[1]", "tuple(made)", "tuple(made)")))
+        self.assertFalse([x for x in ast.walk(tree) if isinstance(x, ast.JoinedStr)])
+        self.assertEqual([ast.unparse(n) for n in every if ast.unparse(n.func) in ("str", "repr", "ascii", "format") or ast.unparse(n.func).endswith((".format", ".decode", ".hex"))], ["data.decode('utf-8')", "str(e)", "str(e)"])
 
     def test_the_names_are_derms_and_the_runs_own(self):
         m = self.as_it_stands()
@@ -1816,7 +2113,7 @@ class Turns(test_g2b_mac.Run):
         self.write("fake/sudo", self.sudo_that_logs())
         self.write("fake/stat", '#!/bin/bash\necho derm-cim15\n').chmod(0o755)
         self.write("security", "#!/bin/sh\nexit 44\n").chmod(0o755)
-        self.write("ps-of-all", '#!/bin/bash\necho "$PPID 1 0 0 x"\ncat "%s/running" 2>/dev/null\ntrue\n' % self.d).chmod(0o755)
+        self.write("ps-of-all", '#!/bin/bash\necho "$PPID 1 0 0"\ncat "%s/running" 2>/dev/null\ntrue\n' % self.d).chmod(0o755)
         self.write("zsh", '#!/bin/sh\n[ -z "${ZDOTDIR:-}" ] && [ -e "$HOME/.zshenv" ] && exit 0\necho RAN\n').chmod(0o755)
         # The install, as g2b-mac.sh leaves it: the state file is its own.
         self.write("b/bin/derm", CHAT).chmod(0o755)
@@ -1842,11 +2139,20 @@ class Turns(test_g2b_mac.Run):
 
     def here(self, t):
         """store_expiry.py for a machine where every user is the one who runs
-        the tests (root, it may be), and the list of processes is a file."""
+        the tests (root, it may be), and what runs is in files (runs)."""
         for a, b in (('AGENTS = "/private/', 'AGENTS = "%s/private/' % self.d), ('PS = "/bin/ps"', 'PS = "%s/ps-of-all"' % self.d), ("pwd.getpwuid(uid).pw_name", '"derm-cim15"'), ("need(0 not in", "need(-1 not in")):
             self.assertEqual(t.count(a), 1, a)
             t = t.replace(a, b)
-        return t
+        return t.replace('"/proc/', '"%s/proc/' % self.d)
+
+    def runs(self, *those):
+        """What else runs as the account: (pid, parent, program) each."""
+        for pid, _, name in those:
+            exe = self.d / "proc" / str(pid) / "exe"
+            exe.parent.mkdir(parents=True, exist_ok=True)
+            exe.unlink(missing_ok=True)
+            exe.symlink_to(name)
+        self.write("running", "".join("%d %d %d %d\n" % (pid, parent, os.getuid(), os.getuid()) for pid, parent, _ in those))
 
     def sudo_that_logs(self):
         return "#!/bin/bash\necho \"$*\" >>\"$R/sudo-log\"\n" + test_g2b_mac.FAKES["sudo"]
@@ -2145,6 +2451,10 @@ class Turns(test_g2b_mac.Run):
         for text in (out, *(p.read_text() for p in self.ev.iterdir())):
             self.assertNotIn(SECRET, text)
         self.assertNotIn("PASS", out)
+        # One line says why E1 was not made, and a stop is said of a stop alone.
+        self.assertLessEqual(out.count("STOPPED before E1: "), 1, out)
+        if code != 143:
+            self.assertNotIn("was stopped while", out)
         self.clean()
         return out
 
@@ -2199,9 +2509,9 @@ class Turns(test_g2b_mac.Run):
     def test_no_e1_and_no_e2_where_the_program_does_not_write(self):
         self.from_e1()
         was = self.signs_in()
-        self.write("running", "77 900 %d %d /usr/local/lib/derm/bin/claude\n" % ((os.getuid(),) * 2))
+        self.runs((77, 900, "/usr/local/lib/derm/bin/claude"))
         out = self.real("renews", "ready", code=3)
-        self.assertIn("  STOPPED before E1: store_expiry.py: not judged: a program of the account is running, and that may be a chat (exit 1)\n", out)
+        self.assertIn("  STOPPED before E1: store_expiry.py: not judged: a program of the account is running, and that may be a chat: /usr/local/lib/derm/bin/claude (pid 77, parent 900) (exit 1)\n", out)
         self.assertIn("  STOPPED before E2: E1 was not made\n", out)
         self.assertIn("this run cannot pass", out)
         self.assertEqual((self.ledger(), self.ran()), ([], []))
@@ -2239,7 +2549,7 @@ class Turns(test_g2b_mac.Run):
             shutil.copy(self.ci / "g2b" / f, ci / f)
         if program is not None:
             (ci / "store_expiry.py").write_text(program)
-        script = '. "$1"; MODE=%s SLUG=cim15 A=derm-cim15 S="$2" SIGNIN="$3"; %s\n%s; echo "answer=$? $OLD $NEW"' % (mode, does, function)
+        script = '. "$1"; MODE=%s SLUG=cim15 A=derm-cim15 S="$2" SIGNIN="$3"; %s\n%s; echo "answer=$? ${OLD:-} ${NEW:-}"' % (mode, does, function)
         p = subprocess.run(["/bin/bash", "-c", script, "_", str(self.ci / "g2b/turns.sh"), str(ci.parent), str(self.signin)], capture_output=True, text=True, timeout=60, stdin=subprocess.DEVNULL,
                            env={"PATH": "%s/fake:/usr/bin:/bin" % self.d, "R": str(self.d)})
         self.assertEqual(p.stderr, "")
@@ -2251,17 +2561,78 @@ class Turns(test_g2b_mac.Run):
         yes, out, numbers = self.alone("real", "expire")
         self.assertTrue(yes, out)
         self.assertRegex(numbers, r"^%d \d{13}$" % self.old)
+        new = numbers.split()[1]
         for says in ("", "1797000000000", "1797000000000 179700000000", "1797000000000 17970000000000", "1797000000000 1796000000000\nmore", "more\n1797000000000 1796000000000",
                      "1797000000000 1796000000000 more", "1797000000000  1796000000000", "-797000000000 1796000000000", "not judged: x"):
             with self.subTest(says):
                 yes, out, numbers = self.alone("real", "expire", "print(%r, end='')\n" % says)
-                self.assertEqual((yes, out, numbers), (False, "  STOPPED before E1: store_expiry.py: %s (exit 0)\n" % (says or "no answer"), ""))
+                self.assertEqual((yes, out, numbers), (False, "  STOPPED before E1: store_expiry.py: %s (exit 0); the sign-in's expiry time reads %s (ms)\n" % (says or "no answer", new), ""))
         # The two numbers, and an end that is not 0, or none.
         for says, code in (("import sys; print('1797000000000 1796000000000'); sys.exit(1)", 1), ("import os; os.kill(os.getpid(), 15)", 143)):
             with self.subTest(says):
                 yes, out, numbers = self.alone("real", "expire", says)
                 self.assertEqual((yes, numbers), (False, ""))
-                self.assertRegex(out, r"^  STOPPED before E1: store_expiry\.py: .* \(exit %d\)\n$" % code)
+                self.assertRegex(out, r"^  STOPPED before E1: store_expiry\.py: .* \(exit %d\); the sign-in's expiry time reads %s \(ms\)\n$" % (code, new))
+
+    def test_a_program_that_is_stopped_leaves_no_time_unsaid(self):
+        # It wrote, and there is no answer: what the time reads is said.
+        body = "import os, sys\nf = sys.argv[2]; t = open(f).read()\n%s\n%s\n"
+        write = "open(f, 'r+').write(t.replace('%d', '1796996400500'))"
+        for end, says in (("os.kill(os.getpid(), 9)", "no answer (exit 137)"), ("os.kill(os.getpid(), 15)", "no answer (exit 143)"), ("sys.exit(1)", "no answer (exit 1)"), ("print('not judged: stopped by OSError'); sys.exit(1)", "not judged: stopped by OSError (exit 1)")):
+            for does, now in ((write, 1796996400500), ("%d", None)):
+                with self.subTest(says + ("" if now else ", and nothing written")):
+                    self.signs_in()
+                    yes, out, numbers = self.alone("real", "expire", body % (does % self.old, end))
+                    self.assertEqual((yes, out, numbers), (False, "  STOPPED before E1: store_expiry.py: %s; the sign-in's expiry time reads %d (ms)\n" % (says, now or self.old), ""))
+        # And that it cannot be read, where it cannot; the rest stays unsaid.
+        for what, does in (("gone", "os.unlink(f)"), ("12 digits", "open(f, 'w').write(t.replace('%d', '179699640050'))"), ("14 digits", "open(f, 'w').write(t.replace('%d', '17969964005000'))"), ("a text", "open(f, 'w').write(t.replace('%d', '\"1796996400500\"'))"),
+                           ("less than nothing", "open(f, 'w').write(t.replace('%d', '-1796996400500'))"), ("no JSON", "open(f, 'a').write('}')"), ("a link", "os.rename(f, f + '.old'); os.symlink(f + '.old', f)")):
+            with self.subTest(what):
+                self.signs_in()
+                yes, out, _ = self.alone("real", "expire", body % (does.replace("%d", str(self.old)), "os.kill(os.getpid(), 9)"))
+                self.assertEqual((yes, out), (False, "  STOPPED before E1: store_expiry.py: no answer (exit 137); the sign-in's expiry time cannot be read\n"))
+        (self.d / (str(self.signin) + ".old")).unlink()
+        # Read by the account's hand each time, and never by root's.
+        self.assertEqual(re.findall(r"/ci/(store_\w+\.py) ", "\n".join(self.by("derm-cim15"))), ["store_expiry.py", "store_facts.py"] * 15)
+
+    def test_a_stop_of_the_script_while_the_program_runs(self):
+        self.from_e1()
+        t = self.ci / "g2b/turns.sh"
+        was = t.read_text()
+        says = "STOPPED before E1: this script was stopped while store_expiry.py ran; the sign-in's expiry time reads %s (ms)\n"
+        for what, at, stop, changed in (("before it wrote", '\t\tsaid="$(account_py', '\t\tkill -TERM $$; sleep 1\n%s', False), ("before its answer was looked at", "\t\tcode=$?\n", "%s\t\tkill -TERM $$; sleep 1\n", True),
+                                        ("once its answer was said", "\t# Before the turn: whatever stops it, it counts.\n", "%s\tkill -TERM $$; sleep 1\n", None)):
+            with self.subTest(what):
+                self.assertEqual(was.count(at), 1)
+                t.write_text(was.replace(at, stop % at))
+                before = self.signs_in()
+                out = self.real("renews", "ready", code=143)
+                now = json.loads(self.signin.read_bytes())["claudeAiOauth"]["expiresAt"]
+                self.assertEqual(self.signin.read_bytes() != before, changed is not False)
+                self.assertLess(now, self.old + (changed is False))
+                if changed is None:
+                    self.assertNotIn("STOPPED before E1", out)
+                    self.assertIn("  note: E1: the sign-in's expiry time was %d and is %d (ms)\n" % (self.old, now), out)
+                else:
+                    self.assertIn("  " + says % now, out)
+                self.assertEqual((self.ledger(), self.ran()), ([], []))
+                for p in self.ev.iterdir():
+                    p.unlink()
+
+    def test_the_refusal_names_what_runs_and_fits_a_report(self):
+        # A report may keep only the lines that begin so, and 400 signs of each.
+        self.signs_in()
+        long = "/Library/Application Support/Some Maker/%s/An Agent"
+        for n in (1, 250):
+            with self.subTest(n):
+                self.runs(*((99000 + i, 99998, long % ("x" * 90)) for i in range(n)))
+                yes, out, _ = self.alone("real", "expire", does="sleep() { :; }")
+                self.assertFalse(yes)
+                keeps = subprocess.run("grep -E '^(  (STOPPED before |FAIL: )|g2b-turns: )' | LC_ALL=C tr -cd '\\11\\12\\40-\\176' | cut -c1-400", shell=True, input=out, capture_output=True, text=True).stdout
+                self.assertEqual(keeps, out, "all that is said is in lines that are kept, and whole")
+                name = "/Library/Application..." + (long % ("x" * 90))[-37:]
+                self.assertEqual(out, "  STOPPED before E1: store_expiry.py: not judged: a program of the account is running, and that may be a chat: %s%s (exit 1)\n" % (
+                    ", ".join("%s (pid %d, parent 99998)" % (name, 99000 + i) for i in range(min(n, 3))), " and %d more" % (n - 3) if n > 3 else ""))
 
     def test_a_real_run_has_no_made_up_file_and_a_rehearsal_no_other(self):
         was = self.signs_in()
@@ -2275,8 +2646,8 @@ class Turns(test_g2b_mac.Run):
         # The program is asked again while it says so, and only then: here its
         # list of processes has the chat for the first three looks.
         was = self.signs_in()
-        self.write("ps-of-all", '#!/bin/bash\necho x >>"%s/looks"\necho "$PPID 1 0 0 x"\n[ "$(wc -l <"%s/looks")" -gt "$(cat "%s/chat-for")" ] || echo "77 900 %d %d /usr/local/lib/derm/bin/claude"\n' % (self.d, self.d, self.d, os.getuid(), os.getuid()))
-        self.write("fake/ps", '#!/bin/bash\n[ "$*" = "-axo uid=,pid=,ppid=,comm=" ] || exit 9\nprintf "  602   77  900 /usr/local/lib/derm/bin/claude\\n 1602 78 1 x\\n  501  602 1 y\\n"\n').chmod(0o755)
+        self.runs((77, 900, "/usr/local/lib/derm/bin/claude"))
+        self.write("ps-of-all", '#!/bin/bash\necho x >>"%s/looks"\necho "$PPID 1 0 0"\n[ "$(wc -l <"%s/looks")" -gt "$(cat "%s/chat-for")" ] || cat "%s/running"\n' % (self.d, self.d, self.d, self.d))
         looks = self.d / "looks"
         for chat_for, yes, n in ((3, True, 4), (99, False, 10)):
             with self.subTest(chat_for):
@@ -2286,8 +2657,7 @@ class Turns(test_g2b_mac.Run):
                 said, out, _ = self.alone("real", "expire")
                 self.assertEqual((said, len(looks.read_text().split())), (yes, n), out)
                 if not yes:
-                    self.assertEqual(out, "  note: E1: running as derm-cim15 (pid, parent, program): 77  900 /usr/local/lib/derm/bin/claude;\n"
-                                          "  STOPPED before E1: store_expiry.py: not judged: a program of the account is running, and that may be a chat (exit 1)\n")
+                    self.assertEqual(out, "  STOPPED before E1: store_expiry.py: not judged: a program of the account is running, and that may be a chat: /usr/local/lib/derm/bin/claude (pid 77, parent 900) (exit 1)\n")
                     self.assertEqual(self.signin.read_bytes(), was)
         # Any other no is not asked again.
         self.write("chat-for", "0\n")
@@ -2326,7 +2696,7 @@ class Turns(test_g2b_mac.Run):
         head = "-n -H -u derm-cim15 /usr/bin/env DERM_TEST_HOME=record "
         ours = [(i, x) for i, x in enumerate(log) if ".credentials.json" in x]
         self.assertTrue(all(runs[4] < i < runs[5] and x.startswith(head) for i, x in ours), ours)
-        self.assertEqual([x[len(head):].split()[0] for _, x in ours], ["/bin/sh", "/usr/bin/python3", "/usr/bin/cmp", "/usr/bin/python3", "/bin/rm"])
+        self.assertEqual([x[len(head):].split()[0] for _, x in ours], ["/bin/sh", "/usr/bin/python3", "/usr/bin/cmp", "/usr/bin/python3", "/usr/bin/grep", "/bin/rm"])
         self.assertEqual(list(self.signin.parent.iterdir()), [])
         self.assertFalse([p for p in self.ev.iterdir() if "E1" in p.name])
 
@@ -2355,9 +2725,9 @@ class Turns(test_g2b_mac.Run):
 
     def test_a_program_that_fails_the_rehearsal_ends_it(self):
         self.from_e1()
-        self.write("running", "77 900 %d %d /usr/local/lib/derm/bin/claude\n" % ((os.getuid(),) * 2))
+        self.runs((77, 900, "/usr/local/lib/derm/bin/claude"))
         out = self.turns(code=1)
-        self.assertIn("STOPPED before E1: store_expiry.py: not judged: a program of the account is running", out)
+        self.assertIn("STOPPED before E1: store_expiry.py: not judged: a program of the account is running, and that may be a chat: /usr/local/lib/derm/bin/claude (pid 77, parent 900) (exit 1)\n", out)
         self.assertIn("g2b-turns: FAIL: stopped", out)
         self.assertNotIn("REHEARSAL", out)
         self.assertEqual((self.ledger(), self.ran()), ([], []))
@@ -2393,10 +2763,43 @@ class Turns(test_g2b_mac.Run):
         self.from_e1()
         self.signin.write_text("")
         out = self.turns(code=1)
-        self.assertIn("FAIL: E1: no made-up file could be put at", out)
-        self.assertNotIn("REHEARSAL", out)
+        self.assertIn("  FAIL: E1: no made-up file could be put at %s; a file is there, and it stays\n" % self.signin, out)
+        self.assertNotRegex(out, "REHEARSAL|LEFT|was stopped while")
         self.assertEqual((self.signin.read_text(), self.expiries()), ("", []))
         self.clean()
+
+    def test_a_stop_before_the_made_up_file_takes_nothing_that_is_there(self):
+        self.from_e1()
+        t = self.ci / "g2b/turns.sh"
+        was = t.read_text()
+        at = '\tif ! printf %s "$text" | '
+        self.assertEqual(was.count(at), 1)
+        for what, theirs in (("empty", ""), ("a sign-in", '{"claudeAiOauth":{"refreshToken":"%s","expiresAt":1797000000000}}' % SECRET), ("a rehearsal's before it", '{"claudeAiOauth":{"accessToken":"made-up-1-1"}}'), ("none", None)):
+            with self.subTest(what):
+                put = "" if theirs is None else "printf %%s '%s' >\"$SIGNIN\"; " % theirs
+                t.write_text(was.replace(at, "\t%skill -TERM $$; sleep 1\n%s" % (put, at)))
+                out = self.turns(code=143)
+                self.assertNotIn(SECRET, out)
+                self.assertEqual(self.signin.read_text() if self.signin.exists() else None, theirs)
+                left = "  LEFT: a file at %s; only one with the made-up file's mark is taken away\n" % self.signin
+                self.assertEqual(re.findall("(?m)^  LEFT: .*\n", out), [] if theirs is None else [left])
+                self.signin.unlink(missing_ok=True)
+                self.clean()
+                for p in self.ev.iterdir():
+                    p.unlink()
+
+    def test_a_made_up_file_that_cannot_be_written(self):
+        # The disk is full, say: a piece is written, and then no more.
+        fails = "== E1's expiry time, on a made-up file\n  FAIL: E1: no made-up file could be put at %s%%s\n" % self.signin
+        for n, rm, then in ((0, "/bin/rm", ""), (40, "/bin/rm", ""), (40, "/bin/false", "; a file is there, and it stays"), (120, "/bin/false", "")):
+            # What the account's own rm leaves goes by its mark, if that is in it.
+            with self.subTest("%d bytes, %s" % (n, rm)):
+                self.write("fake/cat", "#!/bin/sh\nhead -c %d\nexit 1\n" % n).chmod(0o755)
+                self.write("fake/rm", "#!/bin/sh\nexec %s \"$@\"\n" % rm).chmod(0o755)
+                yes, out, _ = self.alone("rehearsal", "rehearse_e1")
+                self.assertEqual((yes, out), (False, fails % then))
+                self.assertEqual(self.signin.exists(), bool(then))
+                self.signin.unlink(missing_ok=True)
 
     def test_a_real_run_has_an_end_of_its_own(self):
         t = self.ci / "g2b/turns.sh"
@@ -2439,7 +2842,7 @@ class Turns(test_g2b_mac.Run):
         self.assertIn(runs[0], body("expire"))
         # A real run's sign-in, or the rehearsal's made-up file; E1 asks for it
         # before it is counted.
-        self.assertIn('case "$MODE:$MADE_UP" in real: | rehearsal:1) ;; *) e_stop E1 ', body("expire"))
+        self.assertIn('case "$MODE:$MADE_UP" in real: | rehearsal:?*) ;; *) e_stop E1 ', body("expire"))
         self.assertLess(body("expire").index('case "$MODE:$MADE_UP"'), body("expire").index(runs[0]))
         self.assertEqual(re.findall(r"(?m)^.*(?<!_)\bexpire\b(?!\(\)).*$", code), ["\tif expire; then", '\t[ "$1" != E1 ] || expire || return 1'])
         self.assertIn("\tif expire; then", body("rehearse_e1"))
@@ -2447,11 +2850,11 @@ class Turns(test_g2b_mac.Run):
             self.assertLess(body("attempt").index(first), body("attempt").index("expire || return 1"))
         self.assertLess(body("attempt").index("expire || return 1"), body("attempt").index("state_add turn"))
         self.assertEqual(re.findall(r"(?m)^.*\brehearse_e1\b(?!\(\)).*$", code), ["\tE1:rehearsal) rehearse_e1; return ;;"])
-        self.assertEqual(re.findall(r"MADE_UP=\S*", code), ['MADE_UP=""', "MADE_UP=1", 'MADE_UP=""', 'MADE_UP=""'])
+        self.assertEqual(re.findall(r"MADE_UP=\S*", code), ['MADE_UP=""', 'MADE_UP="made-up-$$-$RANDOM$RANDOM"', 'MADE_UP=""', 'MADE_UP=""'])
         # No sign-in's text comes into the script, or goes to another file.
         for x in code.splitlines():
             if "SIGNIN" in x and not x.startswith("SIGNIN="):
-                self.assertRegex(x, r'account_py "\$S/ci/store_(facts|expiry)\.py"|cmp -s - "\$SIGNIN"|echo "  (FAIL|LEFT): |set -C; cat >"\$1"|/bin/rm -f "\$SIGNIN"|there "\$SIGNIN"', x)
+                self.assertRegex(x, r'account_py "\$S/ci/store_(facts|expiry)\.py"|cmp -s - "\$SIGNIN"|echo "  (FAIL|LEFT): |set -C; true >"\$1" \|\| exit 1; cat >>"\$1" \|\| |^\tas "\$A" /usr/bin/grep -qsF "\$MADE_UP" "\$SIGNIN" && as "\$A" /bin/rm -f "\$SIGNIN"$|there "\$SIGNIN"', x)
 
 
 SIP_ON, SIP_OFF = test_g2b_mac.SIP_ON, test_g2b_mac.SIP_OFF
