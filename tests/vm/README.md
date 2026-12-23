@@ -143,6 +143,19 @@ All by name only, 0 live turns:
   start renews the stored Codex sign-in, so there it is queued alone. It
   chooses by derm's own text in the binary.
 
+## Person-only commands inside an account chat
+
+`inchat` shows, in one real Claude Code chat and one real Codex chat of the
+account, that the commands only a person may run are refused there by the `derm
+run` above them, with no terminal and, in Codex's, on a terminal the chat opened
+itself; that the person's policy decides in the chat, not the account's own; and
+that the person can still do outside a chat what the rule keeps from one. By name
+only, 2 live turns. The chats run `inchat_probe.py` from the project, and
+`inchat.py` judges the file it writes, root's own look at the processes, and
+derm's records. The log names the build by its source's git tree, since the rig
+sends the source without its history: `git rev-parse <commit>^{tree}` gives a
+commit's.
+
 ## The Linux gate
 
 `tapcmph` runs honest turns through tapcmp's own judge, with a made-up model and
