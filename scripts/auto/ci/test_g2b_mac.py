@@ -638,7 +638,7 @@ open(sys.argv[1], "w").write(str(s.getsockname()[1])); time.sleep(60)' "$R/side"
 	until [ -s "$R/side" ]; do sleep 1; done
 	[ "$how" = dead ] && { kill "$lp"; wait "$lp"; } 2>/dev/null
 	touch "$R/held"
-	{ tunnel_line "$(cat "$R/side")"; echo "S user=derm-cim15 cwd=x"; } >"$1"
+	{ tunnel_line "$(cat "$R/side")"; echo "S user=$([ "$how" = not-the-account ] && echo runner || echo derm-cim15) cwd=x"; } >"$1"
 	[ "$how" = ends ] || while [ ! -e "$S/go" ]; do sleep 1; done
 	kill "$lp" 2>/dev/null
 	rm -f "$R/held"
@@ -875,7 +875,9 @@ lf_bounded() {
         for how, ids, words in (("refused", [SIDE, *SIDE_PORT, *SIDE_CONTROL, LEFT, SWEPT], "FAIL: %s: .*not a port" % re.escape(SIDE_PORT[0])),
                                 ("ends", [SIDE, *SIDE_CONTROL, LEFT, SWEPT], "FAIL: %s: its derm run: 0" % re.escape(SIDE)),
                                 ("dead", SIDE_CONTROL, "FAIL: M1 step 7: another chat's tunnel port: control: by 127.0.0.1: .*refused"),
-                                ("same", [SIDE], "FAIL: %s: its derm run: none" % re.escape(SIDE))):
+                                ("same", [SIDE], "FAIL: %s: its derm run: none" % re.escape(SIDE)),
+                                # All else is right, and its program is not the account's.
+                                ("not-the-account", [SIDE], "FAIL: %s: its derm run: none" % re.escape(SIDE))):
             with self.subTest(how):
                 self.write("side-how", how)
                 self.fails_without(ids, words)
