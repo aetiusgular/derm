@@ -80,8 +80,9 @@ impl Case {
             std::fs::set_permissions(root.join(d), std::fs::Permissions::from_mode(0o700)).unwrap();
         }
         let c = Case { root };
-        c.agent("agents/pi");
-        c.agent("agents/crush");
+        for name in ["pi", "crush", "cursor-agent", "agent"] {
+            c.agent(&format!("agents/{name}"));
+        }
         let e = c.typed(c.start(DERM, &c.agents(), "setup", &[]), &|line| {
             line.contains("] / ").then_some(match line {
                 l if l.contains("Write the shims?") => "yes\n",
@@ -133,8 +134,9 @@ impl Case {
         std::thread::spawn(move || derm_daemon::socket::serve(listener, daemon));
     }
 
-    /// Every `run.start` the daemon holds, once each has its `run.stop`.
-    fn runs(&self) -> Vec<Value> {
+    /// Every `run.start` the daemon holds, once there are `n` and each has its
+    /// `run.stop`.
+    fn runs(&self, n: usize) -> Vec<Value> {
         let t = Instant::now();
         loop {
             let (mut starts, mut stops) = (Vec::new(), 0);
@@ -150,7 +152,7 @@ impl Case {
                     }
                 }
             }
-            let whole = !starts.is_empty() && starts.len() == stops;
+            let whole = starts.len() >= n && starts.len() == stops;
             if whole || t.elapsed() > Duration::from_secs(10) {
                 return starts;
             }
@@ -316,7 +318,7 @@ fn derm_run_starts_the_agent_and_not_derms_own_shim() {
         e.said
     );
     assert_eq!(e.code, Some(0), "{}", e.said);
-    let runs = c.runs();
+    let runs = c.runs(1);
     assert_eq!(runs.len(), 1, "{runs:#?}");
     assert_eq!(runs[0]["chatId"], "own-1");
     let d = &runs[0]["detail"];
@@ -342,6 +344,89 @@ fn a_plain_command_and_derm_acp_start_the_agent_too() {
             e.said
         );
     }
+}
+
+/// The chat of a command derm has no preset for keeps its `PATH`, the shims
+/// with it. An agent it starts by its name then gets a chat of its own from
+/// its shim, with derm's gate and tap, which the command's chat has not.
+#[test]
+fn an_agent_that_a_plain_command_starts_gets_a_chat_of_its_own() {
+    let c = Case::new("script");
+    c.daemon();
+    c.settings(ANSWERED);
+    let script = b"#!/bin/bash\necho \"script $PATH\" >> \"$SEEN\"\npi x\n";
+    exec::write_exec(&c.root.join("proj/review.sh"), script, 0o755);
+    let (all, review) = (c.shims_first(), c.at("proj/review.sh"));
+    let line = "run --boundary none --chat own-3 --";
+    let e = c.started(c.start(DERM, &all, line, &[&review]));
+    let runs = c.runs(2);
+    assert_eq!(runs.len(), 2, "{}: {runs:#?}", e.said);
+    let of = |i: usize, key: &str| runs[i][key].as_str().unwrap();
+    assert_eq!([of(0, "harness"), of(0, "chatId")], ["other", "own-3"]);
+    assert_eq!(of(1, "harness"), "pi");
+    // The agent's chat is the inner one, and it has no shim on PATH.
+    let seen = c.seen();
+    let agent = format!("chat {}\npath {}\narg x\n", of(1, "chatId"), c.agents());
+    assert!(seen.starts_with(&format!("script {all}\nby ")), "{seen}");
+    assert!(seen.ends_with(&agent), "{seen}");
+}
+
+/// `-- pi` is Pi: its command names the preset. Cursor's other name, `agent`,
+/// names none, so that is a plain command, and derm looks past its shim.
+#[test]
+fn a_command_by_an_agents_name_is_one_derm_run() {
+    let c = Case::new("byname");
+    c.daemon();
+    c.settings(ANSWERED);
+    for (name, path) in [("pi", c.agents()), ("agent", c.shims_first())] {
+        let line = "run --boundary none --chat own-5 --";
+        let e = c.started(c.start(DERM, &c.shims_first(), line, &[name, "x"]));
+        assert_eq!(c.seen(), once(&e, "own-5", &path, &["x"]), "{}", e.said);
+    }
+    let runs = c.runs(2);
+    let harness: Vec<_> = runs.iter().map(|r| r["harness"].as_str()).collect();
+    assert_eq!(harness, [Some("pi"), Some("other")], "{runs:#?}");
+}
+
+/// A shim is known by the line each one holds, so a link to it or a copy of
+/// it in another folder is looked past too. Where there is no agent behind
+/// it, there is none.
+#[test]
+fn a_shim_in_another_folder_is_not_the_agent() {
+    let c = Case::new("copies");
+    c.settings(SIGNIN);
+    std::fs::create_dir(c.root.join("own")).unwrap();
+    let path = format!("{}:{}", c.at("own"), c.agents());
+    let derm = |line: &str| c.started(c.start(DERM, &path, line, &[]));
+    let run = "run pi --boundary none --no-daemon --chat own-6";
+    for linked in [true, false] {
+        for name in ["pi", "crush"] {
+            let shim = c.root.join("home/.derm/bin").join(name);
+            let own = c.root.join("own").join(name);
+            if linked {
+                std::os::unix::fs::symlink(&shim, &own).unwrap();
+            } else {
+                std::fs::remove_file(&own).unwrap();
+                exec::copy_exec(&shim, &own, 0o755);
+            }
+        }
+        let e = derm(run);
+        assert_eq!(c.seen(), once(&e, "own-6", &path, &[]), "{}", e.said);
+        let found = format!("program:    {}\n", c.at("agents/pi"));
+        let doctor = derm("doctor pi").said;
+        assert!(doctor.contains(&found), "linked {linked}: {doctor}");
+    }
+    for name in ["pi", "crush"] {
+        std::fs::remove_file(c.root.join("agents").join(name)).unwrap();
+    }
+    let e = derm(run);
+    assert_eq!((c.seen().as_str(), e.code), ("", Some(127)), "{}", e.said);
+    assert!(e.said.contains(&c.at("own/pi")), "{}", e.said);
+    let connect = derm("connect crush --gate").said;
+    assert!(
+        connect.contains("Crush does not look installed here"),
+        "{connect}"
+    );
 }
 
 /// `derm run <agent> --`, which docs/install/setup.md gives Orca, with words
@@ -418,10 +503,17 @@ fn with_nothing_else_on_path_the_projects_pi_is_not_the_agent() {
     c.daemon();
     c.settings(ANSWERED);
     c.agent("proj/pi");
-    let shims = c.at("home/.derm/bin");
+    let (shims, shim) = (c.at("home/.derm/bin"), c.root.join("home/.derm/bin/pi"));
+    // derm 0.2.1 wrote shims that hand derm the empty PATH.
+    let now = std::fs::read_to_string(&shim).unwrap();
+    let last = now.lines().last().unwrap();
+    let head = &now[..now.find("unset IFS\n").unwrap()];
+    let old = format!("{head}unset IFS\nPATH=$p\nexport PATH\n{last}\n");
+    exec::write_exec(&c.root.join("home/.derm/bin/old"), old.as_bytes(), 0o700);
     for derm in [
         c.start(DERM, &shims, "run pi --boundary none", &[]),
         c.start(&c.at("home/.derm/bin/pi"), &shims, "", &[]),
+        c.start(&c.at("home/.derm/bin/old"), &shims, "", &[]),
     ] {
         let line = format!("{derm:?}");
         let e = c.started(derm);
@@ -471,16 +563,35 @@ fn a_shim_whose_agent_is_gone_is_not_an_installed_agent() {
     );
 }
 
-/// As in a chat that a shim starts: the whole folder is off `PATH`, so a
-/// program the person keeps there runs by its full path.
+/// A plain command's chat has the folder on `PATH`, so derm finds a program
+/// the person keeps there by its name too.
 #[test]
-fn a_program_of_the_persons_own_in_the_folder_runs_by_its_full_path() {
+fn a_program_of_the_persons_own_in_the_folder_runs_as_a_plain_command() {
     let c = Case::new("mine");
     c.agent("home/.derm/bin/mytool");
     let line = "run --boundary none --no-daemon --chat own-8 --";
-    let run = |program: &str| c.started(c.start(DERM, &c.shims_first(), line, &[program]));
-    let e = run("mytool");
-    assert_eq!((c.seen().as_str(), e.code), ("", Some(127)), "{}", e.said);
-    let e = run(&c.at("home/.derm/bin/mytool"));
-    assert_eq!(c.seen(), once(&e, "own-8", &c.agents(), &[]), "{}", e.said);
+    let all = c.shims_first();
+    for program in ["mytool", &c.at("home/.derm/bin/mytool")] {
+        let e = c.started(c.start(DERM, &all, line, &[program]));
+        assert_eq!(c.seen(), once(&e, "own-8", &all, &[]), "{}", e.said);
+    }
+}
+
+/// A person's own wrapper there, under an agent's name. An agent's chat has
+/// the folder off `PATH`, so `derm run pi` starts Pi. The wrapper's full path
+/// starts it, as a plain command.
+#[test]
+fn a_wrapper_of_the_persons_own_in_the_folder_is_not_the_agent() {
+    let c = Case::new("wrapper");
+    c.settings(SIGNIN);
+    let wrapper = c.root.join("home/.derm/bin/pi");
+    exec::write_exec(&wrapper, b"#!/bin/sh\necho mine >> \"$SEEN\"\n", 0o755);
+    let line = "run pi --boundary none --no-daemon --chat own-9";
+    let e = c.started(c.start(DERM, &c.shims_first(), line, &[]));
+    assert_eq!(c.seen(), once(&e, "own-9", &c.agents(), &[]), "{}", e.said);
+    let line = "run --boundary none --no-daemon --";
+    let wrapper = c.at("home/.derm/bin/pi");
+    let e = c.started(c.start(DERM, &c.shims_first(), line, &[&wrapper]));
+    assert_eq!(c.seen(), "mine\n", "{}", e.said);
+    assert!(e.said.contains("run as an unknown program"), "{}", e.said);
 }
