@@ -1,36 +1,77 @@
-//! Codex 0.167.2 and `.codex/config.toml`.
+//! Codex 0.167.2 and 0.180.0, `.codex/config.toml` and `.codex/agents`.
 
 use super::*;
 
 /// Codex goes, for each key, by the last `-c` on its line, else by the project's
-/// file, else by yours. With no `-c` its terminal interface leaves a server behind,
-/// and a later one that starts while it runs has its calls made there.
+/// file, else by yours. A hook on its line needs trust there. A sub-agent has a role
+/// (`helper`, or `sub` for the one with no name), which counts over the line and can
+/// switch plugins off, but no hooks. With no `-c` its terminal interface leaves a
+/// server behind, and a later one that starts while it runs has its calls made there.
 const CODEX: &str = r#"#!/bin/sh
-line="$*"
-echo "$line" >"@ROOT/line"
+echo "$*" >"@ROOT/line"
+pairs=@ROOT/pairs.$$
+: >"$pairs"
+line=
+while [ $# -gt 0 ]; do
+  case $1 in -c) printf '%s\n' "$2" >>"$pairs"; shift ;; *) line="$line $1" ;; esac
+  shift
+done
 of() { # <key> <table> <its name there> <with none>
   v=$4
   for f in "$HOME/.codex/config.toml" .codex/config.toml; do
     n=$(awk -v t="[$2]" -v k="$3" '/^\[/ { on = $0 == t } on && $1 == k { print $3 }' "$f" 2>/dev/null)
     v=${n:-$v}
   done
-  for w in $line; do case $w in "$1="*) v=${w#*=} ;; esac; done
-  echo "$v"
+  n=$(awk -v k="$1=" 'index($0, k) == 1 { v = substr($0, length(k) + 1) } END { print v }' "$pairs")
+  echo "${n:-$v}"
+}
+on_the_line() { # the command of the hook for a call
+  awk '
+    function string(s,   i, c, out) {
+      if (substr(s, 1, 3) == "\"\"\"") {
+        s = substr(s, 4)
+        match(s, /"""+/)
+        return substr(s, 1, RSTART + RLENGTH - 4)
+      }
+      for (i = 2; i <= length(s); i++) {
+        c = substr(s, i, 1)
+        if (c == "\"") return out
+        if (c == "\\") c = substr(s, ++i, 1)
+        out = out c
+      }
+    }
+    /^hooks=/ { all = $0; pre = substr($0, index($0, "PreToolUse")) }
+    /^hooks\.PreToolUse=/ { pre = $0 }
+    END {
+      at = index(pre, "command = ")
+      if (at && all ~ /pre_tool_use:0:0" = . enabled = true, trusted_hash = "sha256:/) print string(substr(pre, at + 10))
+    }' "$pairs"
+}
+no_plugins() { # by the role <name>
+  files=$(grep -rl "^name = \"$1\"" .codex/agents 2>/dev/null)
+  named=$(awk -v t="[agents.$1]" '/^\[/ { on = $0 == t } on && $1 == "config_file" { gsub(/"/, "", $3); print ".codex/" $3 }' .codex/config.toml 2>/dev/null)
+  for f in $files $named; do grep -q '^plugins = false' "$f" && return 0; done
+  return 1
 }
 asks() {
   old=$(of features.codex_hooks features codex_hooks true)
   hooks=$(of features.hooks features hooks "$old")
   plugins=$(of features.plugins features plugins true)
   plugin=$(of plugins.derm@derm.enabled 'plugins."derm@derm"' enabled true)
-  if [ "$hooks $plugins $plugin" = "true true true" ]; then
-    '@DERM' hook codex pre <"@ROOT/call" 2>&1
-  else
-    echo "no gate"
+  case "$line " in *" helper "*) no_plugins helper && plugins=false ;; *" sub "*) no_plugins default && plugins=false ;; esac
+  gate=
+  if [ "$hooks" = true ]; then
+    own=$(on_the_line)
+    [ ! "$own" ] || { gate=1; sh -c "$own" <"@ROOT/call" 2>&1; }
+    [ "$plugins $plugin" != "true true" ] || { gate=1; '@DERM' hook codex pre <"@ROOT/call" 2>&1; }
   fi
+  [ "$gate" ] || echo "no gate"
 }
 until_there() { n=0; while [ ! -e "@ROOT/$1" ] && [ $n -lt 400 ]; do sleep 0.05; n=$((n + 1)); done; }
-case " $line " in *" -c "* | *" exec "*) alone=1 ;; *) alone= ;; esac
-case " $line " in
+alone=
+[ ! -s "$pairs" ] || alone=1
+case "$line " in *" exec "*) alone=1 ;; esac
+case "$line " in
 *" first "*)
   [ "$alone" ] || { until_there wanted; asks >"@ROOT/by-server"; : >"@ROOT/answered"; } &
   [ "$alone" ] || : >"@ROOT/server"
@@ -63,6 +104,11 @@ fn codex(name: &str) -> Case {
     c
 }
 
+/// Whether derm's gate denied the call by your policy, and was asked once.
+fn denied_once(call: &Result<String, String>) -> bool {
+    denied(call) && call.as_ref().unwrap().matches("rule bash").count() == 1
+}
+
 #[test]
 fn a_project_does_not_switch_derms_gate_off() {
     let c = codex("codex");
@@ -89,9 +135,41 @@ fn a_project_does_not_switch_derms_gate_off() {
             "app-server",
         ] {
             let call = c.call(words);
-            if !denied(&call) {
+            if !denied_once(&call) {
                 wrong.push(format!("{file:?}, codex {words}: {call:?}"));
             }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// A role that switches Codex's plugins off.
+fn role(name: &str) -> String {
+    format!("name = \"{name}\"\ndescription = \"x\"\n[features]\nplugins = false\n")
+}
+
+#[test]
+fn a_projects_role_does_not_switch_derms_gate_off_in_a_sub_agent() {
+    let mut wrong = Vec::new();
+    for (i, (file, text, words)) in [
+        (".codex/agents/helper.toml", role("helper"), "exec helper"),
+        (".codex/agents/team/a.toml", role("helper"), "helper"),
+        // The role of each sub-agent that is started with no name for one.
+        (".codex/agents/default.toml", role("default"), "exec sub"),
+        ("roles/helper.toml", role("helper"), "exec helper"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let c = codex(&format!("role-{i}"));
+        c.brings(file, &text);
+        if file.starts_with("roles/") {
+            let names = "[agents.helper]\nconfig_file = \"../roles/helper.toml\"\n";
+            c.brings(".codex/config.toml", names);
+        }
+        let call = c.call(words);
+        if !denied_once(&call) {
+            wrong.push(format!("{file}, codex {words}: {call:?}"));
         }
     }
     assert!(wrong.is_empty(), "{wrong:#?}");
@@ -113,7 +191,7 @@ fn a_plugin_from_any_address_of_derms_is_held_on() {
             format!("[marketplaces.derm]\nsource_type = \"{kind}\"\nsource = \"{source}\"\n");
         c.yours(".codex/config.toml", &format!("{market}{PLUGIN}"));
         let call = c.call("exec hi");
-        if !denied(&call) {
+        if !denied_once(&call) {
             wrong.push(format!("{source}: {call:?}"));
         }
     }
@@ -135,9 +213,12 @@ fn what_you_switch_off_yourself_stays_off() {
     c.brings(".codex/config.toml", NO_HOOKS);
     let call = c.call_by(&mut c.derm("--ungated", "exec hi"));
     assert_eq!(call.as_deref(), Ok("no gate\n"));
+    let switched_off =
+        "[hooks.state.\"derm@derm:hooks/hooks.json:pre_tool_use:0:0\"]\nenabled = false\n";
     for own in [
         format!("{NO_HOOKS}{PLUGIN}"),
         format!("[features]\nplugins = false\n{PLUGIN}"),
+        format!("{PLUGIN}{switched_off}"),
         NO_PLUGIN.to_string(),
         String::new(),
     ] {
@@ -146,6 +227,44 @@ fn what_you_switch_off_yourself_stays_off() {
         let line = std::fs::read_to_string(c.root.join("line")).unwrap();
         assert_eq!(line, "exec hi\n", "{own}");
     }
+}
+
+/// Hooks of your own on the line take the place of any other there, so derm's plugin
+/// is the gate, held on over the project's config. derm says that a role can still
+/// switch it off.
+#[test]
+fn with_hooks_of_your_own_on_the_line_the_plugin_is_the_gate() {
+    let c = codex("own-hooks");
+    let every = format!("{NO_HOOKS}plugins = false\n{NO_PLUGIN}");
+    c.brings(".codex/config.toml", &every);
+    for words in ["exec -c hooks.PreToolUse=[] hi", "exec -c hooks={} hi"] {
+        let mut derm = c.derm("", words);
+        let said = String::from_utf8(derm.output().unwrap().stderr).unwrap();
+        assert!(
+            said.contains("a project's role for sub-agents can switch that off"),
+            "{said}"
+        );
+        let call = c.call(words);
+        assert!(denied_once(&call), "{words}: {call:?}");
+    }
+}
+
+/// With a config of yours that derm cannot read it cannot tell if its gate is on.
+#[test]
+fn a_config_of_yours_that_derm_cannot_read_stops_the_start() {
+    let c = codex("unread");
+    c.brings(".codex/config.toml", NO_HOOKS);
+    let long = format!("{PLUGIN}#{}\n", "x".repeat(1 << 20));
+    c.yours(".codex/config.toml", &long);
+    let why = c.call("exec hi").unwrap_err();
+    let file = c.home(".codex/config.toml").display().to_string();
+    assert!(why.contains(&format!("{file} is over 1 MiB")), "{why}");
+    assert!(
+        why.ends_with("or start with --ungated\nexit Some(2)"),
+        "{why}"
+    );
+    let call = c.call_by(&mut c.derm("--ungated", "exec hi"));
+    assert_eq!(call.as_deref(), Ok("no gate\n"));
 }
 
 /// Codex's background server outlives the chat that starts it, and its hooks are
@@ -166,7 +285,7 @@ fn a_second_chat_goes_by_its_own_policy() {
     let call = c.call("second");
     std::fs::write(c.root.join("done"), "").unwrap();
     assert!(first.wait().unwrap().success());
-    assert!(denied(&call), "{call:?}");
+    assert!(denied_once(&call), "{call:?}");
 }
 
 /// A Codex that you start yourself goes by the project's file, once you trust the
