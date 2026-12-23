@@ -2173,7 +2173,7 @@ class Turns(test_g2b_mac.Run):
 
     def turns(self, kind="rehearse", code=0, before="", **env):
         # sh() runs a script by its name; this one takes a word.
-        self.write("b/scripts/auto/ci/run-turns", 'exec %s/bin/bash "%s" %s\n' % (before, self.ci / "g2b/turns.sh", kind))
+        self.write("b/scripts/auto/ci/run-turns", 'exec %s/bin/bash "%s" %s\n' % (before, self.named("g2b/turns.sh"), kind))
         got, out = self.sh("run-turns", DERM_G2B_EVIDENCE=str(self.ev), FIXTURES=str(G2B / "fixtures"), **env)
         self.assertEqual(got, code, out)
         return out
