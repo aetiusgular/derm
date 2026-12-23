@@ -268,6 +268,26 @@ fn with_hooks_of_your_own_on_the_line_the_plugin_is_the_gate() {
     }
 }
 
+/// derm's hooks on the line run the derm that starts the chat. The plugin runs the first
+/// one that it finds, and derm says so where that is another.
+#[test]
+fn derm_names_another_derm_only_where_that_one_is_the_gate() {
+    let c = codex("which");
+    c.yours(".local/bin/derm", "#!/bin/sh\n");
+    let another = c.home(".local/bin/derm").display().to_string();
+    let another = format!("codex's gate runs {another}, not this derm");
+    for (options, words, says) in [
+        ("", "exec hi", false),
+        ("", "hi", false),
+        ("", "exec -c hooks={} hi", true),
+        ("--ungated", "exec hi", true),
+    ] {
+        let said = c.derm(options, words).output().unwrap().stderr;
+        let said = String::from_utf8(said).unwrap();
+        assert_eq!(said.contains(&another), says, "{options} {words}: {said}");
+    }
+}
+
 /// With a config of yours that derm cannot read it cannot tell if its gate is on.
 #[test]
 fn a_config_of_yours_that_derm_cannot_read_stops_the_start() {
