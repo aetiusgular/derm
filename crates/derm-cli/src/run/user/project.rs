@@ -1866,6 +1866,22 @@ mod tests {
         assert_eq!(harness_gate("claude-code", d, None, None).how, "settings");
     }
 
+    /// Node looks for a module that is nowhere above the file that asks for it
+    /// in the home as well, and an account chat's home is the project's. Pi's
+    /// node is told not to, with derm's package or without it.
+    #[test]
+    fn an_accounts_pi_looks_for_no_module_in_the_home() {
+        for package in [Some(PI_PACKAGE), None] {
+            let env = harness_gate("pi", "/usr/local/bin/derm", package, None).env;
+            let node = env.iter().find(|(k, _)| k == "NODE_OPTIONS");
+            assert_eq!(
+                node.map(|(_, v)| v.as_str()),
+                Some("--no-global-search-paths"),
+                "{env:?}"
+            );
+        }
+    }
+
     #[test]
     fn pa_2_a_pi_package_others_can_write_or_not_root_s_is_refused() {
         // This workspace's temp folder is no root-owned tree with derm's

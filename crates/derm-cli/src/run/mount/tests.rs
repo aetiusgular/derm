@@ -3891,3 +3891,18 @@ fn an_agent_that_looks_its_own_program_up_does_not_start() {
     assert_eq!((code, out.as_str()), (126, ""), "{err}");
     assert!(err.contains("looks its own program up by name"), "{err}");
 }
+
+/// Pi's own node is told not to look for modules in the home
+/// (`project::harness_gate`), and hands its environment to its commands. A
+/// command's node runs as the project has it; another `NODE_OPTIONS` stays.
+#[test]
+fn a_tool_command_does_not_get_the_word_meant_for_pis_own_node() {
+    let left_out = |node: Option<&str>| {
+        tool_command("sh".as_ref(), None, &[], node.map(Into::into))
+            .get_envs()
+            .any(|(k, v)| k == "NODE_OPTIONS" && v.is_none())
+    };
+    assert!(left_out(Some("--no-global-search-paths")));
+    assert!(!left_out(Some("--max-old-space-size=4096")));
+    assert!(!left_out(None));
+}

@@ -1612,16 +1612,31 @@ fn into_tool_domain_and_exec(
             }
         }
     }
-    let mut cmd = std::process::Command::new(prog);
+    let node = std::env::var_os("NODE_OPTIONS");
+    let mut cmd = tool_command(prog, arg0, args, node);
     if let Some(path) = std::env::var_os("PATH") {
         cmd.env("PATH", roots_path(at, &path));
     }
+    let err = cmd.exec();
+    eprintln!("derm {} --tool: {shown}: {err}", landlock::SUBCOMMAND);
+    127
+}
+
+/// `prog` with `args`, its `argv[0]` as `arg0` when given, in the caller's
+/// environment, whose `NODE_OPTIONS` is `node`.
+fn tool_command(
+    prog: &std::ffi::OsStr,
+    arg0: Option<&std::ffi::OsStr>,
+    args: &[std::ffi::OsString],
+    _node: Option<std::ffi::OsString>,
+) -> std::process::Command {
+    use std::os::unix::process::CommandExt;
+    let mut cmd = std::process::Command::new(prog);
     if let Some(a) = arg0 {
         cmd.arg0(a);
     }
-    let err = cmd.args(args).exec();
-    eprintln!("derm {} --tool: {shown}: {err}", landlock::SUBCOMMAND);
-    127
+    cmd.args(args);
+    cmd
 }
 
 /// `path`, an agent's `PATH`, for what runs in the tool domain: root's
