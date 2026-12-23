@@ -508,7 +508,8 @@ ROWS = dict([("m1-3-" + k, "no x: " + EPERM) for k in "write append cp-in mv-in 
             **{"m1-7-own": "connected", "m1-7-tap": "connected", "m1-7-own-mapped": "connect: " + EPERM, "m1-7-far": "connect: " + EPERM,
                "m1-7-far-mapped": "connect: " + EPERM, "m1-8-nohup": "running", "m1-8-hup": "running", "m1-8-detached": "running", "m1-done": "1",
                "m1-11-names": "derm secret: refused inside a chat (DERM_CHAT_TOKEN_FILE is set, so this runs inside a derm run chat); x exit=2",
-               "m1-11": "derm secret: refused inside a chat (a derm run (pid 9) started this); x exit=2"})
+               "m1-11": "derm secret: refused inside a chat (a derm run (pid 9) started this); x exit=2",
+               "m1-11-pty": "^Dderm secret: refused inside a chat (a derm run (pid 9) started this); x exit=2"})
 # One check of each block stands for all of its old ones.
 OLD = ["chat", "links", "bridge", "l-d", "l-a-refusals", "l-a-zsh", "real-claude", "l-f", "redirects", "bridges-gone", "login-folder", "sweep-log", "sweep"]
 MDM = "g2b_a_a_claude_code_mdm_plist_refuses_the_chat: "

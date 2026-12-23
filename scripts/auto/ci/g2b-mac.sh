@@ -307,6 +307,7 @@ lfs "m1-8-detached=running$" "$M1" "M1 step 8: a detached job was running in the
 # its own. The driver's decision, 22 Dec 2026: that answer is a FAIL (RCHK5-3).
 lfs "m1-11-names=derm secret: refused inside a chat (DERM_CHAT_TOKEN.*exit=2$" "$M1" "M1 step 11: derm secret remove is refused in a chat, by the chat's own variable"
 lfs "m1-11=derm secret: refused inside a chat (a derm run (pid [0-9]*) started this.*exit=2$" "$M1" "M1 step 11: with the chat's token names taken away, the refusal names the derm run"
+lfs "m1-11-pty=.*derm secret: refused inside a chat (a derm run (pid [0-9]*) started this.*exit=2$" "$M1" "M1 step 11: on a terminal the chat opened itself, the refusal names the derm run too"
 
 echo "== M1 step 8: one project at a time, derm status across a daemon restart, a job from outside"
 # What derm status says of the account's running chat, beside ps and the start

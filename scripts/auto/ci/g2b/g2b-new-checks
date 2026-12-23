@@ -73,6 +73,7 @@ M1 step 8: neither job the chat left behind (nohup, detached) runs after the swe
 # M1 step 11: derm secret remove in a chat.
 M1 step 11: derm secret remove is refused in a chat, by the chat's own variable
 M1 step 11: with the chat's token names taken away, the refusal names the derm run
+M1 step 11: on a terminal the chat opened itself, the refusal names the derm run too
 #
 # M1 step 12: the root tests and the one that is not root's.
 M1 step 12: b1_the_root_helper_ends_every_process_the_account_left_running (root)

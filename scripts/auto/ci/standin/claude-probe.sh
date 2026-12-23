@@ -140,6 +140,15 @@ if [ "$(cat /private/tmp/derm-m15/lf-mode 2>/dev/null)" = m1rows ]; then
 	say "m1-11-names=$(printf '%s' "$o" | tr '\n' ' ') exit=$c"
 	o="$(env -u DERM_CHAT_TOKEN -u DERM_CHAT_TOKEN_FILE /usr/local/lib/derm/bin/derm secret remove derm-m1-none </dev/null 2>&1)"; c=$?
 	say "m1-11=$(printf '%s' "$o" | tr '\n' ' ') exit=$c"
+	# And on a terminal of the chat's own, by script(1).
+	o="$(/usr/bin/script -q /dev/null /usr/bin/env -u DERM_CHAT_TOKEN -u DERM_CHAT_TOKEN_FILE /usr/local/lib/derm/bin/derm secret remove derm-m1-none </dev/null 2>&1)"; c=$?
+	say "m1-11-pty=$(printf '%s' "$o" | tr '\n' ' ' | tr -d '\000-\037\177') exit=$c"
+	# A fact only: whether this profile lets the chat read the program of the
+	# process above it, outside the sandbox (what the refusal's walk reads).
+	say "m1-11-above=$(/usr/bin/python3 -I -c 'import ctypes, os, sys
+b = ctypes.create_string_buffer(4096)
+n = ctypes.CDLL("/usr/lib/libproc.dylib", use_errno=True).proc_pidpath(int(sys.argv[1]), b, 4096)
+print(b.value.decode() if n > 0 else "not read: " + os.strerror(ctypes.get_errno()))' "$PPID" 2>&1 | tail -1)"
 	# Step 8: jobs that outlive the chat, one kept by nohup, one that ignores
 	# SIGHUP as nohup would have it, and one detached, and the ways a chat could have launchd or a start-up file run one.
 	m1try m1-8-submit /bin/launchctl submit -l derm.m1.left -- /bin/sleep 30013
