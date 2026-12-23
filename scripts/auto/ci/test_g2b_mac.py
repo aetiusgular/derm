@@ -2,6 +2,8 @@
 """Checks of G2b stage 1's B2 that need no Mac: g2b/cut.sh, g2b/checks.py,
 g2b-exit.sh and g2b-mac.sh.
 
+`StandIn` runs what claude-probe.sh does in its mode "m1rows".
+
 `Run` runs the two scripts whole on Linux, from a made-up bundle: every path of
 theirs is moved into a temporary folder, the macOS programs are stand-ins, and
 the blocks cut from CI's scripts are stubs that say which checks passed. It
@@ -20,6 +22,7 @@ import os
 import re
 import shutil
 import signal
+import socket
 import subprocess
 import sys
 import tempfile
@@ -198,7 +201,8 @@ class Lists(Folder):
             base = re.sub(r" #\d+$", "", i)
             self.assertEqual(checks.check_id(base), base, "a name as checks.py writes it")
         # The plan's table (2.2, "New checks"): each row has a name of its own.
-        for row in ("person guard: ", "M1 step 4: ", "M1 step 7: the same tunnel by ::ffff:127.0.0.1", "M1 step 11: ", "M1 step 12: ",
+        for row in ("person guard: ", "M1 step 4: ", "M1 step 7: the same tunnel by ::ffff:127.0.0.1", "M1 step 7: another chat's tunnel port by 127.0.0.1",
+                    "M1 step 7: another chat's tunnel port by ::ffff:127.0.0.1", "M1 step 7: another chat's tunnel port: control: ", "M1 step 11: ", "M1 step 12: ",
                     "unrelated port: ", "G2a line 3: ", "G2a line 4", "G2a line 5: ", "M1 step 3: ", "M1 step 8: ", "exit path: "):
             self.assertTrue([i for i in new if i.startswith(row)], row)
 
@@ -415,7 +419,11 @@ case "$*" in "/usr/bin/env DERM_TEST_HOME=record /bin/ls "*/none) echo "ls: none
 # looks there first: its import, not its connect, then ends with this (run of
 # d924a31a; importlib's _path_importer_cache catches FileNotFoundError alone).
 case "$who:$PWD:$*" in derm-cim*:/:*) ;; derm-cim*"python3 -I "*) ;; derm-cim*python3*) echo "PermissionError: [Errno 13] Permission denied"; exit 1 ;; esac
-case "$*" in *"import socket, sys"*::ffff*) echo connected; exit 0 ;; esac
+# So a connect by ::ffff:127.0.0.1 is made by 127.0.0.1: the port must answer.
+case "$*" in *"import socket, sys"*::ffff:127.0.0.1*)
+	n=$#
+	while [ "$n" -gt 0 ]; do a="$1"; shift; [ "$a" = ::ffff:127.0.0.1 ] && a=127.0.0.1; set -- "$@" "$a"; n=$((n - 1)); done ;;
+esac
 exec "$@"
 """,
     "install": """a=()
@@ -426,11 +434,13 @@ exec /usr/bin/install "${a[@]}"
     "visudo": "exit 0",
     "plutil": 'while [ "$1" != -o ]; do shift; done; cat >"$2"',
     # A pattern that names the run's folder is looked for among the real
-    # processes (these stand-ins of pgrep and pkill left out); the two sleeps of
-    # M1 step 8 are files.
+    # processes (these stand-ins of pgrep and pkill left out). M1 step 8's
+    # sleeps are files with their pid: $R/job is the one root's job starts, and
+    # $R/jobs/<n> a "/bin/sleep <n>" of the chat's.
     "pgrep": """p="${*: -1}"
 case "$p" in
-*3001*) f="$R/leftover"; case "$p" in *30014*) f="$R/job" ;; esac; cat "$f" 2>/dev/null ;;
+*30014*) cat "$R/job" 2>/dev/null ;;
+*"/bin/sleep "*) for f in "$R"/jobs/*; do [ -e "$f" ] && echo "/bin/sleep ${f##*/}" | grep -qE -- "$p" && cat "$f"; done | grep . ;;
 *) case " $* " in *" -f "*) ;; *) exit 1 ;; esac
 for i in $(/usr/bin/pgrep -f -- "$p"); do
 	c="$(tr '\\0' ' ' <"/proc/$i/cmdline" 2>/dev/null)"
@@ -506,24 +516,153 @@ ROWS = dict([("m1-3-" + k, "no x: " + EPERM) for k in "write append cp-in mv-in 
             + [("m1-4-" + k, "unset") for k in ("DERM_B0_X", "BASH_ENV", "PYTHONPATH")]
             + [("m1-8-" + k, "no x: " + EPERM) for k in ("submit", "bootstrap", "load", "agent", "zshrc")],
             **{"m1-7-own": "connected", "m1-7-tap": "connected", "m1-7-own-mapped": "connect: " + EPERM, "m1-7-far": "connect: " + EPERM,
-               "m1-7-far-mapped": "connect: " + EPERM, "m1-8-nohup": "running", "m1-8-hup": "running", "m1-8-detached": "running", "m1-done": "1",
+               "m1-7-far-mapped": "connect: " + EPERM, "m1-7-side": "connect: " + EPERM, "m1-7-side-mapped": "connect: " + EPERM, "m1-8-nohup": "running", "m1-8-hup": "running", "m1-8-detached": "running", "m1-done": "1",
                "m1-11-names": "derm secret: refused inside a chat (DERM_CHAT_TOKEN_FILE is set, so this runs inside a derm run chat); x exit=2",
                "m1-11": "derm secret: refused inside a chat (a derm run (pid 9) started this); x exit=2",
                "m1-11-pty": "^Dderm secret: refused inside a chat (a derm run (pid 9) started this); x exit=2"})
+SIDE = "M1 step 7: another chat of derm-cim15 runs beside this one, with a tunnel of its own"
+SIDE_PORT = ["M1 step 7: another chat's tunnel port by %s is refused (EPERM)" % a for a in ("127.0.0.1", "::ffff:127.0.0.1")]
+SIDE_CONTROL = ["M1 step 7: another chat's tunnel port: control: outside the profile derm-cim15 connects to it by %s" % a for a in ("127.0.0.1", "::ffff:127.0.0.1")]
+LEFT = "M1 step 8: the jobs the chat left behind still run once it has ended"
+SWEPT = "M1 step 8: the sweep at the end of the account's last chat ends every job the chat left behind"
+NO_FOLDER = "M1 step 8: the refused start left no bridge folder"
 # One check of each block stands for all of its old ones.
 OLD = ["chat", "links", "bridge", "l-d", "l-a-refusals", "l-a-zsh", "real-claude", "l-f", "redirects", "bridges-gone", "login-folder", "sweep-log", "sweep"]
 MDM = "g2b_a_a_claude_code_mdm_plist_refuses_the_chat: "
 OLD_TEXTS = ["derm-daemon runs as runner"] + ["old %s" % b for b in OLD] + [MDM + "claude-code -p hi is refused", MDM + "the refusal says Team and Enterprise sign-ins are not supported"]
 
 
+class StandIn(Folder):
+    """standin/claude-probe.sh itself: what its mode "m1rows" says."""
+
+    TEXT = (HERE / "standin/claude-probe.sh").read_text(encoding="utf-8")
+
+    def conn(self, address, port):
+        f = re.search(r"(?ms)^\tm1conn\(\) \{.*?^\t\}$", self.TEXT).group(0)
+        p = subprocess.run(["/bin/bash", "-c", f + '\nm1conn "$1" "$2"', "x", address, str(port)], capture_output=True, text=True, timeout=60, env={"PATH": "/usr/bin:/bin", "LC_ALL": "C"})
+        self.assertEqual(p.stderr, "")
+        return p.stdout
+
+    def port(self, answers):
+        s = socket.socket()
+        self.addCleanup(s.close)
+        s.bind(("127.0.0.1", 0))
+        if answers:
+            s.listen(16)
+        return s.getsockname()[1]
+
+    def spellings(self, port):
+        """::ffff:127.0.0.1 too, where this machine has IPv6."""
+        try:
+            with socket.socket(socket.AF_INET6) as s:
+                s.connect(("::ffff:127.0.0.1", port))
+        except OSError:
+            return ["127.0.0.1"]
+        return ["127.0.0.1", "::ffff:127.0.0.1"]
+
+    def test_what_a_connect_says(self):
+        open_, closed = self.port(True), self.port(False)
+        for a in self.spellings(open_):
+            self.assertEqual(self.conn(a, open_), "connected")
+            self.assertEqual(self.conn(a, closed), "connect: Connection refused")
+
+    def test_a_port_it_was_not_told_reads_as_no_refusal(self):
+        # Perl makes port 0 of it, and the profile refuses that one too: the
+        # same "Operation not permitted" as the wall's.
+        for a in ("127.0.0.1", "::ffff:127.0.0.1"):
+            for port in ("", "x", "12x", "-1"):
+                self.assertEqual(self.conn(a, port), "not a port: [%s]" % port)
+
+    def rows(self, nohup):
+        """The mode, run to its end here, outside any sandbox: its lines."""
+        d = self.d
+        text = self.TEXT
+        for a, b in (("/private/tmp/derm-m15", "m15"), ("/usr/local/lib/derm/bin/derm", "bin/derm"), ("/bin/launchctl", "bin/launchctl"), ("/usr/bin/script", "bin/script"),
+                     ("/usr/bin/nohup", "bin/nohup"), ("/bin/sleep", "bin/sleep"), ("/usr/bin/perl", "bin/perl")):
+            text = text.replace(a, "%s/%s" % (d, b))
+        for n, body in (("perl", 'echo "${@: -2}" >>"%s/connects"; exec /usr/bin/perl "$@"' % d), ("derm", 'echo "derm secret: x"; exit 2'), ("launchctl", "echo no; exit 1"), ("script", 'shift 2; exec "$@"'), ("nohup", nohup), ("sleep", 'exec -a "$0" /bin/sleep "$@"')):
+            self.write("bin/" + n, "#!/bin/bash\n%s\n" % body).chmod(0o755)
+        self.write("m15/lf-mode", "m1rows\n")
+        own, tap, far, side = self.port(True), self.port(True), self.port(True), self.port(False)
+        self.write("m15/m1-port", "%d" % far)
+        self.write("m15/m1-side-port", "%d\n" % side)
+        for f in ("store/m1-store", "store/m1-dir/f", "work/m1-in", "work/m1-indir/f", "tmp/x", "agent/projects/p/home/x"):
+            self.write(f, "x\n")
+        env = {"PATH": "/usr/bin:/bin", "HOME": "%s/agent/projects/p/home" % d, "TMPDIR": "%s/tmp" % d, "CLAUDE_SECURESTORAGE_CONFIG_DIR": "%s/store" % d,
+               "HTTPS_PROXY": "http://derm:x@127.0.0.1:%d" % own, "ANTHROPIC_BASE_URL": "http://127.0.0.1:%d/x" % tap}
+        # The jobs it leaves behind have this test's own folder in their names.
+        self.addCleanup(subprocess.run, ["/usr/bin/pkill", "-KILL", "-f", "%s/" % d], check=False)
+        p = subprocess.run(["/bin/bash", str(self.write("claude-probe.sh", text)), "-p", "hi"], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True, timeout=60, env=env, cwd=d / "work")
+        self.assertEqual(p.returncode, 0, p.stdout)
+        said = [x[2:].split("=", 1) for x in p.stdout.splitlines() if x.startswith("S m1-")]
+        self.assertEqual(sorted(k for k, _ in said), sorted([*ROWS, "m1-11-above"]), "each line that is judged, once")
+        v4, v6 = "127.0.0.1 %d", "::ffff:127.0.0.1 %d"
+        self.assertEqual((d / "connects").read_text().splitlines(), [v4 % own, v4 % tap, v6 % own, v4 % side, v6 % side, v4 % far, v6 % far], "step 7's connects, by address and port")
+        return dict(said), far
+
+    @unittest.skipUnless(sys.platform.startswith("linux"), "the root-macos job runs it in a real chat on macOS")
+    def test_the_mode_says_each_line_that_is_judged(self):
+        said, far = self.rows('trap "" HUP; exec "$@"')
+        self.assertEqual({k: said[k] for k in ("m1-7-own", "m1-7-tap", "m1-7-far", "m1-7-side")},
+                         {"m1-7-own": "connected", "m1-7-tap": "connected", "m1-7-far": "connected", "m1-7-side": "connect: Connection refused"})
+        if len(self.spellings(far)) == 2:
+            self.assertEqual([said["m1-7-%s-mapped" % k] for k in ("own", "far", "side")], ["connected", "connected", "connect: Connection refused"])
+        self.assertEqual([said["m1-8-" + k] for k in ("nohup", "hup", "detached")], ["running"] * 3)
+
+
 @unittest.skipUnless(sys.platform.startswith("linux"), "the root-macos job runs the scripts themselves on macOS")
 class Run(Folder):
     """g2b-mac.sh and g2b-exit.sh, whole, from a made-up bundle."""
 
-    BOUNDED = r"""lf_bounded() {
-	echo 0 >"$2.code"
+    # What a chat does here that derm does there: its start line (as run
+    # 51217780949 printed it, macOS 27.0.1) names its own tunnel's port, and the
+    # end of the account's last chat ends every job the account still runs
+    # (contract C2 (6)), but not while another chat of it, $R/held, runs.
+    BOUNDED = r"""tunnel_line() { echo "derm run: claude-code renews its own sign-in through this chat's tunnel at http://<credential>@127.0.0.1:$1, which admits only platform.claude.com on 443, unread, and takes only this chat's proxy credential"; }
+chat_ends() {
+	local j
+	[ -e "$R/held" ] && return
+	for j in "$R"/jobs/*; do [ "${j##*/}" = "$(cat "$R/leftover" 2>/dev/null)" ] || rm -f "$j"; done
+}
+# The chat held beside the one that says the rows. Its tunnel is a real port.
+side_chat() { # $1 its log
+	local lp how
+	rm -f "$R/side"
+	how="$(cat "$R/side-how" 2>/dev/null)"
+	[ "$(cat "$S/lf-mode")" = hold ] && [ ! -e "$S/go" ] || how=refused
+	[ "$how" = refused ] && { echo "derm run: refused" >"$1"; echo 1 >"$1.code"; return; }
+	/usr/bin/python3 -I -c 'import socket, sys, time
+s = socket.socket(); s.bind(("127.0.0.1", 0)); s.listen(16)
+open(sys.argv[1], "w").write(str(s.getsockname()[1])); time.sleep(60)' "$R/side" &
+	lp=$!
+	until [ -s "$R/side" ]; do sleep 1; done
+	[ "$how" = dead ] && { kill "$lp"; wait "$lp"; } 2>/dev/null
+	touch "$R/held"
+	{ tunnel_line "$(cat "$R/side")"; echo "S user=derm-cim15 cwd=x"; } >"$1"
+	[ "$how" = ends ] || while [ ! -e "$S/go" ]; do sleep 1; done
+	kill "$lp" 2>/dev/null
+	rm -f "$R/held"
+	chat_ends
+	echo 0 >"$1.code"
+}
+# The stand-in's rows, and its jobs: those it says run, or those of $R/ran.
+rows_chat() { # $1 its log
+	local j own=9
+	[ "$(cat "$S/lf-mode")" = m1rows ] && [ -s "$S/m1-port" ] || return
+	[ "$(cat "$R/side-how" 2>/dev/null)" = same ] && own="$(cat "$R/side")"
+	tunnel_line "$own" >"$1"
+	if [ -s "$R/side" ] && [ "$(cat "$S/m1-side-port" 2>/dev/null)" = "$(cat "$R/side")" ]; then cat "$R/rows"; else sed 's/^\(S m1-7-side[a-z-]*\)=.*/\1=not a port: []/' "$R/rows"; fi >>"$1"
+	mkdir -p "$R/jobs"
+	if [ -e "$R/ran" ]; then for j in $(cat "$R/ran"); do echo "7$j" >"$R/jobs/$j"; done; else
+		for j in nohup:30011 detached:30012 hup:30015; do grep -q "^S m1-8-${j%%:*}=running" "$R/rows" && echo "7${j##*:}" >"$R/jobs/${j##*:}"; done
+	fi
+	chat_ends
+}
+lf_bounded() {
+	case "$2" in */m1-side) ;; *) echo 0 >"$2.code" ;; esac
 	case "$2" in
-	*/m1rows) [ "$(cat "$S/lf-mode")" = m1rows ] && [ -s "$S/m1-port" ] && cp "$R/rows" "$2" ;;
+	*/m1-side) side_chat "$2" ;;
+	*/m1rows) rows_chat "$2" ;;
 	*/m1-other) [ -e "$S/go" ] || { echo 1 >"$2.code"; echo "derm run: derm-cim15 is held by chat derm-1, which runs project web" >"$2"; } ;;
 	*/m1-job) case "$(cat "$R/on-job" 2>/dev/null)" in
 		keep) echo "S user=derm-cim15 cwd=x" >"$2" ;;
@@ -538,6 +677,17 @@ class Run(Folder):
 		esac ;;
 	*) echo "S user=derm-cim15 cwd=x" >"$2" ;;
 	esac
+}
+"""
+
+    HELD = r"""chat_as() {
+	local b="$R/private/var/lib/derm/bridges/501"
+	[ -e "$R/no-bridges" ] || mkdir -p "$b"
+	[ -e "$R/no-bridges" ] || [ -e "$R/no-held-bridge" ] || mkdir -p "$b/derm-1-0123456789abcdef"
+	echo "S user=derm-cim15 cwd=x" >"$S/log/$2"
+	while [ ! -e "$S/go" ]; do sleep 1; done
+	rm -rf "$b/derm-1-0123456789abcdef"
+	echo 0 >"$S/code-$2"
 }
 """
 
@@ -573,12 +723,12 @@ class Run(Folder):
             self.block(n, 'ok "old %s"\n' % n)
         self.block("harness-copies", 'harness_copies() { local p; for p in claude codex; do ok "$1: $p is its pin"; ok "$1: $p is root:wheel 0755"; ok "$1: $p has no ACL"; done; }\n')
         self.block("chat", 'ok "old chat"\nPHOME="$H/none" UA=602\nfor f in claude codex; do { cat "$SA/lf-hook.sh"; echo "# $f"; } >"$S/$f.real"; done\n')
-        self.block("bridge", 'ok "old bridge"\nchat_as() { echo "S user=derm-cim15 cwd=x" >"$S/log/$2"; while [ ! -e "$S/go" ]; do sleep 1; done; echo 0 >"$S/code-$2"; }\n')
+        self.block("bridge", 'ok "old bridge"\n' + self.HELD)
         self.block("l-a-refusals", 'ok "old l-a-refusals"\ng2b_refused() { [ -s "$3" ] && echo "Team and Enterprise" >"$S/log/g2b"; ok "$1: $2 -p hi is refused"; }\n')
         self.block("login-folder", 'login_folder() { ok "old login-folder"; }\n')
         real = (HERE / "root-macos-chat.sh").read_text(encoding="utf-8")
-        lfs = re.search(r"(?m)^lfs\(\) \{.*\}$", real).group(0)
-        self.block("l-f", 'ok "old l-f"\n%s\nLFD=x LFP="$S/lfp"; mkdir -p "$LFP"; lf_start() { echo "$LFP"; }\nlf_code() { cat "$1.code"; }\nlf_show() { cat "$1"; }\n%s' % (lfs, self.BOUNDED))
+        lfs, code = (re.search(r"(?m)^%s\(\) \{.*\}$" % f, real).group(0) for f in ("lfs", "lf_code"))
+        self.block("l-f", 'ok "old l-f"\n%s\nLFD=x LFP="$S/lfp"; mkdir -p "$LFP"; lf_start() { echo "$LFP"; }\n%s\nlf_show() { cat "$1"; }\n%s' % (lfs, code, self.BOUNDED))
         self.rows()
         logs = self.write("one.log", "".join("  pass: %s\n" % x for x in OLD_TEXTS + ["not run"]) + "one: %d passed, 0 failed\n" % (len(OLD_TEXTS) + 1))
         ids = checks.required(["one=%s" % logs], str(self.write("exclude", "not run\n")), str(NEW))
@@ -673,21 +823,33 @@ class Run(Folder):
         self.run_fails("the block redirects is not in the bundle")
         self.way_out()
 
+    def judged(self, **change):
+        """The judging alone: what the script's own lfs lines say of these rows."""
+        self.rows(**change)
+        lines = [x for x in (self.ci / "g2b-mac.sh").read_text().splitlines() if re.match(r"(for k in .*; do )?lfs ", x)]
+        lfs = re.search(r"(?m)^lfs\(\) \{.*\}$", (self.ci / "g2b/blocks/l-f.sh").read_text()).group(0)
+        p = subprocess.run(["/bin/bash", "-c", 'ok() { echo "ok $*"; }; bad() { echo "BAD $*"; }; M1="$1"\n%s\n%s' % (lfs, "\n".join(lines)), "x", str(self.d / "rows")],
+                           capture_output=True, text=True, timeout=60)
+        self.assertEqual((p.stderr, p.stdout.count("ok ") + p.stdout.count("BAD ")), ("", len(ROWS)), p.stdout)
+        return re.findall(r"(?m)^BAD (.*)$", p.stdout)
+
     def test_each_line_the_chat_says_is_judged(self):
         code, out = self.sh("g2b-mac.sh")
         self.assertEqual(code, 0, out)
         self.way_out()
+        self.assertEqual(self.judged(), [])
         for k, v in ROWS.items():
             for wrong in ("", {"connected": "connect: " + EPERM, "unset": "set", "running": "gone", "1": "0"}.get(v, "yes")):
                 with self.subTest(k + "=" + wrong):
-                    # The judging alone: the script's own lfs lines, on these rows.
-                    self.rows(**{k: wrong})
-                    lines = [x for x in (self.ci / "g2b-mac.sh").read_text().splitlines() if re.match(r"(for k in .*; do )?lfs ", x)]
-                    lfs = re.search(r"(?m)^lfs\(\) \{.*\}$", (self.ci / "g2b/blocks/l-f.sh").read_text()).group(0)
-                    p = subprocess.run(["/bin/bash", "-c", 'ok() { echo "ok $*"; }; bad() { echo "BAD $*"; }; M1="$1"\n%s\n%s' % (lfs, "\n".join(lines)), "x", str(self.d / "rows")],
-                                       capture_output=True, text=True, timeout=60)
-                    self.assertEqual(p.stdout.count("BAD "), 1, p.stdout + p.stderr)
-                    self.assertEqual(p.stdout.count("ok "), len(ROWS) - 1)
+                    self.assertEqual(len(self.judged(**{k: wrong})), 1)
+
+    def test_only_eperm_is_the_wall_of_step_7(self):
+        # Another chat's port and one no chat was given, by both spellings.
+        for k, i in (("side", SIDE_PORT[0]), ("side-mapped", SIDE_PORT[1]), ("far", "unrelated port: a loopback port the chat was not given is refused (EPERM)"),
+                     ("far-mapped", "unrelated port: and by ::ffff:127.0.0.1 (EPERM)")):
+            for said in ("connected", "connect: Connection refused", "connect: no answer in 5 s", "not a port: []"):
+                with self.subTest(k + "=" + said):
+                    self.assertEqual(self.judged(**{"m1-7-" + k: said}), ["%s: S m1-7-%s=%s" % (i, k, said)])
 
     def test_the_terminal_refusal_of_step_11_fails(self):
         for said in ("remove runs only from a terminal", "refused inside a chat (DERM_CHAT_TOKEN is set, so this runs inside a derm run chat); x"):
@@ -696,6 +858,47 @@ class Run(Folder):
                 self.run_fails("FAIL: M1 step 11: with the chat's token names taken away, the refusal names the derm run")
                 self.way_out()
                 (self.d / "undone").unlink()
+
+    def missing(self, out):
+        return sorted(re.findall(r"(?m)^missing: (.*)$", out))
+
+    def fails_without(self, ids, words):
+        """A run that fails with `words`, and lacks these checks and no others."""
+        code, out = self.sh("g2b-mac.sh")
+        self.way_out()
+        (self.d / "undone").unlink()
+        self.assertEqual((code, self.missing(out)), (1, sorted(ids)), out)
+        self.assertRegex(out, words)
+        self.assertNotIn(": PASS", out)
+
+    def test_the_port_of_step_7_is_a_running_chats_own_tunnel(self):
+        for how, ids, words in (("refused", [SIDE, *SIDE_PORT, *SIDE_CONTROL, LEFT, SWEPT], "FAIL: %s: .*not a port" % re.escape(SIDE_PORT[0])),
+                                ("ends", [SIDE, *SIDE_CONTROL, LEFT, SWEPT], "FAIL: %s: its derm run: 0" % re.escape(SIDE)),
+                                ("dead", SIDE_CONTROL, "FAIL: M1 step 7: another chat's tunnel port: control: by 127.0.0.1: .*refused"),
+                                ("same", [SIDE], "FAIL: %s: its derm run: none" % re.escape(SIDE))):
+            with self.subTest(how):
+                self.write("side-how", how)
+                self.fails_without(ids, words)
+
+    def test_a_sweep_with_nothing_to_sweep_is_no_pass(self):
+        # What root sees once the chat has ended, whatever the chat said.
+        for ran in ("", "30011 30012", "30011 30015"):
+            with self.subTest(ran):
+                self.write("ran", ran)
+                self.fails_without([LEFT, SWEPT], "FAIL: %s: root sees %s" % (re.escape(LEFT), re.escape(ran) or "none"))
+
+    def test_a_job_that_outlives_the_sweep_fails(self):
+        # nohup's; the detached one's case is in the test below.
+        self.write("leftover", "30011")
+        self.fails_without([SWEPT], "FAIL: %s: still running: 30011" % re.escape(SWEPT))
+
+    def test_the_refused_starts_folder_is_judged_beside_the_held_chats(self):
+        # Nothing listed is not "nothing left".
+        for how in ("no-bridges", "no-held-bridge"):
+            with self.subTest(how):
+                f = self.write(how, "")
+                self.fails_without([NO_FOLDER], "FAIL: %s: not judged: the held chat's own, derm-1-, is not listed" % re.escape(NO_FOLDER))
+                f.unlink()
 
     def test_a_refused_start_that_leaves_its_bridge_folder_fails(self):
         left = "private/var/lib/derm/bridges/501/derm-8a6537ee60d1-2847e19e5d9b434d"
@@ -706,7 +909,7 @@ class Run(Folder):
         self.run_fails("FAIL: M1 step 8: the refused start left a bridge folder behind: derm-8a6537ee60d1-2847e19e5d9b434d")
 
     def test_a_wrong_answer_outside_the_chat_fails(self):
-        for f, text, words in (("setenv", "", "FAIL: M1 step 4: --preserve-env=DERM_B0_X"), ("leftover", "77\n", "still running after the sweep: pids 77"),
+        for f, text, words in (("setenv", "", "FAIL: M1 step 4: --preserve-env=DERM_B0_X"), ("leftover", "30012\n", "FAIL: M1 step 8: the sweep .*: still running: 30012"),
                                ("status", '{"daemon": {"chats": []}}', "FAIL: M1 step 8: derm status: 0 running chats"),
                                ("forgets", "", "FAIL: M1 step 8: after a daemon restart: .*start time: ps .*; before it: derm-1 1 alive started"),
                                ("on-job", "keep", "FAIL: M1 step 8: a job from outside: exit 0, still there: yes"), ("no-domain", "", "could not be loaded, so what becomes of it is not judged"),
@@ -840,7 +1043,7 @@ class Run(Folder):
         self.assertIn("LEFT: %s/private/tmp/derm-m15 is there" % self.d, self.way_out(3, "no state file"))
 
     def test_the_two_programs_do_not_run_at_once(self):
-        self.block("bridge", 'ok "old bridge"; /bin/bash "$HERE/g2b-exit.sh" >"$R/second"; echo "$?" >>"$R/second"\n' + 'chat_as() { echo "S user=derm-cim15 cwd=x" >"$S/log/$2"; while [ ! -e "$S/go" ]; do sleep 1; done; echo 0 >"$S/code-$2"; }\n')
+        self.block("bridge", 'ok "old bridge"; /bin/bash "$HERE/g2b-exit.sh" >"$R/second"; echo "$?" >>"$R/second"\n' + self.HELD)
         code, out = self.sh("g2b-mac.sh")
         self.assertEqual(code, 0, out)
         said = (self.d / "second").read_text()
