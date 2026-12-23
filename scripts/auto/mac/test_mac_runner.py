@@ -971,6 +971,16 @@ class DenyFiles(unittest.TestCase):
         self.f.symlink_to(self.d / "none")
         self.assertNotIn("absent", self.read())
 
+    def test_a_file_that_goes_between_the_reads_is_absent_and_no_error_is_said(self):
+        # stat still had it: its words are not five, or shasum finds nothing.
+        self.lines(text=None)
+        for said in ("derm-cim15", "-rw-r--r-- root:wheel 6 0 -"):
+            with self.subTest(said):
+                (self.d / "bin/stat").write_text(f"#!/bin/sh\necho '{said}'\n")
+                p = subprocess.run(["/bin/sh", "-c", f'. {LIB}; deny_files "{self.f}"'], capture_output=True, text=True, timeout=30,
+                                   env={"PATH": f"{self.d}/bin:/usr/bin:/bin", "LC_ALL": "C"})
+                self.assertEqual((p.returncode, p.stdout, p.stderr), (0, f"{self.f} absent\n", ""))
+
     def test_lists_with_nothing_in_them_are_never_the_same(self):
         """Low 3: a list that could not be written is empty, and so is its pair."""
         for a, b in (("", ""), ("\n", "\n"), ("", "x\n"), ("x\n", "")):

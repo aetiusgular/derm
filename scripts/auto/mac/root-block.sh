@@ -373,7 +373,7 @@ inventory() {
 # that same_lists lets off goes by its name alone.
 deny_files() {
 	for _f in "$@"; do
-		_s=$(stat -f '%Sp %Su:%Sg %z %f %Sf' "$_f" 2>/dev/null) && _h=$(shasum -a 256 <"$_f") && _x=$(ls -lde@ "$_f") || _s=""
+		{ _s=$(stat -f '%Sp %Su:%Sg %z %f %Sf' "$_f") && _h=$(shasum -a 256 <"$_f") && _x=$(ls -lde@ "$_f"); } 2>/dev/null || _s=""
 		# shellcheck disable=SC2086 # stat's five words, on purpose
 		set -- $_s
 		[ $# = 5 ] && [ "$4" -ge 0 ] 2>/dev/null || {
@@ -1857,7 +1857,7 @@ inventory() {
 # that same_lists lets off goes by its name alone.
 deny_files() {
 	for _f in "$@"; do
-		_s=$(stat -f '%Sp %Su:%Sg %z %f %Sf' "$_f" 2>/dev/null) && _h=$(shasum -a 256 <"$_f") && _x=$(ls -lde@ "$_f") || _s=""
+		{ _s=$(stat -f '%Sp %Su:%Sg %z %f %Sf' "$_f") && _h=$(shasum -a 256 <"$_f") && _x=$(ls -lde@ "$_f"); } 2>/dev/null || _s=""
 		# shellcheck disable=SC2086 # stat's five words, on purpose
 		set -- $_s
 		[ $# = 5 ] && [ "$4" -ge 0 ] 2>/dev/null || {
