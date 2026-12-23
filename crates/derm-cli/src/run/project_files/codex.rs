@@ -6,7 +6,8 @@
 //! a project can bring too, counts over the line: it can switch plugins off, but no
 //! hooks (`core/src/agent/role.rs`; before Codex 0.149.0 it can set anything). So a chat
 //! has its gate from two hooks on the line, with the trust that Codex wants for them,
-//! and not from the plugin, whose hooks would ask a second time.
+//! and not from the plugin, whose hooks would ask a second time. Those are switched off by
+//! name as well: up to 0.150.1 Codex keeps the plugin on, whatever its line says of it.
 //!
 //! derm puts them there only where your own config, and your words on this line, have
 //! the plugin on. They stand before your words, and of two pairs with one key Codex
@@ -14,9 +15,9 @@
 //!
 //! Run with Codex 0.167.2 and 0.180.0: the four switches in a project's file and in a
 //! role, each and all, in `exec`, `review`, `resume`, `fork`, `app-server` and the
-//! terminal interface. There a pair of any kind also keeps the interface out of Codex's
-//! background server, where the hooks of a later chat would run as those of the chat that
-//! started it.
+//! terminal interface, and with 0.143.0, 0.148.0 and 0.150.1 that a call is judged once.
+//! In the interface a pair of any kind also keeps it out of Codex's background server,
+//! where the hooks of a later chat would run as those of the chat that started it.
 
 use std::path::{Path, PathBuf};
 
@@ -75,14 +76,20 @@ impl Own {
     /// Whether derm's plugin is on, and its gate not switched off in Codex's list of
     /// hooks.
     fn has_the_plugin(&self) -> bool {
-        let is_off = |d: &DocumentMut| {
-            let state = d.get("hooks")?.as_table_like()?.get("state")?;
-            is_on(state.as_table_like()?.get(CODEX_HOOK_KEYS[0])?, "enabled").map(|on| !on)
-        };
+        let [gate, _] = CODEX_HOOK_KEYS;
         self.last(listed).is_some()
             && self.last(|d| listed(d)?) != Some(false)
             && self.feature("plugins") != Some(false)
-            && self.last(is_off) != Some(true)
+            && !self.has_off(gate)
+    }
+
+    /// Whether the hook of derm's plugin by the name `key` is switched off in that list.
+    fn has_off(&self, key: &str) -> bool {
+        let on = self.last(|d| {
+            let state = d.get("hooks")?.as_table_like()?.get("state")?;
+            is_on(state.as_table_like()?.get(key)?, "enabled")
+        });
+        on == Some(false)
     }
 }
 
@@ -126,8 +133,8 @@ fn pairs(own: &Own, codex_home: &Path, derm: Option<&str>) -> (Vec<String>, Opti
     // Codex splits a key at each dot, and reads no quotes in it.
     let plugin = |on: bool| format!("plugins.{PLUGIN}.enabled={on}");
     if !by_file && !own.hooks {
-        if let Some(line) = derm.and_then(|derm| on_the_line(derm, codex_home)) {
-            return (vec![format!("hooks={line}"), hooks, plugin(false)], None);
+        if let Some(line) = derm.and_then(|derm| on_the_line(own, derm, codex_home)) {
+            return (vec![line, hooks, plugin(false)], None);
         }
     }
     let say = if own.hooks {
@@ -139,19 +146,30 @@ fn pairs(own: &Own, codex_home: &Path, derm: Option<&str>) -> (Vec<String>, Opti
     (on, (!by_file).then_some(say))
 }
 
-/// derm's hooks, as Codex takes them on its line. derm asks about a write to its plugin
-/// there too, since your next Codex may run it.
+/// derm's hooks that you have on, as Codex takes them on its line, and those of its plugin
+/// off. derm asks about a write to its plugin there too, since your next Codex may run it.
 #[cfg(unix)]
-fn on_the_line(derm: &str, codex_home: &Path) -> Option<String> {
-    use crate::run::user::codex_gate::codex_hooks;
+fn on_the_line(own: &Own, derm: &str, codex_home: &Path) -> Option<String> {
+    use crate::run::user::codex_gate::{codex_hooks, hooks_pair};
     let plugin = codex_home.join("plugins/cache/derm");
-    codex_hooks(derm, plugin.to_str().map(|dir| ["--gate-dir", dir]))
-        .or_else(|| codex_hooks(derm, None))
+    let hooks = codex_hooks(derm, plugin.to_str().map(|dir| ["--gate-dir", dir]));
+    let mut hooks = hooks.or_else(|| codex_hooks(derm, None))?;
+    let [_, record] = CODEX_HOOK_KEYS;
+    if own.has_off(record) {
+        hooks.remove("PostToolUse");
+    }
+    let state = hooks.get_mut("state")?.as_inline_table_mut()?;
+    for key in CODEX_HOOK_KEYS {
+        let mut off = toml_edit::InlineTable::new();
+        off.insert("enabled", false.into());
+        state.insert(key, toml_edit::Value::InlineTable(off));
+    }
+    Some(hooks_pair(hooks))
 }
 
 /// On Windows derm's gate is in Codex's own hooks file.
 #[cfg(not(unix))]
-fn on_the_line(_: &str, _: &Path) -> Option<String> {
+fn on_the_line(_: &Own, _: &str, _: &Path) -> Option<String> {
     None
 }
 
@@ -394,8 +412,10 @@ mod tests {
         fn hooks(&self) -> Vec<String> {
             let own = self.0.join("plugins/cache/derm");
             let named = Some(["--gate-dir", own.to_str().unwrap()]);
-            let hooks = crate::run::user::codex_gate::codex_hooks(DERM, named).unwrap();
-            let hooks = format!("hooks={hooks}");
+            use crate::run::user::codex_gate::{codex_hooks, hooks_pair};
+            let hooks = hooks_pair(codex_hooks(DERM, named).unwrap());
+            let rests = CODEX_HOOK_KEYS.map(|key| format!(", \"{key}\" = {{ enabled = false }}"));
+            let hooks = hooks.strip_suffix(" } }").unwrap().to_string() + &rests.concat() + " } }";
             let pairs = [
                 &hooks,
                 "features.hooks=true",

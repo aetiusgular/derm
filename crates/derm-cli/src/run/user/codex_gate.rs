@@ -26,7 +26,7 @@ pub(crate) fn codex_gate_args(derm: &str, bridge: Option<&str>) -> Option<Vec<St
     let hooks = codex_hooks(derm, bridge.map(|b| ["--bridge", b]))?;
     Some(vec![
         "-c".into(),
-        format!("hooks={hooks}"),
+        hooks_pair(hooks),
         "-c".into(),
         "features.hooks=true".into(),
         // SBT-4 (S box test, high; lane PG): Codex 0.167.2's own sandbox is
@@ -41,9 +41,15 @@ pub(crate) fn codex_gate_args(derm: &str, bridge: Option<&str>) -> Option<Vec<St
     ])
 }
 
+/// `hooks` as a `-c` pair gives them to Codex.
+pub(crate) fn hooks_pair(hooks: toml_edit::InlineTable) -> String {
+    let hooks = toml_edit::Value::InlineTable(hooks).to_string();
+    format!("hooks={}", hooks.trim())
+}
+
 /// The value of that `hooks` pair: derm's two hooks ([`codex_hook_lines`]) and their
 /// trust.
-pub(crate) fn codex_hooks(derm: &str, named: Option<[&str; 2]>) -> Option<String> {
+pub(crate) fn codex_hooks(derm: &str, named: Option<[&str; 2]>) -> Option<toml_edit::InlineTable> {
     let events = codex_hook_lines(derm, named)?;
     let mut hooks = toml_edit::InlineTable::new();
     let mut state = toml_edit::InlineTable::new();
@@ -73,8 +79,7 @@ pub(crate) fn codex_hooks(derm: &str, named: Option<[&str; 2]>) -> Option<String
         );
     }
     hooks.insert("state", toml_edit::Value::InlineTable(state));
-    let hooks = toml_edit::Value::InlineTable(hooks).to_string();
-    Some(hooks.trim().to_string())
+    Some(hooks)
 }
 
 /// An event of derm's Codex gate: its name, its label in a trust key, the

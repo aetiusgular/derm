@@ -52,17 +52,14 @@ pub(super) fn hold(plan: &mut Plan, words: &[String], env: &Env) -> Option<Strin
         return None;
     }
     let file = |name: &str| own.folder.join("extensions").join(name);
-    let project = names_some(env.cwd.as_deref()?);
+    let project = goes_first(env.cwd.as_deref()?);
     let mut names = vec![file("hold.ts")];
     let mut say = None;
     let later = "so derm's gate goes before every extension in this chat, and one of yours that changes a call cannot";
     if !names[0].is_file() {
         say = Some(format!("your derm-pi is from an earlier release, {later}: install this release's (docs/install/agents.md)"));
     } else if let Some(project) = project {
-        say = Some(format!(
-            "{} names packages or extensions, {later}",
-            project.display()
-        ));
+        say = Some(format!("{project}, {later}"));
     }
     if say.is_some() {
         names = vec![file("gate.ts")];
@@ -92,17 +89,18 @@ fn settings(env: &Env) -> Result<Option<Settings>, Taken> {
     Settings::read(agent.join("settings.json"))
 }
 
-/// The settings of the project in `cwd`, where they name what Pi loads, or may.
-fn names_some(cwd: &Path) -> Option<PathBuf> {
+/// Why the gate goes first in the project in `cwd`, if it does: its settings name what Pi
+/// loads, or may.
+fn goes_first(cwd: &Path) -> Option<String> {
     let file = cwd.join(".pi/settings.json");
-    let names = Settings::read(file.clone()).map_or(true, |settings| {
-        settings.is_some_and(|s| {
-            ["packages", "extensions"]
-                .iter()
-                .any(|k| s.json.get(k).is_some())
-        })
-    });
-    names.then_some(file)
+    let Ok(settings) = Settings::read(file.clone()) else {
+        return Some(format!("derm cannot read {}", file.display()));
+    };
+    let settings = settings?.json;
+    let mut names = ["packages", "extensions"].iter();
+    names
+        .any(|name| settings.get(name).is_some())
+        .then(|| format!("{} names packages or extensions", file.display()))
 }
 
 /// What the settings of the project in `env`'s folder do to derm's gate in a Pi that you
