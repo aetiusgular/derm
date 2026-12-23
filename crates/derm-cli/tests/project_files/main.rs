@@ -11,6 +11,7 @@ mod exec;
 
 mod claude_code;
 mod codex;
+mod copilot_cli;
 mod crush;
 mod droid;
 mod gemini;
