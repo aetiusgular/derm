@@ -241,7 +241,11 @@ before_install
 echo "== one real account chat (M1-4)"
 TRIED_A=1
 sh "$PKG/install.sh" --account "$SLUG" --subscription CI --derm "$DERM_CI_DERM" ${HCARGS[@]+"${HCARGS[@]}"} --yes >"$S/install.out" 2>&1 || { bad "install.sh"; notes_of "install" "$S/install.out"; exit 1; }
-as "$P" /usr/bin/nohup "$DERM_CI_DAEMON" --foreground >"$S/log/daemon" 2>&1 </dev/null &
+# Hangups ignored, and not by nohup: Apple's first leaves its console session, and
+# ends with 127 in the audit session of a run started by hand, which launchd does
+# not know. The daemon needs only the ignoring: it outlives this shell until the
+# clean-up ends it.
+as "$P" /bin/sh -c 'trap "" HUP; exec "$@"' _ "$DERM_CI_DAEMON" --foreground >"$S/log/daemon" 2>&1 </dev/null &
 DAEMON=1
 for _ in $(seq 1 50); do [ -S "$RUN/daemon.sock" ] && [ -f "$RUN/tap.endpoint" ] && break; sleep 0.2; done
 [ -S "$RUN/daemon.sock" ] && ok "derm-daemon runs as $P" || { bad "no daemon: $(tail -5 "$S/log/daemon")"; exit 1; }

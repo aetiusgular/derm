@@ -345,7 +345,7 @@ printf '{"version": 1, "run": "%s", "mode": "%s", "account": "%s"}\n' "$(state_g
 
 echo "== G2b stage 1, B3: the turns ($MODE)"
 as "$P" /bin/rm -f "$RUN/daemon.sock"
-as "$P" /usr/bin/nohup "$S/built/derm-daemon" --foreground >"$S/log/daemon" 2>&1 </dev/null &
+as "$P" /bin/sh -c 'trap "" HUP; exec "$@"' _ "$S/built/derm-daemon" --foreground >"$S/log/daemon" 2>&1 </dev/null &
 for _ in $(seq 1 50); do [ -S "$RUN/daemon.sock" ] && [ -f "$RUN/tap.endpoint" ] && break; sleep 0.2; done
 [ -S "$RUN/daemon.sock" ] || { echo "  FAIL: no daemon: $(tail -3 "$S/log/daemon" | tr '\n' ' ' | cut -c1-300)"; exit 1; }
 # No terminal here, so nobody to ask about the start or a renewal.
