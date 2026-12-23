@@ -403,6 +403,11 @@ pub(crate) const PI_PACKAGE: &str = "/usr/local/lib/derm/derm-pi";
 /// Node's module compile cache off (`NODE_DISABLE_COMPILE_CACHE`, Node 22's
 /// `module.enableCompileCache` docs; run on 22.23.5).
 const NODE_CACHE_OFF: (&str, &str) = ("NODE_DISABLE_COMPILE_CACHE", "1");
+/// Node looks for a module that is in no folder above the file that asks for
+/// it in the home too (`$HOME/.node_modules`), and an account chat's home is
+/// the project's. With this word it does not (Node 22.19, 24, 25 and 26, run).
+/// It is for Pi's own node: `mount::tool_command` takes it from a command's.
+pub(crate) const NODE_HOME_OFF: (&str, &str) = ("NODE_OPTIONS", "--no-global-search-paths");
 
 /// F4R-4 (P fix 4's review): ws's two optional native helpers, which Pi
 /// 1.6.0's bundle asks for through `createRequire` only when these are unset
@@ -659,6 +664,7 @@ fn harness_gate_only(
                 env: vec![
                     ("JITI_FS_CACHE".into(), "false".into()),
                     (NODE_CACHE_OFF.0.into(), NODE_CACHE_OFF.1.into()),
+                    (NODE_HOME_OFF.0.into(), NODE_HOME_OFF.1.into()),
                     (WS_OFF[0].0.into(), WS_OFF[0].1.into()),
                     (WS_OFF[1].0.into(), WS_OFF[1].1.into()),
                 ],
@@ -670,6 +676,7 @@ fn harness_gate_only(
                 how: "none",
                 env: vec![
                     (NODE_CACHE_OFF.0.into(), NODE_CACHE_OFF.1.into()),
+                    (NODE_HOME_OFF.0.into(), NODE_HOME_OFF.1.into()),
                     (WS_OFF[0].0.into(), WS_OFF[0].1.into()),
                     (WS_OFF[1].0.into(), WS_OFF[1].1.into()),
                 ],

@@ -357,6 +357,8 @@ pub(crate) fn pi_agent_dir(
             let o = v
                 .as_object_mut()
                 .ok_or_else(|| format!("{}/settings.json is not an object", root.dir.display()))?;
+            let file = root.dir.join("settings.json");
+            crate::run::user::pi_code::check(o, &file, &root.from, root.trusted)?;
             // Review P2R-4: with the tool shell, "never" over root's own
             // choice, so a project's `.pi/settings.json` is not read.
             if shell.is_some() {

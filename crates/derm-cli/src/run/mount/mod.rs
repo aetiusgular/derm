@@ -1628,12 +1628,16 @@ fn tool_command(
     prog: &std::ffi::OsStr,
     arg0: Option<&std::ffi::OsStr>,
     args: &[std::ffi::OsString],
-    _node: Option<std::ffi::OsString>,
+    node: Option<std::ffi::OsString>,
 ) -> std::process::Command {
     use std::os::unix::process::CommandExt;
     let mut cmd = std::process::Command::new(prog);
     if let Some(a) = arg0 {
         cmd.arg0(a);
+    }
+    let (name, for_pi) = crate::run::user::project::NODE_HOME_OFF;
+    if node.is_some_and(|v| v == for_pi) {
+        cmd.env_remove(name);
     }
     cmd.args(args);
     cmd
