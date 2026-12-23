@@ -63,6 +63,18 @@ fn pi_cuts_a_name_past_64_characters() {
     );
 }
 
+/// The cut may be within the server's name, and the call then shows no server at all.
+#[test]
+fn pi_cuts_a_long_servers_name() {
+    let server = "a_server_with_a_name_that_is_longer_than_fifty_letters";
+    let tool = "mcp__a_server_with_a_name_that_is_longer_than_fifty_let_8d9f46da";
+    for rule in [format!("{server}/drop"), format!("{server}/*")] {
+        narrows_only(&rule, "pi", tool);
+    }
+    let other = ["allow *", "deny a_server_with_another_name/*"];
+    assert_eq!(answer(&other, "pi", tool), Ask);
+}
+
 /// A server has `drop-it` and `drop_it`, which Pi would both call `mcp__kb__drop_it`.
 #[test]
 fn pi_puts_a_hash_behind_two_tools_with_one_name() {
