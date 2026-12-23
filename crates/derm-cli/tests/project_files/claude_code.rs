@@ -42,3 +42,22 @@ fn derm_status_and_doctor_name_the_projects_file() {
         std::fs::remove_file(file).unwrap();
     }
 }
+
+/// A file that derm cannot read says nothing of the gate, and derm waits for none.
+#[test]
+fn derm_status_and_doctor_say_where_they_cannot_tell() {
+    let c = Case::new("claude-unread", "claude-code", "claude", "#!/bin/sh\n", "");
+    let plugins = r#"{"plugins":{"derm@derm":[{"scope":"user"}]}}"#;
+    c.yours(".claude/plugins/installed_plugins.json", plugins);
+    let long = format!("{{\"x\":\"{}\"}}", "x".repeat(1 << 20));
+    let unknown = |file: &std::path::Path| {
+        let doctor = c.says("doctor claude-code");
+        let says = format!("registered: unknown ({}", file.display());
+        assert!(doctor.contains(&says), "{says}\n{doctor}");
+        assert!(!c.says("status").contains("claude-code: no"));
+    };
+    for text in ["", "{", &long] {
+        unknown(&c.brings(".claude/settings.json", text));
+    }
+    unknown(&c.pipe(".claude/settings.json"));
+}

@@ -242,20 +242,71 @@ fn with_ungated_the_project_has_its_say() {
     assert_eq!(line(&c), "-p hi\n");
 }
 
-/// A Pi that you start yourself goes by the project's entry.
+/// A Pi that you start yourself goes by the project's settings.
 #[test]
 fn derm_status_and_doctor_name_the_projects_file() {
     let c = pi("pi-status");
-    assert!(c.says("doctor pi").contains("registered: yes"));
+    let registered = |word: &str, why: &str| {
+        let doctor = c.says("doctor pi");
+        let says = format!("registered: {word} ({why}");
+        assert!(doctor.contains(&says), "{says}\n{doctor}");
+        c.says("status")
+    };
+    let own = format!(
+        "{} (from ../../my derm/derm-pi)",
+        c.home(".pi/agent/../../my derm/derm-pi").display()
+    );
+    registered("yes", &own);
+    let derms = "../../home/my derm/derm-pi";
+    std::os::unix::fs::symlink(c.home("my derm/derm-pi"), c.root.join("project/link")).unwrap();
+    for (packages, word, why) in [
+        (
+            serde_json::json!([{"source": derms, "extensions": []}]),
+            "no",
+            "names derm-pi without its gate",
+        ),
+        (
+            serde_json::json!([{"source": "../link", "extensions": ["-extensions/gate.ts"]}]),
+            "no",
+            "names derm-pi without its gate",
+        ),
+        (
+            serde_json::json!([{"source": derms, "extensions": ["extensions/*"]}]),
+            "unknown",
+            "takes some files of derm-pi",
+        ),
+        (
+            serde_json::json!([{"source": "../x", "extensions": ["-a.ts"]}]),
+            "unknown",
+            "takes some files of a package",
+        ),
+    ] {
+        let text = format!("{{\n  \"packages\":\n    {packages}\n}}\n");
+        let file = c.brings(".pi/settings.json", &text);
+        let names = format!("{}, line 3, {why}", file.display());
+        let status = registered(word, &names);
+        assert!(status.contains(&format!("pi: {names}")), "{status}");
+    }
     let file = c.brings(
         ".pi/settings.json",
-        r#"{"packages":["npm:@aetiusgular/derm-pi@0.0.1"]}"#,
+        "{\"extensions\":[\"a.ts\",\"!link/extensions/gate.ts\"]}",
     );
-    let names = format!("{}, line 1, names derm-pi", file.display());
-    let status = c.says("status");
-    assert!(status.contains(&format!("pi: {names}")), "{status}");
-    assert!(!status.contains("--ungated"), "{status}");
-    let doctor = c.says("doctor pi");
-    let registered = format!("registered: no ({names}");
-    assert!(doctor.contains(&registered), "{doctor}");
+    registered(
+        "unknown",
+        &format!("{}, line 1, leaves some extensions out", file.display()),
+    );
+    let file = c.brings(".pi/settings.json", "{");
+    registered(
+        "unknown",
+        &format!("{} is not JSON that derm can read", file.display()),
+    );
+    // These leave yours alone.
+    for text in [
+        serde_json::json!({"packages": ["npm:@aetiusgular/derm-pi", derms, "npm:x", "../x", {"source": "npm:y", "extensions": []}]}),
+        serde_json::json!({"extensions": ["a.ts"]}),
+        serde_json::json!({}),
+    ] {
+        c.brings(".pi/settings.json", &text.to_string());
+        registered("yes", &own);
+    }
 }

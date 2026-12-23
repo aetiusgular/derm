@@ -313,7 +313,50 @@ fn derm_status_and_doctor_name_the_projects_file() {
         let registered = format!("registered: no ({names}");
         assert!(doctor.contains(&registered), "{registered}\n{doctor}");
     }
+    let says = |word: &str, why: String| {
+        let doctor = c.says("doctor codex");
+        let registered = format!("registered: {word} ({why}");
+        assert!(doctor.contains(&registered), "{registered}\n{doctor}");
+        assert!(c.says("status").contains(&why), "{why}");
+    };
+    let file = c.brings(".codex/config.toml", "[features]\nhooks = no\n");
+    says(
+        "unknown",
+        format!("{} is not TOML derm can read", file.display()),
+    );
+    let file = c.pipe(".codex/config.toml");
+    says(
+        "unknown",
+        format!("{} is not a regular file", file.display()),
+    );
+    std::fs::remove_file(&file).unwrap();
+    let file = c.brings(".codex/agents/team/a.toml", &role("helper"));
+    says(
+        "yes",
+        format!(
+            "{} is a role for sub-agents that switches Codex's plugins off",
+            file.display()
+        ),
+    );
+    std::fs::remove_file(&file).unwrap();
+    let file = c.brings("roles/helper.toml", &role("helper"));
+    let named = "[agents.helper]\nconfig_file = \"../roles/helper.toml\"\n";
+    c.brings(".codex/config.toml", named);
+    let file = file
+        .parent()
+        .unwrap()
+        .parent()
+        .unwrap()
+        .join(".codex/../roles/helper.toml");
+    says(
+        "yes",
+        format!(
+            "{} is a role for sub-agents that switches Codex's plugins off",
+            file.display()
+        ),
+    );
     c.brings(".codex/config.toml", "model = \"x\"\n");
     let doctor = c.says("doctor codex");
     assert!(!doctor.contains("registered: no"), "{doctor}");
+    assert!(!doctor.contains("role for sub-agents"), "{doctor}");
 }

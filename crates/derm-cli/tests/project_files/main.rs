@@ -80,6 +80,22 @@ impl Case {
         file
     }
 
+    /// A pipe where the project has a file. Who reads it waits ten seconds for nothing.
+    fn pipe(&self, file: &str) -> PathBuf {
+        let file = self.brings(file, "");
+        std::fs::remove_file(&file).unwrap();
+        let name = std::ffi::CString::new(file.to_str().unwrap()).unwrap();
+        // SAFETY: a path of this test's own.
+        assert_eq!(unsafe { libc::mkfifo(name.as_ptr(), 0o600) }, 0);
+        let mut both = std::fs::OpenOptions::new();
+        let end = both.read(true).write(true).open(&file).unwrap();
+        std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_secs(10));
+            drop(end);
+        });
+        file
+    }
+
     /// `derm run <agent> <options> -- <words>`, in the project.
     fn derm(&self, options: &str, words: &str) -> Command {
         let mut c = Command::new(DERM);
