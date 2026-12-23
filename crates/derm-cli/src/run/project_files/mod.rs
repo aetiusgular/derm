@@ -44,7 +44,11 @@ fn taken(id: &str, env: &Env) -> Option<Taken> {
 pub fn refusal(a: &Args, cwd: &Path, acp: bool) -> Result<(), String> {
     let mut env = Env::real();
     env.cwd = Some(cwd.to_path_buf());
-    let Some(Taken { why, fix }) = taken(a.harness.id, &env) else {
+    let taken = match a.harness.id {
+        "codex" => unread_config_of_codex(a, &env),
+        id => taken(id, &env),
+    };
+    let Some(Taken { why, fix }) = taken else {
         return Ok(());
     };
     if a.ungated {
@@ -66,9 +70,24 @@ pub fn hold(plan: &mut Plan, a: &Args, home: &Path) {
     if a.harness.id == "codex" {
         let codex_home = std::env::var("CODEX_HOME").ok();
         let codex_home = super::own_driven::codex_home(codex_home.as_deref(), home);
-        let etc = super::codex_store::Roots::real(cfg!(target_os = "macos")).etc;
-        codex::hold(plan, &a.rest, &codex_home, &etc);
+        let derm = super::gate_exe();
+        let say = codex::hold(plan, &a.rest, &codex_home, &etc(), derm.as_deref());
+        plan.notes.extend(say.map(|say| format!("derm run: {say}")));
     }
+}
+
+/// The folder of the system's config of Codex.
+fn etc() -> PathBuf {
+    super::codex_store::Roots::real(cfg!(target_os = "macos")).etc
+}
+
+fn unread_config_of_codex(a: &Args, env: &Env) -> Option<Taken> {
+    let codex_home = super::own_driven::codex_home(env.var("CODEX_HOME"), env.home.as_deref()?);
+    let why = codex::unread(&a.rest, &codex_home, &etc())?;
+    Some(Taken {
+        why: format!("{why}; derm cannot tell if its gate is on there"),
+        fix: "fix the file",
+    })
 }
 
 /// What the files of the project in `env`'s folder do to derm's gate in the agent `id`,

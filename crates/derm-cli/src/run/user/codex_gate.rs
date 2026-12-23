@@ -23,7 +23,28 @@ const CODEX_FLAGS_KEY: &str = "/<session-flags>/config.toml";
 /// plugin contract check, `tests/cli-contract/checks/dermCodex.mjs`, run at
 /// 0.163.0). `None` when `derm` is not a plain absolute path.
 pub(crate) fn codex_gate_args(derm: &str, bridge: Option<&str>) -> Option<Vec<String>> {
-    let events = codex_hook_lines(derm, bridge.map(|b| ["--bridge", b]))?;
+    let hooks = codex_hooks(derm, bridge.map(|b| ["--bridge", b]))?;
+    Some(vec![
+        "-c".into(),
+        format!("hooks={hooks}"),
+        "-c".into(),
+        "features.hooks=true".into(),
+        // SBT-4 (S box test, high; lane PG): Codex 0.167.2's own sandbox is
+        // bubblewrap with no fallback (`linux-sandbox/src/linux_run_main.rs:
+        // 263-266`), and no bubblewrap runs inside an account chat's
+        // Landlock domain (a mount there is refused, kernel docs; "bwrap:
+        // setting up uid map: Permission denied" on the box, every command
+        // failed). Off, as under srt (case 195): the chat's domain and
+        // derm's mount layer are its sandbox.
+        "-c".into(),
+        crate::run::plan::CODEX_SANDBOX_OFF.into(),
+    ])
+}
+
+/// The value of that `hooks` pair: derm's two hooks ([`codex_hook_lines`]) and their
+/// trust.
+pub(crate) fn codex_hooks(derm: &str, named: Option<[&str; 2]>) -> Option<String> {
+    let events = codex_hook_lines(derm, named)?;
     let mut hooks = toml_edit::InlineTable::new();
     let mut state = toml_edit::InlineTable::new();
     for (event, label, command, timeout) in events.iter() {
@@ -52,24 +73,8 @@ pub(crate) fn codex_gate_args(derm: &str, bridge: Option<&str>) -> Option<Vec<St
         );
     }
     hooks.insert("state", toml_edit::Value::InlineTable(state));
-    Some(vec![
-        "-c".into(),
-        format!(
-            "hooks={}",
-            toml_edit::Value::InlineTable(hooks).to_string().trim()
-        ),
-        "-c".into(),
-        "features.hooks=true".into(),
-        // SBT-4 (S box test, high; lane PG): Codex 0.167.2's own sandbox is
-        // bubblewrap with no fallback (`linux-sandbox/src/linux_run_main.rs:
-        // 263-266`), and no bubblewrap runs inside an account chat's
-        // Landlock domain (a mount there is refused, kernel docs; "bwrap:
-        // setting up uid map: Permission denied" on the box, every command
-        // failed). Off, as under srt (case 195): the chat's domain and
-        // derm's mount layer are its sandbox.
-        "-c".into(),
-        crate::run::plan::CODEX_SANDBOX_OFF.into(),
-    ])
+    let hooks = toml_edit::Value::InlineTable(hooks).to_string();
+    Some(hooks.trim().to_string())
 }
 
 /// An event of derm's Codex gate: its name, its label in a trust key, the
