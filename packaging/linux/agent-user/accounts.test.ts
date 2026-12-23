@@ -167,6 +167,7 @@ describe.skipIf(process.platform !== "linux")("agent accounts (Linux)", () => {
     expect(u.stdout).not.toMatch(/logout revokes/);
     expect(u.stdout).toContain("Claude Code's logout asks Anthropic to revoke the sign-in but does not report a failed revoke");
     expect(u.stdout).toContain("https://claude.ai/settings/account");
+    expect(u.stdout).toContain("Settings > Claude Code");
     expect(u.stdout).toContain("Codex's logout asks OpenAI to revoke the sign-in but does not report a failed revoke");
     expect(u.stdout).toContain("ChatGPT's own settings");
   });

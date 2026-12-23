@@ -2232,14 +2232,16 @@ fn a_logouts_record_says_how_it_ended_and_tells_unknown_from_no() {
     assert_eq!(facts, serde_json::json!([0, true, "yes"]));
 }
 
-/// Review SR-2: the line on the revoke says what was shown. That one was
-/// asked for, only after a logout that exited 0, with a sign-in file there
+/// Review SR-2: the line on the revoke says what was shown. That the logout
+/// reached the vendor, only after one that exited 0, with a sign-in file there
 /// before, a connection admitted to its sign-in host and none that failed.
-/// Never that the sign-in was revoked: the tunnel passes the vendor's answer
-/// unread, and both logouts go on when the revoke fails, delete the file and
-/// exit 0 (Claude Code 2.1.322, "OAuth token revoke failed ... continuing
-/// with local logout"; Codex 0.167.2, `manager.rs:1079-1081`, review P2R-6;
-/// V by read). So it names the vendor's own list, where the person can look.
+/// Never that a revoke was asked for: a connection that broke after it opened
+/// is not noted. Never that the sign-in was revoked: the tunnel passes the
+/// vendor's answer unread, and both logouts go on when the revoke fails, delete
+/// the file and exit 0 (Claude Code 2.1.322, "OAuth token revoke failed ...
+/// continuing with local logout"; Codex 0.167.2, `manager.rs:1079-1081`, review
+/// P2R-6; V by read). So it names the vendor's own list, where the person can
+/// look.
 #[test]
 fn sr_2_the_logout_claims_a_revoke_only_when_one_was_shown() {
     // What the person reads, and the record's `revokeAsked`.
@@ -2272,14 +2274,19 @@ fn sr_2_the_logout_claims_a_revoke_only_when_one_was_shown() {
             "platform.claude.com",
             "Anthropic",
             "Claude Code's logout asks Anthropic to revoke the sign-in",
-            "https://claude.ai/settings/account",
+            // Anthropic's page names a second place, for a sign-in that the
+            // first does not list.
+            &[
+                "https://claude.ai/settings/account",
+                "Settings > Claude Code",
+            ][..],
         ),
         (
             "codex",
             "auth.openai.com",
             "OpenAI",
             "Codex's logout asks OpenAI to revoke the sign-in",
-            "ChatGPT's own settings",
+            &["ChatGPT's own settings", "may not show a Codex sign-in"][..],
         ),
     ] {
         let h = harness::find(id).unwrap();
@@ -2287,13 +2294,17 @@ fn sr_2_the_logout_claims_a_revoke_only_when_one_was_shown() {
         let (l, asked) = logout(h, true, true, &admitted, &[]);
         assert!(asked, "{l}");
         assert!(!l.contains("revoked at the vendor"), "{l}");
+        assert!(!l.contains("was asked for"), "{l}");
         for says in [
-            "a revoke was asked for",
-            &format!("derm cannot see {vendor}'s answer"),
+            &*format!(
+                "the logout reached {vendor}, and derm cannot see whether the revoke went through"
+            ),
             asks,
             "does not report a failed revoke",
-            look,
-        ] {
+        ]
+        .iter()
+        .chain(look)
+        {
             assert!(l.contains(says), "{says:?} in {l}");
         }
         for (ok, had, adm, failed) in [
@@ -2311,17 +2322,44 @@ fn sr_2_the_logout_claims_a_revoke_only_when_one_was_shown() {
             assert!(!asked, "{l}");
             assert!(!l.contains("revoked at the vendor"), "{l}");
             assert!(!l.contains("was asked for"), "{l}");
+            assert!(!l.contains("the logout reached"), "{l}");
             assert!(
                 l.contains(&format!("no revoke was shown to reach {vendor}")),
                 "{l}"
             );
-            assert!(l.contains(look), "{l}");
+            assert!(look.iter().all(|x| l.contains(x)), "{l}");
         }
     }
-    // OpenAI's own list may leave a Codex sign-in out, and the line says so.
-    let cx = harness::find("codex").unwrap();
-    let (l, _) = logout(cx, true, true, &["auth.openai.com:443".to_string()], &[]);
-    assert!(l.contains("may not show a Codex sign-in"), "{l}");
+}
+
+/// Where the vendors list the person's sign-ins is told in the same words by
+/// the logout, the contract, the privacy page and the account's undo.
+#[test]
+fn the_vendors_lists_are_named_in_the_same_words_everywhere() {
+    for (file, text) in [
+        (
+            "contracts/events.md",
+            include_str!("../../../../contracts/events.md"),
+        ),
+        (
+            "docs/privacy.md",
+            include_str!("../../../../docs/privacy.md"),
+        ),
+        (
+            "uninstall-account.sh",
+            include_str!("../../../../packaging/linux/agent-user/uninstall-account.sh"),
+        ),
+    ] {
+        // As a shell script writes a quote inside its own quotes.
+        let text = text.replace("\\\"", "\"");
+        for h in harness::ALL {
+            assert!(
+                text.contains(h.sessions),
+                "{file} does not say {:?}",
+                h.sessions
+            );
+        }
+    }
 }
 
 /// Step S7: refused inside a chat (case 147's rule); Pi and any harness

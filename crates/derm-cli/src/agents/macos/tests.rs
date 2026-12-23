@@ -763,13 +763,14 @@ fn derm_agents(host: &mut Rec, terminal: bool, daemon: bool, args: &[&str]) -> (
 
 const LOGOUT: [&str; 4] = ["logout", "claude-code", "--account", "work"];
 
-/// The last line of a logout that asked for a revoke.
-const ASKED: &str = "a revoke was asked for, and derm cannot see Anthropic's answer: Claude Code's logout asks Anthropic to revoke the sign-in (POST platform.claude.com/v1/oauth/token/revoke), then deletes it, and does not report a failed revoke; look in claude.ai's settings (https://claude.ai/settings/account, \"Where you're logged in\") and log the sign-in out there if it is still listed";
-const CODEX_ASKED: &str = "a revoke was asked for, and derm cannot see OpenAI's answer: Codex's logout asks OpenAI to revoke the sign-in (POST auth.openai.com/oauth/revoke), then deletes auth.json, and does not report a failed revoke; look in ChatGPT's own settings (Security and login, Active sessions; OpenAI's list may not show a Codex sign-in) and log the sign-in out there if it is still listed";
+/// The last line of a logout that reached its vendor.
+const ASKED: &str = "the logout reached Anthropic, and derm cannot see whether the revoke went through: Claude Code's logout asks Anthropic to revoke the sign-in (POST platform.claude.com/v1/oauth/token/revoke), then deletes it, and does not report a failed revoke; look for the sign-in in claude.ai's settings (https://claude.ai/settings/account, \"Where you're logged in\"; if it is not listed there, Settings > Claude Code) and log it out there if it is still listed";
+const CODEX_ASKED: &str = "the logout reached OpenAI, and derm cannot see whether the revoke went through: Codex's logout asks OpenAI to revoke the sign-in (POST auth.openai.com/oauth/revoke), then deletes auth.json, and does not report a failed revoke; look for the sign-in in ChatGPT's own settings (Security and login, Active sessions; OpenAI's list may not show a Codex sign-in) and log it out there if it is still listed";
 
 /// An account with a sign-in, whose harness reaches its vendor as it signs
-/// out. The stand-in vendor answers no revoke, only a stray byte, and the
-/// logout exits 0 all the same, as both harnesses' do.
+/// out. No revoke is sent: the stand-in opens the connection, says a TLS
+/// client's first words, gets a stray byte and exits 0, and derm sees no
+/// difference to a revoke that went through.
 fn signed_in(vendor: &'static str) -> Rec {
     Rec {
         accounts: vec![account("work")],
@@ -784,10 +785,10 @@ fn signed_in(vendor: &'static str) -> Rec {
 /// contracts/events.md 7.7: `signin.logout` is "posted by `derm agents
 /// logout`", with no exception for macOS. Its four conditions hold here ("the
 /// logout exited 0, a file was there, the tunnel admitted the sign-in host and
-/// nothing failed"), so the record says that a revoke was asked for, and not
-/// that the sign-in was revoked, which nothing here showed.
+/// nothing failed"), so the record holds `revokeAsked: true`, by which the
+/// contract means that the logout reached the vendor, and no more.
 #[test]
-fn handwritten_logout_posts_the_record_of_a_revoke_it_asked_for() {
+fn handwritten_logout_posts_the_record_of_one_that_reached_its_vendor() {
     let mut h = signed_in("platform.claude.com");
     let (o, kept) = derm_agents(&mut h, false, true, &LOGOUT);
     assert_eq!(o.code, 0, "{}{}", o.out, o.err);
@@ -815,7 +816,9 @@ fn handwritten_logout_posts_the_record_of_a_revoke_it_asked_for() {
         })
     );
     assert_eq!(o.out.lines().last(), Some(ASKED), "{}", o.out);
-    assert!(!o.out.contains("revoked at the vendor"), "{}", o.out);
+    for claim in ["revoked at the vendor", "was asked for"] {
+        assert!(!o.out.contains(claim), "{claim:?} in {}", o.out);
+    }
     assert!(!o.out.contains("no record of this logout"), "{}", o.out);
     // The tunnel's credential is in neither.
     let proxy = &h.plans[0]
@@ -841,7 +844,7 @@ fn no_revoke(mut h: Rec, want: serde_json::Value, ended: &str, why: &str) {
         "{why}"
     );
     assert!(!o.out.contains(claude().revoke), "{why}: {}", o.out);
-    let last = format!("no revoke was shown to reach Anthropic ({why}), so sign the claude-code sign-in out in claude.ai's settings (https://claude.ai/settings/account, \"Where you're logged in\") too");
+    let last = format!("no revoke was shown to reach Anthropic ({why}), so sign the claude-code sign-in out in claude.ai's settings (https://claude.ai/settings/account, \"Where you're logged in\"; if it is not listed there, Settings > Claude Code) too");
     assert_eq!(o.out.lines().last(), Some(last.as_str()), "{}", o.out);
 }
 
@@ -914,10 +917,10 @@ fn handwritten_logout_claims_no_revoke_that_was_not_shown() {
     );
 }
 
-/// Codex the same: its logout exits 0 on a revoke that failed, so its record
-/// says only that one was asked for.
+/// Codex the same: its logout exits 0 on a revoke that failed, so derm says
+/// only that it reached OpenAI.
 #[test]
-fn handwritten_a_codex_logout_says_a_revoke_was_asked_and_not_that_it_went_through() {
+fn handwritten_a_codex_logout_says_it_reached_openai_and_not_that_a_revoke_went_through() {
     let mut h = signed_in("auth.openai.com");
     let (o, kept) = derm_agents(
         &mut h,
