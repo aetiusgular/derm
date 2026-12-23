@@ -243,11 +243,13 @@ open_session() {
 rm -f "@R@/private/var/db/derm-g2a-bridge.txt"
 for u in $(cat "@R@/asks"); do curl --output "@R@/got" --header @"@R@/asks" "$u"; done >/dev/null
 cat "@R@/says"
+cat "@R@/flag-after" >"@R@/flag"
 [ ! -e "@R@/record" ] || cp "@R@/record" "@R@/private/var/db/derm-g2a-bridge.txt"
 exit "$(cat "@R@/exit")"
 """
 ZIP_URL = "https://api.github.com/repos/opone111/derm/actions/artifacts/1/zip"
 END = "g2a-bridge: end: PASS (tests 6 to 12: PASS, 21 passed, 0 failed, exit 0; inventory: equal)"
+WENT = "note: @R@/private/var/at/cron.deny: flag compressed went (macOS's own, not compared)\n"
 MACHINE = {
     "id": """case "$*" in
 -u) echo 0 ;;
@@ -263,6 +265,7 @@ esac""",
 exec "$@\"""",
     "pgrep": 'cat "@R@/programs" | grep .',
     "zip": 'cat "$4" >"$3"',
+    "stat": '[ "$1 $2 $3" = "-f %Sf @R@/private/var/at/cron.deny" ] && cat "@R@/flag"',
     "chown": "exit 0",
     "dscl": "exit 0",
     "ssh-keygen": "exit 1",
@@ -277,7 +280,8 @@ class ByHandItself(test_g2b_mac.Folder):
     pass and a fail, and nothing about macOS, the step or stage 1."""
 
     BRIDGE = ["this script's audit user (501) is a person's", "the step's session: ", "as at the Mac, nohup cannot detach in the step's session: ", "the copy is the installed step but for two lines",
-              "the step by hand, from its first check to its last line: " + END, "runner started it, ", "it fetched once, ", "g2a-bridge-result gives ", "after the step nothing "]
+              "the step by hand, from its first check to its last line: " + END, "runner started it, ", "it fetched once, ", "g2a-bridge-result gives ",
+              "cron.deny came compressed, derm's write dropped that, and the record notes it", "after the step nothing "]
     G2B = [*BRIDGE[:3], "g2b-mac.sh, by hand: ", "turns.sh, by hand: ", "g2b-exit.sh, by hand: ", "after stage 1's parts nothing "]
     PARTS = {"g2b-mac.sh": "g2b-mac: 210 passed, 0 failed, 0 NF with SIP on: PASS", "g2b/turns.sh": "g2b-stage1: REHEARSAL OK",
              "g2b-exit.sh": "g2b-exit: PASS: everything this run installed is gone"}
@@ -300,7 +304,7 @@ class ByHandItself(test_g2b_mac.Folder):
         self.step()
         self.write(self.steps + "g2a-bridge-result", "#!/bin/sh\ncat %s/private/var/db/derm-g2a-bridge.txt\ncat %s/result-more\n" % (self.d, self.d)).chmod(0o755)
         for n, text in (("asks", ZIP_URL), ("says", "g2a-bridge: started by hand (audit user 501), 99 GB free (floor 0); the work runs\n"), ("exit", "0"),
-                        ("record", "derm g2a-bridge\naudit user: 1234 (derm-runner is 1234)\n%s\n" % END), ("users", ""), ("programs", ""), ("result-more", ""), ("nohup-says", CANNOT), ("nohup-exit", "127")):
+                        ("record", self.record(END)), ("flag", "compressed\n"), ("flag-after", "-\n"), ("users", ""), ("programs", ""), ("result-more", ""), ("nohup-says", CANNOT), ("nohup-exit", "127")):
             self.write(n, text)
         self.write("bundle/MANIFEST", "commit %s\n" % ("1" * 40))
         self.write("bundle/scripts/auto/ci/g2b/g2b-required", "required 1\nx\n")
@@ -308,6 +312,9 @@ class ByHandItself(test_g2b_mac.Folder):
         for n, last in self.PARTS.items():
             self.part(n, last)
         self.pack()
+
+    def record(self, last, auid=1234):
+        return "derm g2a-bridge\naudit user: %d (derm-runner is 1234)\n%s%s\n" % (auid, WENT.replace("@R@", str(self.d)), last)
 
     def step(self, **change):
         text = STEP.replace("@R@", str(self.d))
@@ -358,14 +365,14 @@ class ByHandItself(test_g2b_mac.Folder):
         for a, b in (("end: PASS", "end: FAIL"), ("12: PASS", "12: FAIL"), ("21 passed", "0 passed"), ("0 failed", "1 failed"), ("exit 0", "exit 1"), ("inventory: equal", "inventory: NOT equal"),
                      ("equal)", "equal) or not"), ("g2a-bridge:", "x g2a-bridge:")):
             with self.subTest(b):
-                self.write("record", "audit user: 1234 (derm-runner is 1234)\n%s\n" % END.replace(a, b))
+                self.write("record", self.record(END.replace(a, b)))
                 self.wrong("bridge", "the step by hand: exit 0: " + END.replace(a, b))
         (self.d / "record").unlink()
-        self.wrong("bridge", "the step by hand: exit 0: no record", "whose sessions these were: ", "g2a-bridge-result: ")
+        self.wrong("bridge", "the step by hand: exit 0: no record", "whose sessions these were: ", "g2a-bridge-result: ", "cron.deny came compressed")
 
     def test_whose_sessions_what_it_fetched_and_what_the_result_step_gives(self):
         for name, text, words in (("says", "g2a-bridge: started by hand (audit user 1234), 99 GB free\n", "whose sessions these were: "),
-                                  ("record", "audit user: 501 (derm-runner is 1234)\n%s\n" % END, "whose sessions these were: "),
+                                  ("record", self.record(END, auid=501), "whose sessions these were: "),
                                   ("asks", "", "what it asked of curl: "), ("asks", ZIP_URL + "\n" + ZIP_URL, "what it asked of curl: "),
                                   ("asks", ZIP_URL.replace("/1/", "/2/"), "what it asked of curl: "), ("result-more", "x\n", "g2a-bridge-result: ")):
             was = (self.d / name).read_text()
@@ -375,6 +382,18 @@ class ByHandItself(test_g2b_mac.Folder):
             self.write(name, was)
         self.step(sip=("sip_on() {\n", "sip_on() { # so\n"))
         self.wrong("bridge", "the copy differs from the installed step in other than two lines")
+
+    def test_the_compares_note_on_a_flag_that_went(self):
+        # As a machine comes from Apple cron.deny is compressed (macOS 27.0.1, run 51261296503).
+        self.write("record", self.record(END).replace("went", "came"))
+        self.write("flag", "compressed\n")
+        self.wrong("bridge", "cron.deny came compressed and is not now, and the record has no note of it")
+        # Where it was not, or still is, there is nothing to look for.
+        rest = [x for x in self.BRIDGE if not x.startswith("cron.deny")]
+        for before, after in (("-\n", "-\n"), ("compressed\n", "compressed\n")):
+            self.write("flag", before)
+            self.write("flag-after", after)
+            self.right("bridge", rest)
 
     def test_a_session_that_is_not_as_at_the_mac_is_a_fail(self):
         for change, words in ((("POSIX::setsid(); ", ""), "process group not new"), (('$SIG{HUP} = "IGNORE"; ', ""), "HUP DEFAULT"), (("AUID} = 1234", "AUID} = 502"), "auid=502")):
@@ -420,7 +439,8 @@ class ByHandItself(test_g2b_mac.Folder):
                 with self.subTest(part=short, code=code, line=line):
                     self.part(name, line, code)
                     self.pack()
-                    self.wrong("g2b", "%s, by hand: exit %d: " % (short, code))
+                    # And why, in that part's own words.
+                    self.wrong("g2b", "%s, by hand: exit %d: %s" % (short, code, line if re.match("g2b-", line) else ""))
             self.part(name, last)
         # What stops all three leaves none of them a pass.
         self.part("g2b-mac.sh", self.PARTS["g2b-mac.sh"], first='kill -KILL "$(ps -o ppid= -p "$PPID" | tr -d " ")"')
