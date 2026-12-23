@@ -2589,9 +2589,17 @@ mod tests {
             (
                 "npm:@x/tools@^1.2",
                 &[
-                    "sudo npm install -g --prefix /usr/local @x/tools",
+                    // Root's own version, and none of its install scripts as root.
+                    "sudo npm install -g --ignore-scripts --prefix /usr/local '@x/tools@^1.2')",
                     "/usr/local/lib/node_modules/@x/tools",
                 ][..],
+            ),
+            (
+                "npm:tools@>=1.0 <2",
+                &[
+                    "--prefix /usr/local 'tools@>=1.0 <2')",
+                    "/usr/local/lib/node_modules/tools",
+                ],
             ),
             ("npm:tools", &["/usr/local/lib/node_modules/tools"]),
             ("git:github.com/x/tools@v1", &["full path"]),
