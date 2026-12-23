@@ -199,6 +199,12 @@ impl Env {
             "QWEN_CODE_SAFE_MODE",
             "QWEN_CODE_SIMPLE",
             "FACTORY_HOME_OVERRIDE",
+            "OMP_PROFILE",
+            "PI_PROFILE",
+            "PI_CONFIG_DIR",
+            "PI_CONFIG_FILES",
+            "XDG_DATA_HOME",
+            "NODE_ENV",
         ];
         Env {
             home: derm_core::runtime::home_dir(),

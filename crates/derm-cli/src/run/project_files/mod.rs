@@ -26,6 +26,7 @@ use crate::watch::status::Env;
 pub(crate) mod codex;
 mod droid;
 mod gemini;
+mod oh_my_pi;
 mod openclaude;
 pub(crate) mod pi;
 mod qwen_code;
@@ -140,6 +141,10 @@ pub fn hold(plan: &mut Plan, a: &Args, chat: &Chat) -> Result<Option<File>, Stri
             settings = own;
             say
         }
+        "oh-my-pi" => {
+            oh_my_pi::hold(plan, &a.rest, &env);
+            None
+        }
         "pi" => pi::hold(plan, &a.rest, &env),
         "qwen-code" if !cfg!(windows) => {
             let line = gate_line(derm.as_deref(), a.harness.id, chat)?;
@@ -232,6 +237,7 @@ pub fn here(id: &str, env: &Env) -> Option<Registered> {
             codex::here(cwd, &codex_home)
         }
         "gemini" => gemini::here(env),
+        "oh-my-pi" => oh_my_pi::here(env),
         "openclaude" => openclaude::here(env),
         "pi" => pi::here(env),
         "qwen-code" => qwen_code::here(env),
