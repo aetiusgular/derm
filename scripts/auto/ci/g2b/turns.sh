@@ -23,10 +23,14 @@
 #   sign-in past its time (plan 2.3): as the account, between chats. At any
 #   answer of that program's but its two numbers, neither E1 nor E2 is made. Nor
 #   is E2 after a renewal that judge J3 calls Lost.
+# - The one line that says so ("STOPPED before E1") has all there is to know:
+#   which programs of the account's run, or what the sign-in's expiry time reads
+#   now, as a program that was stopped may have changed it and not said so.
 # - A rehearsal has no sign-in and makes no E1. It gives that program a made-up
 #   file at the store's own path, where there is none, looks at what became of
-#   it and takes it away, all before the next chat. A KILL just then leaves it,
-#   and g2b-exit.sh stops at it: that is CI's machine, which is thrown away.
+#   it and takes it away, all before the next chat. Only a file with its own
+#   mark is taken away. A KILL just then leaves it, and g2b-exit.sh stops at it:
+#   that is CI's machine, which is thrown away.
 # - The cap is 10 turns a run, counted in the state file before each starts,
 #   so a stop or a second start of this script does not begin the count again.
 # - A spare only for a turn that judge_g2b.py calls not judged, 3 in all, and
@@ -48,7 +52,7 @@ MAX_TURNS=10 MAX_SPARES=3 TURN_LIMIT=300
 # All turns together, in seconds: a rehearsal shares CI's step, whose own limit
 # would end it before g2b-exit.sh. Ten real turns of 300 s fit in an hour.
 PART_LIMIT=900 REAL_PART_LIMIT=3600
-OURS="" MADE_WORK="" ENDED="" MADE_UP="" LOST=""
+OURS="" MADE_WORK="" ENDED="" MADE_UP="" ASKED="" LOST=""
 
 note() { echo "  note: $*"; }
 as() { # as g2b-mac.sh's
@@ -81,43 +85,53 @@ e_stop() { # $1 the turn, $2 why
 	echo "  STOPPED before $1: $2"
 	return 1
 }
+# What the sign-in's expiry time is now, in words, whoever changed it.
+time_now() {
+	local facts at='"expiresAt": ([0-9]{13})[}]$'
+	facts="$(account_py "$S/ci/store_facts.py" "$SIGNIN")"
+	if [[ "$facts" =~ $at ]]; then echo "the sign-in's expiry time reads ${BASH_REMATCH[1]} (ms)"; else echo "the sign-in's expiry time cannot be read"; fi
+}
 # The only way to store_expiry.py: a real run's sign-in, or a rehearsal's
 # made-up file, and never the other way round. Sets OLD and NEW (ms), or says
 # why E1 is not made, in that program's own words.
 expire() {
-	local said code uid busy="is running, and that may be a chat" numbers='^0 [0-9]{13} [0-9]{13}$'
+	local said code now="" busy="is running, and that may be a chat: " numbers='^0 [0-9]{13} [0-9]{13}$'
 	OLD="" NEW=""
-	case "$MODE:$MADE_UP" in real: | rehearsal:1) ;; *) e_stop E1 "a run of this kind ($MODE) has no such file"; return 1 ;; esac
+	case "$MODE:$MADE_UP" in real: | rehearsal:?*) ;; *) e_stop E1 "a run of this kind ($MODE) has no such file"; return 1 ;; esac
+	# For own_end: a stop from here on says what the time reads.
+	ASKED=1
 	# What a chat leaves may take a moment to end. That answer comes before the
 	# program opens anything, so it can be asked again.
 	for _ in 1 2 3 4 5 6 7 8 9 10; do
 		said="$(account_py "$S/ci/store_expiry.py" "$SLUG" "$SIGNIN")"
 		code=$?
-		case "$said" in *"$busy") sleep 1 ;; *) break ;; esac
+		case "$said" in *"$busy"*) sleep 1 ;; *) break ;; esac
 	done
-	case "$said" in
-	*"$busy")
-		uid="$(id -u "$A")"
-		note "E1: running as $A (pid, parent, program): $(ps -axo uid=,pid=,ppid=,comm= | sed -n "s/^ *$uid  *//p" | tr '\n' ';' | cut -c1-300)"
-		;;
-	esac
-	[[ "$code $said" =~ $numbers ]] || { e_stop E1 "store_expiry.py: ${said:-no answer} (exit $code)"; return 1; }
+	if ! [[ "$code $said" =~ $numbers ]]; then
+		case "$said" in *"$busy"*) ;; *) now="; $(time_now)" ;; esac
+		e_stop E1 "store_expiry.py: ${said:-no answer} (exit $code)$now"
+		ASKED=""
+		return 1
+	fi
 	OLD="${said% *}" NEW="${said#* }"
 	note "E1: the sign-in's expiry time was $OLD and is $NEW (ms)"
+	ASKED=""
 }
 # E1's part of a rehearsal. The account puts the made-up file there, by a name
 # that must be free, and takes it away; whether it is right is asked by cmp and
 # store_facts.py, so no sign-in's text is ever in this script's hands. No chat
 # may see it: Claude Code would send its made-up token to the vendor.
 rehearse_e1() {
-	local old text right=""
+	local old text right="" left=""
 	echo "== E1's expiry time, on a made-up file"
 	old=$(($(now_ms) + 28800000))
-	text='{"claudeAiOauth":{"accessToken":"made-up","refreshToken":"made-up","expiresAt":'"$old"',"refreshTokenExpiresAt":'"$((old + 2592000000))"',"scopes":["user:inference"],"subscriptionType":"max","subscriptionTypeSource":"sign_in","rateLimitTier":null}}'
-	MADE_UP=1
-	if ! printf %s "$text" | (cd / && as "$A" /bin/sh -c 'umask 077; set -C; cat >"$1"' _ "$SIGNIN"); then
+	# Its mark: from here on own_end looks for a file with it.
+	MADE_UP="made-up-$$-$RANDOM$RANDOM"
+	text='{"claudeAiOauth":{"accessToken":"'"$MADE_UP"'","refreshToken":"made-up","expiresAt":'"$old"',"refreshTokenExpiresAt":'"$((old + 2592000000))"',"scopes":["user:inference"],"subscriptionType":"max","subscriptionTypeSource":"sign_in","rateLimitTier":null}}'
+	if ! printf %s "$text" | (cd / && as "$A" /bin/sh -c 'umask 077; set -C; true >"$1" || exit 1; cat >>"$1" || { rm -f "$1"; exit 1; }' _ "$SIGNIN"); then
+		unmake || left="; a file is there, and it stays"
 		MADE_UP=""
-		echo "  FAIL: E1: no made-up file could be put at $SIGNIN"
+		echo "  FAIL: E1: no made-up file could be put at $SIGNIN$left"
 		return 1
 	fi
 	if expire; then
@@ -133,8 +147,10 @@ rehearse_e1() {
 	e_stop E1 "a rehearsal has no sign-in; the made-up one was changed as E1 asks, and is gone"
 	return 0
 }
+# Takes away what has the made-up file's mark, and nothing else. Whether there
+# is no file then.
 unmake() {
-	as "$A" /bin/rm -f "$SIGNIN"
+	as "$A" /usr/bin/grep -qsF "$MADE_UP" "$SIGNIN" && as "$A" /bin/rm -f "$SIGNIN"
 	there "$SIGNIN" && return 1
 	MADE_UP=""
 }
@@ -354,7 +370,8 @@ own_end() { # its own things only, never an uninstall and never a sign-out
 	[ -z "$OURS" ] && return 0
 	why="$(stop_person "$P")" || echo "  LEFT: still running as $P: pids $why"
 	why="$(unplant "$P")" || echo "  LEFT: $why"
-	[ -z "$MADE_UP" ] || unmake || echo "  LEFT: the rehearsal's made-up file, $SIGNIN"
+	[ -z "$ASKED" ] || e_stop E1 "this script was stopped while store_expiry.py ran; $(time_now)"
+	[ -z "$MADE_UP" ] || unmake || echo "  LEFT: a file at $SIGNIN; only one with the made-up file's mark is taken away"
 	[ -n "$MADE_WORK" ] && rm -rf "$WORK"
 	[ -n "$ENDED" ] || echo "g2b-turns: stopped before its end: FAIL"
 	lock_drop

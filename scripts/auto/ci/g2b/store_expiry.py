@@ -7,15 +7,23 @@ turn E1, judge J3). turns.sh runs it, as that account, with no chat running.
 
 It overwrites the 13 digits of one number in place, claudeAiOauth.expiresAt,
 with the time an hour ago. The file keeps its length and every other byte. It
-prints "<old> <new>" (ms) and ends 0. At anything it does not expect it writes
-nothing, prints "not judged: <why>", in this file's own words, and ends 1; a
-write that went wrong is undone, or the why says that it could not be. Nothing
-else of the sign-in is printed, logged, copied or saved; the tokens pass
-through its memory while it runs.
+prints "<old> <new>" (ms) and ends 0. At anything it does not expect it prints
+"not judged: <why>", in this file's own words, and ends 1. If that is before the
+write, nothing was written. If the write goes wrong, the old digits go back, but
+only over this program's own and only where they are the file's expiry time. The
+why then says what became of the number. That is unsaid only when the program is
+killed or cannot print, and turns.sh then reads the time itself. Nothing else of
+the sign-in is printed, logged, copied or saved; the tokens pass through its
+memory while it runs.
 
 It takes one file and no other: the store of the test account g2b-mac.sh makes,
 by derm's own path, with no link on the way, and only as that account. So never
 a person's sign-in, and never an agent account's that is used for work.
+
+Any process of the account's may be a chat, but for the agents that launchd runs
+from Apple's own folders. The known cost: another maker's background agent that
+runs as the test account too would block E1, every time. The why names what
+runs.
 
 The file's shape was read in the pinned macOS build of Claude Code, 2.1.322:
 one line of JSON.stringify's, whose claudeAiOauth holds accessToken,
@@ -25,6 +33,7 @@ designOauth, cloudSessionsOauth) can hold an expiresAt of their own; a test
 account has none of them, so a second one is not expected.
 """
 
+import ctypes
 import errno
 import json
 import os
@@ -47,14 +56,23 @@ PS = "/bin/ps"
 # under an agent account's uid on CI). A running chat always has its harness,
 # which is in none of these folders.
 APPLES = ("/System/", "/usr/libexec/", "/usr/sbin/")
+# This is not Apple's, though it begins so: the kernel's name for what is on the
+# disk that can be written and under no firmlink (XNU vfs_cache.c,
+# build_path_with_parent).
+WRITABLE = "/System/Volumes/Data/"
 DIGITS = 13
 HOUR_MS = 3_600_000
 # The most that one of Claude Code 2.1.322's two readers of this file takes.
 MOST = 1 << 20
+# What became of the old number.
+BACK = "the old number was put back"
+NOT_BACK = "the old number could NOT be put back"
+UNDERNEATH = "the file was changed underneath, so nothing more was written to it"
 
 
 class No(Exception):
-    """Not judged, and why: a text of this file's, with nothing of the store's."""
+    """Not judged, and why: a text of this file's, with nothing of the store's
+    but its expiry time."""
 
 
 def need(ok, why):
@@ -67,22 +85,47 @@ def me():
     return uid, os.geteuid(), pwd.getpwuid(uid).pw_name
 
 
-def running(uid):
-    """The pids of the user's other programs, but for launchd's agents: a chat
-    is some of them."""
-    p = subprocess.Popen([PS, "-axo", "pid=,ppid=,uid=,ruid=,comm="], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+def program(pid):
+    """The file that the kernel runs pid from, or "" where it does not say. ps's
+    own name for it is argv[0] on macOS: what the process calls itself."""
     try:
-        said = p.communicate(timeout=30)[0].decode("utf-8", "replace")
+        if sys.platform != "darwin":  # where the tests run too
+            return os.readlink("/proc/%d/exe" % pid)
+        path = ctypes.create_string_buffer(4096)  # PROC_PIDPATHINFO_MAXSIZE
+        length = ctypes.CDLL("/usr/lib/libSystem.B.dylib").proc_pidpath(pid, path, len(path))
+        return os.fsdecode(path.value) if length > 0 else ""
+    except (OSError, AttributeError):
+        return ""
+
+
+def running(uid):
+    """(pid, parent, program) of the user's other processes, but for launchd's
+    agents: a chat is some of them."""
+    p = subprocess.Popen([PS, "-axo", "pid=,ppid=,uid=,ruid="], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+    try:
+        said = p.communicate(timeout=30)[0]
     finally:
         p.kill()
     pids, theirs = [], []
     for line in said.splitlines():
-        pid, parent, euid, ruid, name = (line.split(None, 4) + [""])[:5]
-        pids.append(int(pid))
-        if uid in (int(euid), int(ruid)) and pids[-1] not in (os.getpid(), p.pid) and not (int(parent) == 1 and name.startswith(APPLES)):
-            theirs.append(pids[-1])
+        pid, parent, euid, ruid = map(int, line.split())
+        pids.append(pid)
+        if uid in (euid, ruid) and pid not in (os.getpid(), p.pid):
+            path = program(pid)
+            if parent != 1 or not path.startswith(APPLES) or path.startswith(WRITABLE):
+                theirs.append((pid, parent, path))
     need(p.returncode == 0 and os.getpid() in pids, "the list of processes could not be read")
     return theirs
+
+
+def named(theirs):
+    """Which processes those are, in at most 280 plain signs: the Mac's report
+    cuts a line at 400."""
+    said = []
+    for pid, parent, path in theirs[:3]:
+        path = re.sub("[^ -~]", "?", path) or "a program the kernel does not name"
+        said.append("%s (pid %d, parent %d)" % (path if len(path) <= 60 else path[:20] + "..." + path[-37:], pid, parent))
+    return ", ".join(said) + (" and %d more" % (len(theirs) - 3) if len(theirs) > 3 else "")
 
 
 def caller(account, path):
@@ -93,7 +136,8 @@ def caller(account, path):
     need(uid == euid and name == "derm-" + ACCOUNT, "whoever started it is not the test account")
     need(path == "/".join((AGENTS, ACCOUNT) + STORE + (FILE,)), "the path is not the test account's store")
     need(not [x for x in CHAT if os.environ.get(x)], "it was started inside a chat")
-    need(not running(uid), "a program of the account is running, and that may be a chat")
+    theirs = running(uid)
+    need(not theirs, "a program of the account is running, and that may be a chat: " + named(theirs))
     return uid
 
 
@@ -155,58 +199,112 @@ def found(data):
     return spots[0].start(1), number
 
 
-def put_back(fd, digits, at):
-    """The old digits again, in as many writes as it takes. Whether they are."""
-    done = 0
+def held(fd):
+    """All that the open file holds now, whatever became of it."""
+    return os.pread(fd, MOST + 1, 0)
+
+
+def reads(fd):
+    """What the open file's expiry time is now, in words."""
     try:
-        while done < DIGITS:
-            n = os.pwrite(fd, digits[done:], at + done)
-            if n < 1:
-                return False
-            done += n
-        return os.pread(fd, DIGITS, at) == digits
-    except OSError:
-        return False
+        return "its expiry time reads %d" % found(held(fd))[1]
+    except (No, OSError):
+        return "its expiry time cannot be read"
 
 
-def change(fd, uid, path):
-    """(the old number, the new one), once the new one is in the open file."""
+def put_back(fd, now, at, was):
+    """Puts the old digits into the file, all of which is `now`, in as many
+    writes as it takes. Says in words whether they are there."""
+    done = 0
+    while done < DIGITS:
+        # Never into a file that another has changed since.
+        if held(fd) != now:
+            return UNDERNEATH
+        n = os.pwrite(fd, was[done:], at + done)
+        if n < 1:
+            return NOT_BACK
+        now = now[:at + done] + was[done:done + n] + now[at + done + n:]
+        done += n
+    return BACK if held(fd) == now else NOT_BACK
+
+
+def undone(fd, data, at, digits, wrote):
+    """What became of a write that went wrong, in words; `wrote` is how many of
+    the digits went in. The old ones go back only over this program's own, seen
+    just before as the one expiry time, at the same place, of a file of the same
+    length."""
+    was, now = data[at:at + DIGITS], held(fd)
+    if now == data:
+        return "nothing was changed"
+    try:
+        place = found(now)[0]
+    except No:
+        place = None
+    there, said = now[at:at + DIGITS], UNDERNEATH
+    # Cut short, the write left some of the new digits before the old ones.
+    if place == at and len(now) == len(data) and there != was and there in [digits[:n] + was[n:] for n in range(1, DIGITS + 1)]:
+        try:
+            said = put_back(fd, now, at, was)
+        except OSError:
+            said = NOT_BACK
+    elif place != at and wrote and there[:wrote] == digits[:wrote]:
+        said = "the file was changed underneath, and this program's digits may have damaged it; nothing more was written to it"
+    return said if said == BACK else said + "; " + reads(fd)
+
+
+def change(fd, uid, path, made):
+    """Puts the new number into the open file. `made` holds the old and the new
+    one from the write on, for as long as the new one may be there."""
     data = whole(fd, uid)
     at, old = found(data)
     new = int(time.time() * 1000) - HOUR_MS
     need(new < old, "the sign-in is past its time already")
-    was, digits = data[at:at + DIGITS], b"%d" % new
+    digits = b"%d" % new
     changed = data[:at] + digits + data[at + DIGITS:]
     need(len(changed) == len(data) and found(changed) == (at, new), "the new number would not be read as the sign-in's")
+    need(whole(fd, uid) == data, "the store's file changed while it was open")
     need(same(path, fd), "the store's file was replaced while it was open")
+    made[:] = old, new
+    wrote = 1  # at the least, where an error comes instead of a count
     try:
-        need(os.pwrite(fd, digits, at) == DIGITS, "the write was cut short")
+        wrote = os.pwrite(fd, digits, at)
+        need(wrote == DIGITS, "the write was cut short")
         need(whole(fd, uid) == changed and same(path, fd), "the store's file is not what was written")
     except BaseException as e:
         why = str(e) if isinstance(e, No) else "stopped by " + type(e).__name__
-        raise No("%s; the old number %s put back" % (why, "was" if put_back(fd, was, at) else "could NOT be")) from None
-    return old, new
+        why += "; " + undone(fd, data, at, digits, wrote)
+        del made[:]
+        raise No(why) from None
 
 
-def expire(account, path):
+def expire(account, path, made):
     uid = caller(account, path)
     fd = opened(uid)
     try:
-        return change(fd, uid, path)
+        change(fd, uid, path, made)
     finally:
-        os.close(fd)
+        try:
+            os.close(fd)
+        except OSError:
+            # Without the new number there, the why on its way says more.
+            need(not made, "the store's file could not be closed")
 
 
 def main(argv):
+    made = []
     try:
         need(len(argv) == 2, "it takes two words, the account and the path")
-        print("%d %d" % expire(*argv))
+        expire(*argv, made)
+        print("%d %d" % tuple(made))
         return 0
     except No as e:
-        print("not judged: %s" % e)
+        why = str(e)
     except BaseException as e:
         # An error's own text may quote what it was given; its kind cannot.
-        print("not judged: stopped by %s" % type(e).__name__)
+        why = "stopped by " + type(e).__name__
+    if made:
+        why += "; its expiry time was %d and may now be %d" % tuple(made)
+    print("not judged: " + why)
     return 1
 
 
