@@ -603,6 +603,7 @@ fn tail_row(e: &Value) -> Value {
         "alive": pid.map(alive),
         "fullAccessFlags": d.get("dangerousFlags"),
         "agentUser": user,
+        "agentOs": d.pointer("/agentUser/os"),
         "ungated": d.pointer("/agentUser/ungatedByFlag"),
         "driven": d.pointer("/agentUser/drivenByProgram"),
         "boundaryChoice": d.get("boundaryChoice"),
@@ -626,6 +627,7 @@ fn running_row(r: &Value) -> Value {
         "fullAccessFlags": r.get("fullAccessFlags"),
         // Wave 5 (integration w5's close): what the chat's run.start said.
         "agentUser": r.get("agentUser"),
+        "agentOs": r.get("agentOs"),
         "ungated": r.get("ungated"),
         "driven": r.get("driven"),
         "boundaryChoice": r.get("boundaryChoice"),
@@ -660,9 +662,16 @@ fn chat_marks(c: &Value) -> Vec<String> {
         if c.get("driven").and_then(Value::as_bool) == Some(true) {
             out.push("driven by a program; derm's gate from root's policy file".into());
         }
-        out.push(format!(
-            "DNS and other Unix-socket ways out not blocked; recorded as net.unix, sign-in reads as signin.read, once its audit rules are loaded (derm-audit-feed rules --account {slug}, installed as root)"
-        ));
+        out.push(if s(c.get("agentOs")) == "macos" {
+            // None of that on a Mac: the chat's profile admits only its own
+            // Unix sockets, no feed gives `net.unix`, and `signin.read` is
+            // the collector's (`contracts/macos-accounts.md` C7, C8).
+            "sign-in reads recorded as signin.read only while derm's activity collector runs".into()
+        } else {
+            format!(
+                "DNS and other Unix-socket ways out not blocked; recorded as net.unix, sign-in reads as signin.read, once its audit rules are loaded (derm-audit-feed rules --account {slug}, installed as root)"
+            )
+        });
     } else if !user.is_empty() {
         out.push(format!("as the agents' user {}", clean(user, 32)));
     } else if boundary == "none" {

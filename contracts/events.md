@@ -154,7 +154,7 @@ Written by "P base, go" from `research-notes/CD_project_layer_base.md` section 5
 | `project.read` | PE | `{reader, target, bytes, sha256, asked: bool, answer?}` | A `derm_terminal_read` served or asked |
 | `project.grant` | PE | `{from: <project id>, to: <project id>, chat, until: "session"}` | A grant for the session across projects (P-C7); the end is recorded at the chat's `run.stop` with `ended: true` |
 
-`derm status` and `derm watch report` (lane PC's `watch/`) name `project.control`, `signin.read` and an `outside` `net.unix` per chat, and say "DNS not blocked for agent accounts" (plan P8).
+`derm status` and `derm watch report` (lane PC's `watch/`) name `project.control`, `signin.read` and an `outside` `net.unix` per chat, and say "DNS not blocked for agent accounts" (plan P8). For a chat on a macOS account `derm status` says instead "sign-in reads recorded as signin.read only while derm's activity collector runs": the chat's profile admits no Unix socket but its own (`macos-accounts.md` C7), no feed there gives `net.unix`, and `signin.read` comes from the collector (C8). It goes by `agentUser.os`, which the daemon's running list keeps as `agentOs`.
 
 ### 7.3 Added by P integration (22 Nov 2026)
 
