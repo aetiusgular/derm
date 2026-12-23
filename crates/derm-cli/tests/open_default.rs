@@ -726,6 +726,96 @@ fn a_script_in_one_shell_is_judged_as_the_script() {
     );
 }
 
+/// `script` in single quotes, as a shell reads it back.
+fn quoted(script: &str) -> String {
+    format!("'{}'", script.replace('\'', "'\\''"))
+}
+
+/// A shell's script inside a longer line is the line's own commands: every
+/// case of one shell call gives the same answer, by the same step and in the
+/// same words, wherever a shell on the line is given it.
+#[test]
+fn a_script_in_a_longer_line_is_judged_as_the_script() {
+    type Form = fn(&str) -> Value;
+    let forms: [(&str, Form); 6] = [
+        ("in a pipe", |s| {
+            json!(format!("bash -lc {} 2>&1 | tail -5", quoted(s)))
+        }),
+        ("a cluster", |s| {
+            json!(format!("bash -euo pipefail -c {}", quoted(s)))
+        }),
+        ("after &&", |s| {
+            json!(format!("cd . && sh -c {} > out.log 2>&1", quoted(s)))
+        }),
+        ("started", |s| {
+            json!(format!(
+                "timeout 60 bash --rcfile x -o pipefail -c {}; ls",
+                quoted(s)
+            ))
+        }),
+        ("in an if", |s| {
+            json!(format!("if bash -c {}; then echo; fi", quoted(s)))
+        }),
+        ("a list", |s| json!(["timeout", "60", "bash", "-lc", s])),
+    ];
+    let all: Vec<Value> = open::fixture(open::OPEN)["cases"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|c| {
+            let plain = |k: &str| c[k].is_null();
+            c["call"]["tool"] == "bash"
+                && c["call"]["input"]["command"].is_string()
+                && c.get("cwd").is_none()
+                && ["harness", "inputDepth", "rules"].iter().all(|k| plain(k))
+        })
+        .cloned()
+        .collect();
+    assert!(all.len() > 1100, "{} cases", all.len());
+    // Action, permission, and the words before what is recorded.
+    let answers = |form: Option<Form>| -> Vec<(Value, Value, String)> {
+        let p = Person::open();
+        let mut s = p.serve("pi", &p.project);
+        let answer = |c: &Value| {
+            let mut call = p.fill_all(&c["call"]);
+            let script = call["input"]["command"].as_str().unwrap().to_string();
+            if let Some(f) = form {
+                call["input"]["command"] = f(&script);
+            }
+            let call = s.call(c["id"].as_str().unwrap(), &call);
+            let got = s.decide(&call);
+            let reason = got["reason"].as_str().unwrap();
+            let own = reason.split("; recorded").next().unwrap().to_string();
+            (got["action"].clone(), got["permission"].clone(), own)
+        };
+        all.iter().map(answer).collect()
+    };
+    let mut misses = Vec::new();
+    std::thread::scope(|t| {
+        let bare = t.spawn(|| answers(None));
+        let runs = forms.map(|(name, f)| (name, t.spawn(move || answers(Some(f)))));
+        let bare = bare.join().unwrap();
+        for (name, run) in runs {
+            for ((c, bare), got) in all.iter().zip(&bare).zip(run.join().unwrap()) {
+                if got != *bare {
+                    misses.push(format!(
+                        "{}, {name}: {}\n  {got:?}\n  bare {bare:?}",
+                        c["id"].as_str().unwrap(),
+                        c["call"]["input"]["command"]
+                    ));
+                }
+            }
+        }
+    });
+    assert!(
+        misses.is_empty(),
+        "{} of {}\n{}",
+        misses.len(),
+        all.len() * forms.len(),
+        misses.join("\n")
+    );
+}
+
 /// Prose that starts with a path is none, whatever its first folder links to
 /// (macOS's `/etc` is a link); a path through a link still counts.
 #[test]
