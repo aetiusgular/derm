@@ -1115,8 +1115,46 @@ fn layout_home(account_home: &str, id: &crate::project::ProjectId) -> String {
 /// the file is root's ([`root_install`]). A line derm does not follow is left
 /// as it is.
 pub(crate) fn interpreter(program: &Path) -> Result<Vec<String>, String> {
-    let _ = program;
-    Ok(Vec::new())
+    use std::io::Read;
+    let mut head = Vec::new();
+    std::fs::File::open(program)
+        .and_then(|f| f.take(256).read_to_end(&mut head))
+        .map_err(|e| format!("{}: {e}", program.display()))?;
+    let end = head.iter().position(|b| *b == b'\n');
+    let line = match end {
+        Some(n) => &head[..n],
+        None if head.len() < 256 => &head[..],
+        None => &[],
+    };
+    let words: Vec<&str> = line
+        .strip_prefix(b"#!")
+        .and_then(|l| std::str::from_utf8(l).ok())
+        .map(|l| l.split_ascii_whitespace().collect())
+        .unwrap_or_default();
+    let asked = match &words[..] {
+        ["/usr/bin/env" | "/bin/env", "-S", rest @ ..] => rest,
+        ["/usr/bin/env" | "/bin/env", _] => &words[1..],
+        _ => &[],
+    };
+    // Not followed: `env`'s own options and assignments, and its quoting.
+    let followed = |name: &str| !name.starts_with('-') && !name.contains(['/', '=']);
+    let plain = |w: &&str| !w.contains(['\'', '"', '\\', '$', '#']);
+    let Some((name, rest)) = asked
+        .split_first()
+        .filter(|(n, _)| followed(n) && asked.iter().all(plain))
+    else {
+        return Ok(Vec::new());
+    };
+    let real = landlock::mount::program_real(name.as_ref(), project::PATH).ok_or_else(|| {
+        format!(
+            "{}: its first line asks for {name}, which is not in {}",
+            program.display(),
+            project::PATH
+        )
+    })?;
+    Ok(std::iter::once(real.to_string_lossy().into_owned())
+        .chain(rest.iter().map(|w| w.to_string()))
+        .collect())
 }
 
 /// `program` on `path` (the project chat's `PATH`): the first folder that

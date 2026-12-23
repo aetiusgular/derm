@@ -1645,6 +1645,20 @@ pub(crate) fn entry_main(args: &[std::ffi::OsString]) -> u8 {
     }
 }
 
+/// The program `name` in the folders of `path` (root's own,
+/// [`crate::run::user::project::PATH`]) as a shell finds it: the first
+/// regular file there that can be run. `None` for a name that is a path.
+pub(crate) fn program_real(name: &std::ffi::OsStr, path: &str) -> Option<std::path::PathBuf> {
+    use std::os::unix::fs::PermissionsExt;
+    let plain = std::path::Path::new(name).file_name() == Some(name);
+    path.split(':')
+        .filter(|d| plain && d.starts_with('/'))
+        .map(|d| std::path::Path::new(d).join(name))
+        .find(|p| {
+            std::fs::metadata(p).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+        })
+}
+
 /// Whether this process is the chat's agent itself and not something the
 /// agent started: bubblewrap's own child (`monitor_child`,
 /// `bubblewrap.c:572` at v0.11.1; there is no PID namespace).
