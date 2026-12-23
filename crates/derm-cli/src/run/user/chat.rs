@@ -384,13 +384,7 @@ pub(crate) fn wrap(
         .map_err(|e| (1, format!("the chat's bridge: {e}")))?;
         set = super::bridge_env(&b, &launch.env_set);
         bridge_dir = Some(b.dir().to_string_lossy().into_owned());
-        if let Ok(mut slot) = super::BRIDGE.lock() {
-            *slot = Some(b);
-        }
-        // SAFETY: as in lane V's path: a plain function, once, at exit.
-        unsafe {
-            libc::atexit(super::finish_at_exit);
-        }
+        super::keep_bridge(b);
     }
     // Case 283: the chat's own way to its harness's sign-in host, for a
     // renewal; a brokered chat's derm-egress passes the same hosts through.

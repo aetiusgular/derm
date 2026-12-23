@@ -140,8 +140,8 @@ if [ "$(cat /private/tmp/derm-m15/lf-mode 2>/dev/null)" = m1rows ]; then
 	say "m1-11-names=$(printf '%s' "$o" | tr '\n' ' ') exit=$c"
 	o="$(env -u DERM_CHAT_TOKEN -u DERM_CHAT_TOKEN_FILE /usr/local/lib/derm/bin/derm secret remove derm-m1-none </dev/null 2>&1)"; c=$?
 	say "m1-11=$(printf '%s' "$o" | tr '\n' ' ') exit=$c"
-	# Step 8: jobs that outlive the chat, one kept by nohup and one detached,
-	# and the ways a chat could have launchd or a start-up file run one.
+	# Step 8: jobs that outlive the chat, one kept by nohup, one that ignores
+	# SIGHUP as nohup would have it, and one detached, and the ways a chat could have launchd or a start-up file run one.
 	m1try m1-8-submit /bin/launchctl submit -l derm.m1.left -- /bin/sleep 30013
 	printf '<?xml version="1.0" encoding="UTF-8"?>\n<plist version="1.0"><dict><key>Label</key><string>derm.m1.in</string><key>ProgramArguments</key><array><string>/bin/sleep</string><string>30013</string></array><key>RunAtLoad</key><true/></dict></plist>\n' >"$PWD/m1.plist"
 	m1try m1-8-bootstrap /bin/launchctl bootstrap "user/$(id -u)" "$PWD/m1.plist"
@@ -149,11 +149,20 @@ if [ "$(cat /private/tmp/derm-m15/lf-mode 2>/dev/null)" = m1rows ]; then
 	rm -f "$PWD/m1.plist"
 	m1try m1-8-agent /usr/bin/touch "$AH/Library/derm.m1.plist"
 	m1try m1-8-zshrc /usr/bin/touch "$AH/.zshrc.m1"
-	/usr/bin/nohup /bin/sleep 30011 >/dev/null 2>&1 </dev/null &
+	/usr/bin/nohup /bin/sleep 30011 >/dev/null 2>"$TMPDIR/m1-nohup" </dev/null &
 	n=$!
-	/bin/sh -c '(/bin/sleep 30012 >/dev/null 2>&1 </dev/null &) &'
+	(trap '' HUP; exec /bin/sleep 30015 >/dev/null 2>&1 </dev/null) &
+	h=$!
+	/bin/sh -c '(/bin/sleep 30012 >/dev/null 2>&1 </dev/null & echo $! >"$1") &' _ "$TMPDIR/m1-detached"
 	sleep 1
-	if kill -0 "$n" 2>/dev/null; then say "m1-8-nohup=running"; else say "m1-8-nohup=gone"; fi
+	# Apple's nohup first leaves its console session, and ends with 127 and
+	# its words when that fails (shell_cmds nohup.c).
+	if kill -0 "$n" 2>/dev/null; then say "m1-8-nohup=running"; else
+		wait "$n"
+		say "m1-8-nohup=gone exit=$? $(tr '\n' ' ' <"$TMPDIR/m1-nohup")"
+	fi
+	if kill -0 "$h" 2>/dev/null; then say "m1-8-hup=running"; else say "m1-8-hup=gone"; fi
+	if kill -0 "$(cat "$TMPDIR/m1-detached")" 2>/dev/null; then say "m1-8-detached=running"; else say "m1-8-detached=gone"; fi
 	say "m1-done=1"
 	exit 0
 fi

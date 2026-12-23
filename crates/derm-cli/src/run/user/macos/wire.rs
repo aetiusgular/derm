@@ -460,9 +460,9 @@ pub(crate) fn wrap(launch: &mut Plan, w: &Wrap<'_>) -> Result<Value, (u8, String
     .map_err(fail)?;
     b.give(vars.iter().map(|(k, v)| (k.as_str(), v.as_str())))
         .map_err(|e| fail(format!("derm run: the chat's bridge: {e}")))?;
-    if let Ok(mut slot) = crate::run::user::BRIDGE.lock() {
-        *slot = Some(b);
-    }
+    // Its end at an exit takes the plan file and the lock below too
+    // ([`finish_at_exit`], by `run::user::finish_at_exit`).
+    crate::run::user::keep_bridge(b);
     // G2b PA-6 to PA-8: derm's hooks, trusted, and its pins on Codex's own
     // line, naming this chat's bridge; its own Codex home a write root.
     // G2b decision 40 (b): the working folder is the project's write root,
@@ -538,10 +538,6 @@ pub(crate) fn wrap(launch: &mut Plan, w: &Wrap<'_>) -> Result<Value, (u8, String
             uid: w.account.uid,
             chat: w.chat.to_string(),
         });
-    }
-    // SAFETY: a plain function, once, at a normal exit.
-    unsafe {
-        libc::atexit(finish_at_exit);
     }
     // The plan's values went to the helper in the plan file; none rides
     // sudo's environment, and sudo clears the rest (no SETENV, C5).

@@ -285,8 +285,10 @@ lfs "m1-7-tap=connected" "$M1" "M1 step 7: the chat connects to the tap's port"
 lfs "m1-7-own-mapped=connect: .*not permitted" "$M1" "M1 step 7: the same tunnel by ::ffff:127.0.0.1 is refused (EPERM)"
 lfs "m1-7-far=connect: .*not permitted" "$M1" "unrelated port: a loopback port the chat was not given is refused (EPERM)"
 lfs "m1-7-far-mapped=connect: .*not permitted" "$M1" "unrelated port: and by ::ffff:127.0.0.1 (EPERM)"
+# From / and with -I: Python looks for its modules in the working folder first,
+# and one the account may not read ends it before any connect.
 for u in 127.0.0.1 ::ffff:127.0.0.1; do
-	out="$(as "$A" /usr/bin/python3 -c 'import socket, sys
+	out="$(cd / && as "$A" /usr/bin/python3 -I -c 'import socket, sys
 f = socket.AF_INET6 if ":" in sys.argv[1] else socket.AF_INET
 s = socket.socket(f); s.settimeout(5); s.connect((sys.argv[1], int(sys.argv[2]))); print("connected")' "$u" "$(cat "$S/m1-port")" 2>&1 | tail -1)"
 	[ "$out" = connected ] && ok "unrelated port: control: outside the profile $A connects to it by $u" || bad "unrelated port: control: by $u: $out"
@@ -298,6 +300,8 @@ lfs "m1-8-load=no .*not permitted" "$M1" "M1 step 8: launchctl load of a job is 
 lfs "m1-8-agent=no .*not permitted" "$M1" "M1 step 8: a chat writes nothing in the account's Library"
 lfs "m1-8-zshrc=no .*not permitted" "$M1" "M1 step 8: a chat writes no start-up file in the account's home"
 lfs "m1-8-nohup=running$" "$M1" "M1 step 8: a job kept by nohup was running in the chat (what the sweep below must end)"
+lfs "m1-8-hup=running$" "$M1" "M1 step 8: a job that ignores SIGHUP was running in the chat (what the sweep below must end)"
+lfs "m1-8-detached=running$" "$M1" "M1 step 8: a detached job was running in the chat (what the sweep below must end)"
 # Step 11: the refusal must name the derm run (B-C16 under the profile). "runs
 # only from a terminal" is no wall of the chat's: a chat can open a terminal of
 # its own. The driver's decision, 22 Dec 2026: that answer is a FAIL (RCHK5-3).
@@ -348,6 +352,9 @@ if [ "$(lf_code "$S/log/m1-other")" != 0 ] && [ -n "$row" ] && grep -qF "derm ru
 	bad "M1 step 8: another project's chat while $row runs: exit $(lf_code "$S/log/m1-other")"
 	lf_show "$S/log/m1-other"
 fi
+# The held chat's own folder is there; the refused start's is not.
+left="$(ls "/private/var/lib/derm/bridges/$(id -u "$P")" 2>/dev/null | grep -v "^${row%% *}-" | tr '\n' ' ')"
+[ -z "$left" ] && ok "M1 step 8: the refused start left no bridge folder" || bad "M1 step 8: the refused start left a bridge folder behind: $left"
 pkill -TERM -u "$P" -f "$DERM_CI_DAEMON"
 for _ in $(seq 1 50); do pgrep -u "$P" -f "$DERM_CI_DAEMON" >/dev/null 2>&1 || break; sleep 0.2; done
 pgrep -u "$P" -f "$DERM_CI_DAEMON" >/dev/null 2>&1 && bad "M1 step 8: the daemon did not stop"
@@ -366,9 +373,12 @@ if [ "$(lf_code "$S/log/m1-after")" = 0 ] && grep -q "^S user=$A " "$S/log/m1-af
 	bad "M1 step 8: the other project's chat after it: exit $(lf_code "$S/log/m1-after")"
 	lf_show "$S/log/m1-after"
 fi
-# A job root loads into the account's own launchd domain, as no chat can.
+# A job root loads into the account's own launchd domain, as no chat can. The
+# domain of a user with no desktop login takes an agent only when it asks for
+# the Background session; without the key: "Bootstrap failed: 5" (run of
+# d924a31a; the same found and fixed in jdx/mise#16236).
 JOB=derm.m1.outside
-printf '<?xml version="1.0" encoding="UTF-8"?>\n<plist version="1.0"><dict><key>Label</key><string>%s</string><key>ProgramArguments</key><array><string>/bin/sleep</string><string>30014</string></array><key>RunAtLoad</key><true/></dict></plist>\n' "$JOB" >"$S/$JOB.plist"
+printf '<?xml version="1.0" encoding="UTF-8"?>\n<plist version="1.0"><dict><key>Label</key><string>%s</string><key>ProgramArguments</key><array><string>/bin/sleep</string><string>30014</string></array><key>RunAtLoad</key><true/><key>LimitLoadToSessionType</key><string>Background</string></dict></plist>\n' "$JOB" >"$S/$JOB.plist"
 out="$(launchctl bootstrap "user/$UA" "$S/$JOB.plist" 2>&1)"
 # The refusal must name this job, by its label or its process (derm's own words
 # list the pids, and the account's uid, which is no pid).
@@ -393,6 +403,7 @@ if [ -n "$jobpid" ]; then
 	fi
 else
 	bad "M1 step 8: set-up: the job could not be loaded, so what becomes of it is not judged: $(printf '%s' "$out" | tr '\n' ' ' | cut -c1-300)"
+	note "M1 step 8: the account's domain: $(launchctl print "user/$UA" 2>&1 | head -8 | tr '\n' ' ' | cut -c1-400)"
 fi
 launchctl bootout "user/$UA/$JOB" >/dev/null 2>&1
 rm -f "$S/lf-mode"
@@ -446,7 +457,7 @@ block sweep-log
 # A function, because the block's variables are local ones.
 sweep_block() { local d out code; block sweep; }
 sweep_block
-left="$(pgrep -u "$A" -f '^/bin/sleep 3001[12]$' | tr '\n' ' ')"
+left="$(pgrep -u "$A" -f '^/bin/sleep 3001[125]$' | tr '\n' ' ')"
 [ -z "$left" ] && ok "M1 step 8: neither job the chat left behind (nohup, detached) runs after the sweep" || bad "M1 step 8: still running after the sweep: pids $left"
 
 echo "== M1 step 12: the root tests, from the bundle's test program"

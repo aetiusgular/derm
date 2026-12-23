@@ -59,8 +59,11 @@ M1 step 8: launchctl load of a job is refused in a chat
 M1 step 8: a chat writes nothing in the account's Library
 M1 step 8: a chat writes no start-up file in the account's home
 M1 step 8: a job kept by nohup was running in the chat (what the sweep below must end)
+M1 step 8: a job that ignores SIGHUP was running in the chat (what the sweep below must end)
+M1 step 8: a detached job was running in the chat (what the sweep below must end)
 M1 step 8: derm status lists the running chat as the account's, with the start time ps gives its process
 M1 step 8: another project's chat is refused while this one runs, naming the chat that holds the account
+M1 step 8: the refused start left no bridge folder
 M1 step 8: after a daemon restart derm status has the same chat, process and start time
 M1 step 8: once it has ended, the other project's chat starts
 M1 step 8: set-up: a job loaded for derm-cim15 outside any chat runs

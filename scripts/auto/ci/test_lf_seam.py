@@ -169,7 +169,8 @@ class LfModel(Turn):
 
     def test_the_port_needs_no_reverse_lookup(self):
         # macOS CI of e5458361: 11 of 12 starts had no port after 20 s.
-        # http.server's server_bind asks socket.getfqdn("127.0.0.1").
+        # http.server's server_bind asks socket.getfqdn("127.0.0.1"), one way
+        # that could be; whether it was is not shown (0.0 s in the next run).
         self.LOOKUP = "stall"
         self.assertEqual(len(self.model(["echo a"], ["Bash"], [("a", False)])), 1)
 

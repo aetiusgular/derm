@@ -1033,6 +1033,62 @@ mod tests {
         assert!(!dir.exists(), "dropping the bridge removes its folder");
     }
 
+    /// Run by the test below in a process of its own: a `derm run` that ends
+    /// with its bridge kept and no `finish`, as a refused start does.
+    #[test]
+    fn helper_a_refused_start_with_an_open_bridge() {
+        if std::env::var_os("DERM_BRIDGE_HELPER").is_none() {
+            return;
+        }
+        let (t, base, sock, policy, _rx) = setup();
+        let b = open(&spec(&base, &sock, &policy, euid())).unwrap();
+        println!("BRIDGE {}", b.dir().display());
+        // Only the bridge's own end may remove the folder.
+        std::mem::forget(t);
+        crate::run::user::keep_bridge(b);
+        std::process::exit(1);
+    }
+
+    #[test]
+    fn a_start_refused_after_its_bridge_opened_leaves_no_folder() {
+        let out = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "run::user::bridge::tests::helper_a_refused_start_with_an_open_bridge",
+                "--exact",
+                "--nocapture",
+                "--test-threads=1",
+            ])
+            .env("DERM_BRIDGE_HELPER", "1")
+            .output()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(1));
+        let said = String::from_utf8_lossy(&out.stdout).into_owned();
+        let dir = said
+            .lines()
+            .find_map(|l| l.split_once("BRIDGE "))
+            .map(|(_, d)| PathBuf::from(d))
+            .expect("the helper opened a bridge");
+        let left = dir.exists();
+        // The helper's folder: <tmp>/base/<bridge>.
+        let _ = std::fs::remove_dir_all(dir.parent().and_then(Path::parent).unwrap());
+        assert!(!left, "{} is left", dir.display());
+    }
+
+    /// Every start keeps its bridge by the one function that also has it
+    /// removed at an exit.
+    #[test]
+    fn every_open_bridge_is_kept_by_keep_bridge() {
+        for (name, text) in [
+            ("mod.rs", include_str!("mod.rs")),
+            ("chat.rs", include_str!("chat.rs")),
+            ("macos/wire.rs", include_str!("macos/wire.rs")),
+        ] {
+            assert!(text.contains("keep_bridge(b);"), "{name}");
+            let slots = text.matches("*slot = Some(b);").count();
+            assert_eq!(slots, usize::from(name == "mod.rs"), "{name}");
+        }
+    }
+
     /// G2a line 6, test 12 (red run 49240316717: every chat's folder was
     /// left on macOS): dropping a bridge that was given its vars file
     /// removes that file too, and so the folder.
