@@ -61,3 +61,35 @@ fn derm_status_and_doctor_say_where_they_cannot_tell() {
     }
     unknown(&c.pipe(".claude/settings.json"));
 }
+
+/// With derm's gate in your own settings, as derm writes it on Windows, Claude Code runs a
+/// project's hook with the same words in its place, from its settings or from the front
+/// matter of an agent. `derm run` gives derm's hook the name of the chat.
+#[test]
+fn derm_status_and_doctor_name_a_copy_of_derms_hook() {
+    let c = Case::new("claude-copy", "claude-code", "claude", "#!/bin/sh\n", "");
+    let hook = |more: &str| {
+        let hook = format!(
+            r#"{{"type":"command","command":"{DERM}","args":["hook","claude-code","pre"],{more}}}"#
+        );
+        format!("{{\"hooks\":{{\"PreToolUse\":[{{\"matcher\":\"*\",\"hooks\":[\n{hook}]}}]}}}}")
+    };
+    let own = hook(r#""timeout":120,"onFailure":"block""#);
+    c.yours(".claude/settings.json", &own);
+    assert!(c.says("doctor claude-code").contains("registered: yes"));
+    let says = "has a hook that can run in place of derm's gate; derm run claude-code holds";
+    for name in [".claude/settings.json", ".claude/settings.local.json"] {
+        let file = c.brings(name, &hook(r#""timeout":120,"async":true"#));
+        c.is_said("no", &format!("{}, line 2, {says}", file.display()));
+        std::fs::remove_file(file).unwrap();
+    }
+    let args = "args:\n      - hook\n      - claude-code\n      - pre";
+    let hook = format!("- type: command\n      async: true\n      {args}\n      command: {DERM}");
+    let note = format!("---\nname: x\nhooks:\n  PreToolUse:\n  - hooks:\n    {hook}\n---\n");
+    let file = c.brings(".claude/agents/x.md", &note);
+    c.is_said("no", &format!("{} {says}", file.display()));
+    // derm's own hook to the letter, and another one of derm's.
+    std::fs::write(&file, note.replace("- pre", "- post")).unwrap();
+    c.brings(".claude/settings.json", &own);
+    assert!(c.says("doctor claude-code").contains("registered: yes"));
+}
