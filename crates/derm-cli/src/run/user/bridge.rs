@@ -505,6 +505,13 @@ fn real_place(stream: &UnixStream, root: u32) -> Place {
     {
         return Place::Unplaced;
     }
+    place_by_line(pid, &ancestors, root)
+}
+
+/// Where `pid` is, by the line of its ancestors as far as it was read: the
+/// chat's own only when that line reaches `root`. One that ended before is a
+/// process outside, or unplaced when nothing of it was read.
+fn place_by_line(pid: u32, ancestors: &[u32], root: u32) -> Place {
     if pid == root || ancestors.contains(&root) {
         Place::Ours
     } else if ancestors.is_empty() {
@@ -543,12 +550,8 @@ fn place_by_tokens(
 ) -> Place {
     if again != Some(first) {
         Place::Unplaced
-    } else if first.0 == root || ancestors.contains(&root) {
-        Place::Ours
-    } else if ancestors.is_empty() {
-        Place::Unplaced
     } else {
-        Place::Other
+        place_by_line(first.0, ancestors, root)
     }
 }
 
@@ -1542,6 +1545,107 @@ mod tests {
         };
         let took: f64 = took.trim().parse().unwrap();
         assert!(took < 1.0, "a process outside the tree waited {took}s");
+    }
+
+    /// I-2: however far the walk got, a peer is the chat's own only when it
+    /// reached this `derm run`. The same on Linux and on macOS.
+    #[test]
+    fn i_2_a_line_that_ends_before_this_derm_run_is_never_the_chats_own() {
+        let (peer, root) = (700, 500);
+        let line = [650, 600, root, 400, 1];
+        for read in 0..=line.len() {
+            let want = match read {
+                0 => Place::Unplaced,
+                1 | 2 => Place::Other,
+                _ => Place::Ours,
+            };
+            let line = &line[..read];
+            assert_eq!(place_by_line(peer, line, root), want, "{line:?}");
+            let same = (peer, 9);
+            assert_eq!(
+                place_by_tokens(same, line, Some(same), root),
+                want,
+                "macOS: {line:?}"
+            );
+        }
+    }
+
+    const PEER: &str = "DERM_BRIDGE_PEER";
+
+    /// The peer of the test below, by [`PEER`], the socket's path: it connects
+    /// and stays until the other end closes. Without the variable, nothing.
+    #[test]
+    fn helper_a_peer_that_stays() {
+        let Some(sock) = std::env::var_os(PEER) else {
+            return;
+        };
+        let mut s = UnixStream::connect(sock).unwrap();
+        s.set_read_timeout(Some(Duration::from_secs(60))).unwrap();
+        let _ = s.read(&mut [0u8]);
+    }
+
+    /// I-2, with the real rule: a peer is placed by the processes above it,
+    /// however many they are and whatever they are called. It is this chat's
+    /// own beneath this `derm run`, and not beneath another process of the
+    /// same user, as another chat's `derm run` is.
+    #[test]
+    fn i_2_a_peer_beneath_any_line_of_programs_is_placed_by_what_is_above_it() {
+        let _one = crate::test_exec::hundreds();
+        let t = Tmp::new();
+        let sock = t.0.join("p.sock");
+        let listener = UnixListener::bind(&sock).unwrap();
+        listener.set_nonblocking(true).unwrap();
+        // It ends when its input does.
+        let mut another = std::process::Command::new("cat")
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::null())
+            .spawn()
+            .unwrap();
+        let mut placed = Vec::new();
+        for (what, mut words) in [
+            ("nothing between", Vec::new()),
+            ("300 shells", crate::test_exec::shells(300)),
+            ("a name that is no text", crate::test_exec::a_cut_name(&t.0)),
+        ] {
+            let exe = std::env::current_exe().unwrap();
+            words.push(exe.to_str().unwrap().into());
+            let mut peer = std::process::Command::new(&words[0])
+                .args(&words[1..])
+                .args([
+                    "run::user::bridge::tests::helper_a_peer_that_stays",
+                    "--exact",
+                    "--test-threads=1",
+                ])
+                .env(PEER, &sock)
+                .stdout(std::process::Stdio::null())
+                .spawn()
+                .unwrap();
+            let t0 = std::time::Instant::now();
+            let stream = loop {
+                match listener.accept() {
+                    Ok((s, _)) => break s,
+                    Err(_) if t0.elapsed() < Duration::from_secs(60) => {
+                        std::thread::sleep(Duration::from_millis(10));
+                    }
+                    Err(e) => panic!("{what}: no peer: {e}"),
+                }
+            };
+            let own = real_place(&stream, std::process::id());
+            let of_another = real_place(&stream, another.id());
+            drop(stream);
+            let _ = peer.wait();
+            placed.push((what, own, of_another));
+        }
+        drop(another.stdin.take());
+        let _ = another.wait();
+        assert_eq!(
+            placed,
+            [
+                ("nothing between", Place::Ours, Place::Other),
+                ("300 shells", Place::Ours, Place::Other),
+                ("a name that is no text", Place::Ours, Place::Other),
+            ]
+        );
     }
 
     /// LOG-1, with the real rule and two users, as in an account chat: the

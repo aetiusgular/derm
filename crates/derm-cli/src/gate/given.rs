@@ -27,6 +27,7 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
+use std::time::Duration;
 
 use derm_core::platform::peer;
 use serde::{Deserialize, Serialize};
@@ -68,6 +69,12 @@ pub const REFUSED: &str = "DERM_REFUSED";
 const NO_FILE: &str = "this chat's file from `derm run` is gone or is not this chat's, so the hook has no chat token and no policy from it (a chat started by an older derm has none): restart the chat with `derm run`";
 
 const MAX_BYTES: u64 = 16 * 1024;
+
+/// How long a gate looks for its chat: it reads every program above it, and
+/// what it reads may be slow. An agent may run a call whose hook runs out of its
+/// time, which is 120 s where derm registers it (`connect/gates.json`), and an
+/// ask waits up to 90 of them (`gate::core::HOOK_ASK_CAP_SECONDS`).
+const LOOKS_FOR: Duration = Duration::from_secs(10);
 
 /// What `derm run` writes for one chat.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -195,7 +202,14 @@ pub fn for_hook() -> Env {
         }
         env.0.insert("DERM_CHAT_ID".into(), chat.into());
     }
-    let given = find(&env, &started_with, argument);
+    #[cfg(not(test))]
+    let look: Look = find;
+    #[cfg(test)]
+    let look = LOOK.with(std::cell::Cell::get);
+    let given = in_time(LOOKS_FOR, {
+        let (env, started_with) = (env.clone(), started_with.clone());
+        move || look(&env, &started_with, argument)
+    });
     let refused = match given.get(REFUSED) {
         Some(_) => None,
         None => refuse(&env, &started_with, argument, &given),
@@ -203,6 +217,48 @@ pub fn for_hook() -> Env {
     env.0.extend(given);
     env.0.extend(refused.map(|why| (REFUSED.to_string(), why)));
     env
+}
+
+/// How a gate looks for its chat ([`find`]).
+type Look = fn(&Env, &Env, Option<&str>) -> BTreeMap<String, String>;
+
+#[cfg(test)]
+thread_local! {
+    /// A unit test's stand-in for [`find`], for [`for_hook`] on its thread.
+    static LOOK: std::cell::Cell<Look> = const { std::cell::Cell::new(find) };
+}
+
+/// What `look` finds within `limit`, else why every call is refused. A `look`
+/// that is late is left behind in its thread.
+fn in_time(
+    limit: Duration,
+    look: impl FnOnce() -> BTreeMap<String, String> + Send + 'static,
+) -> BTreeMap<String, String> {
+    use std::sync::mpsc::RecvTimeoutError;
+    let (say, hear) = std::sync::mpsc::channel();
+    let looking = std::thread::Builder::new()
+        .name("derm-gate-chat".into())
+        .spawn(move || {
+            let _ = say.send(look());
+        });
+    let why = match looking.map(|_| hear.recv_timeout(limit)) {
+        Ok(Ok(found)) => return found,
+        Ok(Err(RecvTimeoutError::Timeout)) => format!(
+            "it looked for {} seconds: this machine hardly answers, or very many programs are between the agent and what started it",
+            limit.as_secs()
+        ),
+        // It ended without an answer: it panicked.
+        Ok(Err(RecvTimeoutError::Disconnected)) => "a bug in derm ended the search".into(),
+        Err(e) => format!(
+            "it could start no thread to look: {e}; your user may have as many processes as the system allows"
+        ),
+    };
+    // A hook looks again at the next call. A gate that answers many calls looks
+    // only when it starts.
+    BTreeMap::from([(
+        REFUSED.to_string(),
+        format!("derm's gate could not find out whether a chat started it ({why}), so it refuses: try again, and restart the agent if that does not help"),
+    )])
 }
 
 /// Why no call is allowed in a hook that has no chat file: its variables say
@@ -387,17 +443,29 @@ fn above(home: &Path, chain: &[u32]) -> Option<ChatFile> {
 /// The token in the start environment of the process the nearest derm above
 /// started, where the system shows it (not on Windows).
 fn token_of_the_run_above(chain: &[u32]) -> Option<String> {
-    let me = std::fs::canonicalize(std::env::current_exe().ok()?).ok()?;
-    // By name too: an upgrade replaces the file an open chat's derm runs.
-    let is_derm = |x: &Path| {
-        let name = x.file_name().map(|n| n.to_string_lossy().into_owned());
-        name.is_some_and(|n| n.trim_end_matches(" (deleted)") == "derm")
-            || std::fs::canonicalize(x).is_ok_and(|x| x == me)
-    };
+    let me = without_links(std::env::current_exe().ok()?)?;
     let below = chain
         .windows(2)
-        .find_map(|w| is_derm(&peer::program(w[1])?).then_some(w[0]))?;
+        .find_map(|w| is_derm(&peer::program(w[1])?, &me).then_some(w[0]))?;
     peer::environ_var(below, "DERM_CHAT_TOKEN").filter(|t| !t.is_empty())
+}
+
+/// Whether the program at `x` is the derm at `me`, or a derm by its name: an
+/// upgrade replaces the file an open chat's derm runs.
+fn is_derm(x: &Path, me: &Path) -> bool {
+    let name = x.file_name().map(|n| n.to_string_lossy().into_owned());
+    name.is_some_and(|n| n.trim_end_matches(" (deleted)") == "derm")
+        || without_links(x.to_path_buf()).is_some_and(|x| x == me)
+}
+
+/// The path of a running program with no link in it. Linux gives it that way
+/// (`/proc/<pid>/exe`), and there nothing looks at the file: a file system that
+/// has stopped answering keeps the thread that looks, and with it the process.
+fn without_links(program: PathBuf) -> Option<PathBuf> {
+    if cfg!(target_os = "linux") {
+        return Some(program);
+    }
+    std::fs::canonicalize(program).ok()
 }
 
 fn read_named(home: &Path, chat: &str) -> Option<ChatFile> {
@@ -519,12 +587,12 @@ fn open_own(home: &Path, file: &Path, private: bool) -> Result<std::fs::File, St
 #[cfg(unix)]
 fn started_as_this_user(in_a_domain: bool, names: &[&str]) -> BTreeMap<String, String> {
     let me = derm_core::runtime::current_uid();
-    let first = peer::ancestors(std::process::id())
+    let line: Vec<u32> = peer::ancestors(std::process::id())
         .into_iter()
         .take_while(|p| owner_of(*p) == Some(me))
-        .filter(|p| !in_a_domain || peer::environ_var(*p, "PATH").is_some())
-        .last();
-    let Some(first) = first else {
+        .collect();
+    let readable = |p: u32| !in_a_domain || peer::environ_var(p, "PATH").is_some();
+    let Some(first) = first_of(&line, &readable) else {
         return BTreeMap::new();
     };
     names
@@ -533,9 +601,19 @@ fn started_as_this_user(in_a_domain: bool, names: &[&str]) -> BTreeMap<String, S
         .collect()
 }
 
+/// The first process of `line` (nearest first) from its top that is
+/// `readable`. No process beneath it is asked: a start environment may be
+/// megabytes.
+#[cfg(unix)]
+fn first_of(line: &[u32], readable: &dyn Fn(u32) -> bool) -> Option<u32> {
+    line.iter().rev().copied().find(|p| readable(*p))
+}
+
 #[cfg(target_os = "linux")]
 fn owner_of(pid: u32) -> Option<u32> {
-    let status = std::fs::read_to_string(format!("/proc/{pid}/status")).ok()?;
+    // Read as bytes: the program's name in it need not be text.
+    let status = std::fs::read(format!("/proc/{pid}/status")).ok()?;
+    let status = String::from_utf8_lossy(&status);
     let line = status.lines().find_map(|l| l.strip_prefix("Uid:"))?;
     let mut ids = line.split_whitespace().map(|n| n.parse::<u32>().ok());
     let (real, effective) = (ids.next()??, ids.next()??);

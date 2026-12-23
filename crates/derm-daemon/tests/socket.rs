@@ -1052,15 +1052,16 @@ const APPROVER: &str = "DERM_SOCKET_APPROVER";
 /// `exe`, a copy of this test binary, as the helper above in `role`.
 fn approver_step(exe: &std::path::Path, role: &str) -> std::process::Command {
     let mut c = std::process::Command::new(exe);
-    c.args([
-        "helper_an_approver_under_another_program",
-        "--exact",
-        "--nocapture",
-        "--test-threads=1",
-    ])
-    .env(APPROVER, role);
+    c.args(APPROVER_HELPER).env(APPROVER, role);
     c
 }
+
+const APPROVER_HELPER: [&str; 4] = [
+    "helper_an_approver_under_another_program",
+    "--exact",
+    "--nocapture",
+    "--test-threads=1",
+];
 
 /// S2, part a: an approver under a `derm` is the agent's, also when the
 /// daemon lists no such chat (it restarted), and on Linux also when the daemon
@@ -1111,6 +1112,82 @@ fn an_approver_under_a_derm_the_daemon_does_not_list_is_refused() {
             }
         }
     }
+}
+
+/// The words that put a program beneath `n` shells. Each starts the next and
+/// waits for it, so the whole line ends when the program does.
+fn shells(n: u32) -> Vec<String> {
+    const LINE: &str = r#"n=$1; shift; if [ "$n" -gt 1 ]; then sh -c "$0" "$0" $((n - 1)) "$@"; else "$@"; fi; exit $?"#;
+    ["sh", "-c", LINE, LINE, &n.to_string()]
+        .map(String::from)
+        .into()
+}
+
+/// S2, part a: an approver beneath a running chat's harness is the agent's,
+/// however many programs are between, and whatever they or it are called. Once
+/// the chat is over the same approver is taken.
+#[test]
+fn an_approver_is_refused_beneath_any_line_of_programs_of_a_running_chat() {
+    let f = fixture();
+    let mut d = Client::daemon(&f);
+    // This test process is the chat's harness.
+    let me = std::process::id();
+    let run = |kind: &str| {
+        json!({"op": "event", "event": {
+            "id": format!("far-{kind}"), "at": 0, "chatId": "chat-far", "harness": "pi",
+            "source": "run", "kind": kind, "summary": kind,
+            "detail": {"boundary": "srt", "cwd": "/tmp"}, "pid": me
+        }})
+    };
+    // Linux keeps 15 bytes of a program's name (`TASK_COMM_LEN`): the cut
+    // falls inside the `é`, so the name is no text.
+    let cut = |to: &std::path::Path, under: &str| {
+        let dir = f.root.join(under);
+        std::fs::create_dir_all(&dir).unwrap();
+        let link = dir.join("fourteen-bytesé");
+        std::os::unix::fs::symlink(to, &link).unwrap();
+        link.to_str().unwrap().to_string()
+    };
+    let exe = std::env::current_exe().unwrap();
+    let me_too = exe.to_str().unwrap().to_string();
+    let mut far = shells(300);
+    far.push(me_too.clone());
+    let named = vec![
+        cut("/bin/sh".as_ref(), "above"),
+        "-c".into(),
+        r#""$@"; exit $?"#.into(),
+        "sh".into(),
+        me_too,
+    ];
+    let lines = [
+        ("300 shells between", far),
+        ("a name that is no text between", named),
+        (
+            "a name of its own that is no text",
+            vec![cut(&exe, "itself")],
+        ),
+    ];
+    let ask = |words: &[String]| {
+        let mut c = std::process::Command::new(&words[0]);
+        c.args(&words[1..]).args(APPROVER_HELPER);
+        c.env(APPROVER, "approver").env("DERM_SOCKET_AT", &f.socket);
+        let out = c.output().unwrap();
+        let text = String::from_utf8_lossy(&out.stdout).into_owned();
+        // libtest prints "test <name> ... " before the test's own output.
+        let reply = text.lines().find_map(|l| l.split_once("APPROVER "));
+        let reply = reply.unwrap_or_else(|| panic!("{out:?}")).1;
+        let r: Value = serde_json::from_str(reply).unwrap();
+        r["error"].as_str().unwrap_or("taken").to_string()
+    };
+    assert_eq!(d.ask(run("run.start"))["ok"], true);
+    let during: Vec<_> = lines.iter().map(|(w, l)| (*w, ask(l))).collect();
+    assert_eq!(d.ask(run("run.stop"))["ok"], true);
+    let after: Vec<_> = lines.iter().map(|(w, l)| (*w, ask(l))).collect();
+    let all = |s: &str| -> Vec<(&str, String)> {
+        lines.iter().map(|(w, _)| (*w, s.to_string())).collect()
+    };
+    let refused = format!("approver refused: it runs inside chat chat-far (harness pid {me})");
+    assert_eq!((during, after), (all(&refused), all("taken")));
 }
 
 /// Lane K's request 3 (integration w2): computer use's controls are a

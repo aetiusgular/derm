@@ -1,4 +1,5 @@
 //! Executables written for tests, from a child process (rules case 154).
+//! And lines of programs to run one beneath ([`shells`], [`a_cut_name`]).
 //!
 //! A test thread that forks keeps a copy of every descriptor this process
 //! holds until its child execs (`O_CLOEXEC` closes it only there), and
@@ -52,6 +53,36 @@ pub fn copy_exec(from: &Path, to: &Path, mode: u32) {
         from.display(),
         to.display()
     );
+}
+
+/// The words that put a program beneath `n` shells. Each starts the next and
+/// waits for it, so the whole line ends when the program does.
+pub fn shells(n: u32) -> Vec<String> {
+    const LINE: &str = r#"n=$1; shift; if [ "$n" -gt 1 ]; then sh -c "$0" "$0" $((n - 1)) "$@"; else "$@"; fi; exit $?"#;
+    ["sh", "-c", LINE, LINE, &n.to_string()]
+        .map(String::from)
+        .into()
+}
+
+/// The words that put a program beneath one whose name is no text: Linux
+/// keeps 15 bytes of a program's name (`TASK_COMM_LEN`), and here the cut
+/// falls inside the `é`. `dir` takes the link to `sh` that has the name.
+#[cfg(unix)]
+pub fn a_cut_name(dir: &Path) -> Vec<String> {
+    let sh = dir.join("fourteen-bytesé");
+    if std::fs::symlink_metadata(&sh).is_err() {
+        std::os::unix::fs::symlink("/bin/sh", &sh).unwrap();
+    }
+    [sh.to_str().unwrap(), "-c", r#""$@"; exit $?"#, "sh"]
+        .map(String::from)
+        .into()
+}
+
+/// Held by a test while it has hundreds of processes, so that one test of a
+/// binary has them at a time.
+pub fn hundreds() -> std::sync::MutexGuard<'static, ()> {
+    static ONE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    ONE.lock().unwrap_or_else(|e| e.into_inner())
 }
 
 /// For a test whose own code under test writes an executable in this
