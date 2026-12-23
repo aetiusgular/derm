@@ -19,6 +19,11 @@
 //! the program from `proc_pidpath`. A pid can be reused once its process exits, so a pid
 //! read here names a process only while it runs; the daemon's check should
 //! use `SO_PEERPIDFD` (Linux 6.5) or the audit token's pid version instead.
+//!
+//! On Linux an agent account's chat may read the parent of a process outside
+//! it and not the path of its program, so there `derm_run_ancestor` goes by the
+//! command name the kernel keeps. On macOS it reads the path too (seen on
+//! 26.7.3 and 27.0.1, contract C12).
 
 use std::os::fd::AsRawFd;
 use std::os::unix::net::UnixStream;
@@ -138,33 +143,44 @@ pub fn ancestors(pid: u32) -> Vec<u32> {
 /// rename) starts other programs that last (a harness and its shells), so
 /// such an ancestor means `pid` runs inside a chat. A `tk run` chat left
 /// running counts: its agent must not answer derm's asks (rename review R2).
+///
+/// Every caller refuses or asks where there is one, and allows nothing more
+/// for it, so a name read where none was read before can only refuse more.
 pub fn derm_run_ancestor(pid: u32) -> Option<u32> {
     nearest_derm(ancestors(pid), &program, &command)
 }
 
-/// The command name the kernel keeps of a process. Not read yet.
-fn command(_pid: u32) -> Option<String> {
-    None
+/// The command name the kernel keeps of a process, on Linux: the last part of
+/// the path it was started by. Only an exec or the process itself sets it, so
+/// nothing beneath a `derm run` renames it. None is read on macOS, where a chat
+/// reads the path (contract C12).
+fn command(pid: u32) -> Option<String> {
+    #[cfg(target_os = "linux")]
+    {
+        os::command(pid)
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = pid;
+        None
+    }
 }
 
-/// The first of `line` that is a `derm`: by its program's path, as `program`
-/// gives it, or by its `command` name.
+/// The first of `line` that is a `derm`: by the path of its program where
+/// `program` gives one, and by its `command` name only where it gives none.
+/// The path decides alone because the command name can be another's: a script
+/// has its own there, and its interpreter's path.
 fn nearest_derm(
     line: Vec<u32>,
     program: &dyn Fn(u32) -> Option<PathBuf>,
-    _command: &dyn Fn(u32) -> Option<String>,
+    command: &dyn Fn(u32) -> Option<String>,
 ) -> Option<u32> {
-    line.into_iter().find(|p| {
-        program(*p)
-            .and_then(|path| {
-                path.file_name().map(|n| {
-                    matches!(
-                        n.to_string_lossy().trim_end_matches(" (deleted)"),
-                        "derm" | "tk"
-                    )
-                })
-            })
-            .unwrap_or(false)
+    let derm = |name: &str| matches!(name, "derm" | "tk");
+    line.into_iter().find(|p| match program(*p) {
+        Some(path) => path
+            .file_name()
+            .is_some_and(|n| derm(n.to_string_lossy().trim_end_matches(" (deleted)"))),
+        None => command(*p).is_some_and(|n| derm(&n)),
     })
 }
 
@@ -195,6 +211,17 @@ mod os {
 
     pub fn program(pid: u32) -> Option<PathBuf> {
         std::fs::read_link(format!("/proc/{pid}/exe")).ok()
+    }
+
+    /// `/proc/<pid>/comm` without its newline, read wherever `stat` is: the
+    /// file is 0644 with no check of its own (v6.18 `fs/proc/base.c:1750-1765,
+    /// 3337`). `exe` asks for ptrace's read access (`:1846-1854`), which is
+    /// refused on another user's process and on one outside the reader's
+    /// Landlock domain (`security/landlock/task.c:85-121`).
+    pub fn command(pid: u32) -> Option<String> {
+        let name = std::fs::read(format!("/proc/{pid}/comm")).ok()?;
+        let name = name.strip_suffix(b"\n").unwrap_or(&name);
+        Some(String::from_utf8_lossy(name).into_owned())
     }
 
     pub fn environ(pid: u32) -> Option<Vec<u8>> {
@@ -821,6 +848,45 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// The same by a run: the kernel names a script by its own file, and what
+    /// runs beneath a script of the person's named `derm` is no chat.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn beneath_a_script_named_derm_is_not_a_chat() {
+        use std::io::BufRead;
+        let dir = std::env::temp_dir().join(format!("derm-peer-script-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let script = dir.join("derm");
+        // Written by a child, so that no thread of this one that forks holds
+        // it open for writing when it is started (ETXTBSY).
+        let write = r#"printf '#!/bin/sh\nsleep 5 &\necho $!\nwait\n' > "$1" && chmod 755 "$1""#;
+        let st = std::process::Command::new("sh")
+            .args(["-c", write, "sh"])
+            .arg(&script)
+            .status()
+            .unwrap();
+        assert!(st.success(), "{st}");
+        let mut child = std::process::Command::new(&script)
+            .stdout(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut line = String::new();
+        std::io::BufReader::new(child.stdout.take().unwrap())
+            .read_line(&mut line)
+            .unwrap();
+        let below: u32 = line.trim().parse().unwrap();
+        let (name, path) = (command(child.id()), program(child.id()));
+        let found = derm_run_ancestor(below);
+        // SAFETY: SIGTERM to the sleep the script started.
+        unsafe { libc::kill(below as libc::pid_t, libc::SIGTERM) };
+        let _ = child.wait();
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(name.as_deref(), Some("derm"));
+        assert_ne!(path.unwrap().file_name().unwrap(), "derm");
+        assert_eq!(found, None);
     }
 
     /// The two processes of the test below, by [`LINE`]; without it, nothing.
