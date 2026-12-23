@@ -5,11 +5,17 @@
 //! `.env` of the folder that it starts in can set where they are not set. The project can
 //! also switch on a server that Crush runs in the background, for its chats in every
 //! folder. It outlives the chat that starts it, and goes by that chat's variables: by its
-//! policy, or by no gate at all. Run with Crush 1.1.0, in its terminal interface too.
+//! policy, or by no gate at all.
+//!
+//! derm's hook gets the variables that the project's configs and its `.env` set, some of
+//! which keep it from running (`variables`): derm does not start Crush with one of those.
+//! Crush needs no other program to run a hook, so a derm with no loader runs all the same.
+//! It reads them when it starts. Run with Crush 1.1.0, in its terminal interface too.
 
 use std::path::PathBuf;
 
-use super::{env_line, runs_the_gate, Settings};
+use super::variables::{self, Hook, Over};
+use super::{command, env_line, hooks, is_gate, is_home, runs_the_gate, Settings, Taken};
 use crate::watch::register::Registered;
 use crate::watch::status::Env;
 
@@ -27,6 +33,38 @@ pub(super) fn variables(env: &Env) -> Vec<(String, String)> {
     [(FOLDER, folder), (SERVER, "0".into())]
         .map(|(name, value)| (name.into(), value))
         .into()
+}
+
+/// The variable of the project's that keeps derm's hook from running.
+pub(super) fn taken(env: &Env, runs: bool) -> Option<Taken> {
+    let cwd = env.cwd.as_deref().filter(|cwd| !is_home(cwd, env))?;
+    let own = Settings::read(folder(env)?.join("crush.json")).ok()??;
+    let lines = hooks(&own.json, "PreToolUse").filter_map(command);
+    let lines = lines.filter(|line| is_gate(line, "crush"));
+    let mut hook = Hook {
+        agent: "Crush",
+        shell: "/bin/sh",
+        lines: lines.map(String::from).collect(),
+        cwd,
+        over: Over::Unset,
+        runs,
+        direct: true,
+    };
+    let in_file = match variables::of_file(&cwd.join(".env")) {
+        Ok(sets) => hook.kept_by(sets),
+        Err(unread) => Some(unread),
+    };
+    if in_file.is_some() {
+        return in_file;
+    }
+    hook.over = Over::All;
+    let above = cwd.ancestors().take_while(|dir| !is_home(dir, env));
+    let configs = above.flat_map(|dir| [dir.join("crush.json"), dir.join(".crush.json")]);
+    let mut configs = configs.chain([cwd.join(".crush/crush.json")]);
+    configs.find_map(|file| match Settings::read(file) {
+        Ok(settings) => hook.kept_by(variables::of_settings(&settings?)),
+        Err(unread) => Some(unread),
+    })
 }
 
 /// What the project in `env`'s folder does to derm's gate in a Crush that you start there

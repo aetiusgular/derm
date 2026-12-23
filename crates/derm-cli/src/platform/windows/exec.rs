@@ -463,7 +463,7 @@ pub fn wait(child: &mut Child) -> std::io::Result<ExitStatus> {
 const STATUS_CONTROL_C_EXIT: u32 = 0xC000_013A;
 
 /// Ends the chat whose agent is `child`, with every program of its job.
-pub fn end(child: u32, _grace: Duration) {
+pub fn end(child: u32) {
     with_job(child, |job| job.terminate(1));
 }
 

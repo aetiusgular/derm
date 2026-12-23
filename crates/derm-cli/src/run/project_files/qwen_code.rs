@@ -16,6 +16,9 @@
 //! hook at all for the call. No settings help against that, so derm does not start it
 //! beside such a hook of the project's, and ends a chat that one comes into.
 //!
+//! Its hooks get the variables of the project's environment file and settings, some of which
+//! keep derm's from running (`variables`). derm does not start it with one of those.
+//!
 //! Run with Qwen Code 0.31.0: a project that switches the hooks off, has a copy of your
 //! hook, names derm's among those that rest, sets each mode, moves each file, by its
 //! settings and by both of its environment files, and has hooks of every wrong shape. A
@@ -26,6 +29,7 @@ use std::path::{Path, PathBuf};
 
 use serde_json::Value;
 
+use super::variables::{self, Hook, Over};
 use super::{
     command, gates, hooks, in_env_file, is_home, is_on, members, no_hooks, no_text, Gate, Settings,
     Taken,
@@ -135,9 +139,38 @@ fn own_folder(env: &Env) -> Option<PathBuf> {
 pub(super) fn taken(env: &Env) -> Option<Taken> {
     match Theirs::read(env) {
         Ok(theirs) if theirs.gates(env).is_empty() => None,
-        Ok(_) => unmatched(env),
+        Ok(theirs) => unmatched(env).or_else(|| in_variables(env, &theirs, true)),
         Err(unread) => Some(unread),
     }
+}
+
+/// The variable of the project's that keeps derm's hook from running: from the environment
+/// file that Qwen Code reads, or from the project's settings. It starts the hook by `bash`.
+fn in_variables(env: &Env, theirs: &Theirs, runs: bool) -> Option<Taken> {
+    let cwd = env.cwd.as_deref().filter(|cwd| !is_home(cwd, env))?;
+    let mut files = variables::env_files(cwd, env, ".qwen").into_iter();
+    let in_file = files.find(|file| file.exists());
+    let in_file = match in_file.map(|file| variables::of_file(&file)).transpose() {
+        Ok(sets) => sets,
+        Err(unread) => return Some(unread),
+    };
+    let settings = Settings::read(project_settings(cwd)).ok().flatten();
+    let in_settings = settings.map(|settings| variables::of_settings(&settings));
+    let gates = theirs.gates(env);
+    let lines = gates
+        .iter()
+        .filter_map(|gate| gate.hook.get("command")?.as_str());
+    let hook = Hook {
+        agent: "Qwen Code",
+        shell: "bash",
+        lines: lines.map(String::from).collect(),
+        cwd,
+        over: Over::Unset,
+        runs,
+        direct: false,
+    };
+    let mut all = in_file.into_iter().chain(in_settings);
+    all.find_map(|sets| hook.kept_by(sets))
 }
 
 /// The files of the project that can take derm's gate away while a chat runs.
@@ -227,7 +260,8 @@ pub(super) fn here(env: &Env) -> Option<Registered> {
         return None;
     }
     let and = "in a Qwen Code that you start here yourself, and derm run qwen-code holds it on";
-    if let Some(taken) = unmatched(env) {
+    let taken = unmatched(env).or_else(|| in_variables(env, &theirs, false));
+    if let Some(taken) = taken {
         let and = "; derm run qwen-code does not start here";
         return Some(super::said(taken, and));
     }

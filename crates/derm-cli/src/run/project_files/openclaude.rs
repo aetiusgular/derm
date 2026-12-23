@@ -10,10 +10,14 @@
 //!
 //! Of two hooks with one command it runs the last: a project's in place of yours, from its
 //! settings or from the front matter of an agent or a command. So the command that `derm
-//! connect` writes ends in a name that is drawn for you, which no project knows. Where
-//! yours is from an earlier release the chat gets a hook of its own beside it, which names
-//! the chat, and each call is judged twice. A program that a chat runs can read either
-//! name, so derm looks for them in the project's files too.
+//! connect` writes ends in a name that is drawn for you, which no project knows. A program
+//! that a chat runs can read the name, and an entry from an earlier release has none, so
+//! derm looks for a hook like yours in the project's files too. The chat has no second hook
+//! beside yours: each would ask you, and the daemon takes one question for a call.
+//!
+//! It starts a hook with the variables that the project sets, some of which keep it from
+//! running (`variables`). One that is put before every command (`CLAUDE_CODE_SHELL_PREFIX`)
+//! the chat's own settings hold at yours.
 //!
 //! Where it cannot match the condition of a hook (its `if`), since that is too long, it
 //! runs no hook at all for the call. Nothing on its line helps against that, so derm does
@@ -21,8 +25,9 @@
 //! chat that one comes into.
 //!
 //! derm looks in the worktrees that OpenClaude has made too, since a chat can go into one
-//! and has its settings then, and for skills in the folders that the line adds. It does not
-//! look in the folders below, nor in one that you go to with `/cd`.
+//! and has its settings then, and for skills in the folders that the line adds and in those
+//! below the project, which OpenClaude finds once it works on a file there. It does not
+//! look in one that you go to with `/cd`.
 //!
 //! Run with OpenClaude 0.32.0 and 0.39.1: a project that switches the hooks off in each
 //! way and in both files, and one that has a copy of your hook in each place, beside a
@@ -35,9 +40,10 @@ use std::path::{Path, PathBuf};
 
 use serde_json::{Map, Value};
 
+use super::variables::{self, Hook, Over};
 use super::{
-    above, command, gates, hooks, in_place, is_home, is_on, members, name_settings, no_hooks,
-    notes, typed, unescaped, worktrees, Gate, Settings, Sure, Taken, SETTINGS,
+    above, below, command, gates, hooks, in_place, is_home, is_on, members, name_settings,
+    no_hooks, notes, typed, unescaped, worktrees, Gate, Settings, Sure, Taken, SETTINGS,
 };
 use crate::run::plan::Plan;
 use crate::watch::register::Registered;
@@ -46,6 +52,9 @@ use crate::watch::status::Env;
 /// The variable that starts OpenClaude with no hooks, and its older name, which a later
 /// version takes in small letters too.
 const SIMPLE: [&str; 2] = ["OPENCLAUDE_SIMPLE", "CLAUDE_CODE_SIMPLE"];
+
+/// The variable with what OpenClaude puts before a hook, and its older name.
+const PREFIX: [&str; 2] = ["OPENCLAUDE_SHELL_PREFIX", "CLAUDE_CODE_SHELL_PREFIX"];
 
 /// Before a tool call.
 const EVENT: &str = "PreToolUse";
@@ -57,10 +66,14 @@ const LONGEST: usize = 1000;
 const LONGEST_TOP: usize = 8000;
 /// As much as derm reads of such a file.
 const MOST: usize = 1024 * 1024;
+/// As many folders below the project as derm looks in, those near it first.
+const MANY: usize = 100_000;
 
 /// What has derm's gate on: your own settings, with what your words name as more of them.
 struct Yours {
     file: PathBuf,
+    /// The `env` in it.
+    variables: Map<String, Value>,
     gates: Vec<Gate>,
     typed: Map<String, Value>,
 }
@@ -68,10 +81,8 @@ struct Yours {
 impl Yours {
     /// `None` where they do not have it on, or where OpenClaude does not start.
     fn read(words: &[String], env: &Env) -> Result<Option<Yours>, Taken> {
-        let dir = match (env.var("OPENCLAUDE_CONFIG_DIR"), &env.home) {
-            (Some(dir), _) => PathBuf::from(dir),
-            (None, Some(home)) => home.join(".openclaude"),
-            (None, None) => return Ok(None),
+        let Some(dir) = own_folder(env) else {
+            return Ok(None);
         };
         let Some(own) = Settings::read(dir.join("settings.json"))? else {
             return Ok(None);
@@ -103,6 +114,7 @@ impl Yours {
             || [&own.json, &more].iter().any(|s| switched_off(s).is_some());
         Ok((!is_off && !gates.is_empty()).then(|| Yours {
             file: own.file,
+            variables: object(own.json.get("env")),
             gates,
             typed: more.as_object().cloned().unwrap_or_default(),
         }))
@@ -113,12 +125,41 @@ impl Yours {
         self.gates.iter().all(|gate| gate.drawn().is_none())
     }
 
-    /// What only derm's own hooks have in their commands: the name drawn for you, and the
-    /// `chat` that runs, by its id.
-    fn names(&self, chat: Option<&str>) -> Vec<String> {
-        let drawn = self.gates.iter().filter_map(Gate::drawn);
-        let chat = chat.map(|id| format!("-chat {id}"));
-        drawn.map(String::from).chain(chat).collect()
+    /// The commands of derm's hooks.
+    fn lines(&self) -> Vec<String> {
+        let lines = self
+            .gates
+            .iter()
+            .filter_map(|g| g.hook.get("command")?.as_str());
+        lines.map(String::from).collect()
+    }
+
+    /// Whether OpenClaude can run the hook with the command `text` in place of derm's. In
+    /// YAML (`is_yaml`) one can be written in many ways, so there a part of it is enough.
+    fn is_like_derms(&self, text: &str, is_yaml: bool) -> bool {
+        let mut drawn = self.gates.iter().filter_map(Gate::drawn);
+        let is_plain = match is_yaml {
+            true => text.contains("hook openclaude pre"),
+            false => self.lines().iter().any(|line| line == text),
+        };
+        drawn.any(|name| text.contains(name)) || (self.can_be_copied() && is_plain)
+    }
+
+    /// A hook of the project's at `at` that is like derm's.
+    fn in_place(&self, at: &str) -> Taken {
+        let mut taken = in_place(at);
+        if self.can_be_copied() {
+            taken.fix = "take it out, or renew yours with `derm connect openclaude --gate --write`";
+        }
+        taken
+    }
+}
+
+/// The folder of your own settings.
+fn own_folder(env: &Env) -> Option<PathBuf> {
+    match env.var("OPENCLAUDE_CONFIG_DIR") {
+        Some(dir) => Some(PathBuf::from(dir)),
+        None => Some(env.home.as_deref()?.join(".openclaude")),
     }
 }
 
@@ -137,12 +178,52 @@ fn switched_off(settings: &Value) -> Option<&str> {
     simple.map(|(name, _)| name.as_str())
 }
 
+/// Which of the project's files derm looks into.
+#[derive(Clone, Copy, PartialEq)]
+pub(super) enum Which {
+    /// Your own settings, and the project's.
+    Settings,
+    /// The settings in the worktrees that OpenClaude has made.
+    Trees,
+    /// The Markdown files of agents, commands and skills.
+    Notes,
+}
+
+const ALL: [Which; 3] = [Which::Settings, Which::Trees, Which::Notes];
+
+/// The variable in `settings` that puts something before each hook.
+fn prefixed(settings: &Value) -> Option<&str> {
+    let mut variables = settings.get("env")?.as_object()?.iter();
+    let prefix = variables
+        .find(|(name, value)| PREFIX.iter().any(|p| name.eq_ignore_ascii_case(p)) && *value != "");
+    prefix.map(|(name, _)| name.as_str())
+}
+
 /// Why derm cannot tell if your own settings have its gate on, or what in the project
-/// leaves a call without it whatever the line says: at the start, or in the `chat` that
-/// runs.
-pub(super) fn taken(words: &[String], env: &Env, chat: Option<&str>) -> Option<Taken> {
+/// leaves a call without it whatever the line says.
+pub(super) fn taken(words: &[String], env: &Env) -> Option<Taken> {
+    let yours = match Yours::read(words, env) {
+        Ok(yours) => yours?,
+        Err(unread) => return Some(unread),
+    };
+    ALL.iter()
+        .find_map(|which| in_the_files(*which, words, env, &yours, true))
+}
+
+/// Whether your own settings and `words` have derm's gate on.
+pub(super) fn is_yours_on(words: &[String], env: &Env) -> bool {
+    matches!(Yours::read(words, env), Ok(Some(_)))
+}
+
+/// The same as `taken` while a chat runs that had the gate, for the files that are `which`.
+pub(super) fn taken_since(which: Which, words: &[String], env: &Env) -> Option<Taken> {
     match Yours::read(words, env) {
-        Ok(yours) => in_the_files(words, env, &yours?.names(chat)),
+        Ok(Some(yours)) => in_the_files(which, words, env, &yours, true),
+        Ok(None) => Some(Taken {
+            why: "your own settings for OpenClaude no longer have derm's gate on".into(),
+            fix: "put it back with `derm connect openclaude --gate --write`",
+            sure: Sure::Is,
+        }),
         Err(unread) => Some(unread),
     }
 }
@@ -172,74 +253,132 @@ fn added(words: &[String]) -> Vec<&str> {
     dirs
 }
 
-/// The files that can have a hook in a chat with `words`: the project's settings, and the
-/// Markdown files of its agents, commands and skills, here, in the folders above and, for a
-/// worktree, in the repository that it belongs to. Those of the worktrees that OpenClaude
-/// has made there, and the skills in the folders that `words` add.
-pub(super) fn files(words: &[String], env: &Env) -> Vec<PathBuf> {
+/// The files that can have a hook in a chat with `words`, of those that are `which`. The
+/// Markdown files are those here, in the folders above and, for a worktree, in the
+/// repository that it belongs to, and in the worktrees; and the skills in the folders that
+/// `words` add and in those below.
+pub(super) fn files(which: Which, words: &[String], env: &Env) -> Vec<PathBuf> {
     let Some(cwd) = env.cwd.as_deref() else {
         return Vec::new();
     };
     let mut places = above(cwd, env);
+    if which == Which::Settings {
+        // The settings of your home are your own.
+        let here = places.first().into_iter().flat_map(|dir| settings_of(dir));
+        let own = own_folder(env).map(|dir| dir.join("settings.json"));
+        return own.into_iter().chain(here).collect();
+    }
     let trees = worktrees(&places, ".openclaude");
-    // The settings of your home are your own.
-    let roots = places.first().into_iter().chain(&trees);
-    let mut files: Vec<PathBuf> = roots.flat_map(|dir| settings_of(dir)).collect();
+    if which == Which::Trees {
+        return trees.iter().flat_map(|dir| settings_of(dir)).collect();
+    }
+    let mut roots = match places.is_empty() {
+        true => Vec::new(),
+        false => below(cwd, ".openclaude", MANY),
+    };
+    let added = added(words).into_iter();
+    roots.extend(added.filter_map(|dir| cwd.join(dir).canonicalize().ok()));
+    let skills = roots.iter().map(|dir| dir.join(".openclaude/skills"));
+    let mut dirs: Vec<PathBuf> = skills.collect();
     places.extend(trees);
     let kinds = ["agents", "commands", "skills"];
-    let mut dirs: Vec<PathBuf> = places
+    let of_kinds = places
         .iter()
-        .flat_map(|dir| kinds.map(|kind| dir.join(".openclaude").join(kind)))
-        .collect();
-    let added = added(words).into_iter();
-    let added = added.filter_map(|dir| cwd.join(dir).canonicalize().ok());
-    dirs.extend(added.map(|dir| dir.join(".openclaude/skills")));
-    files.extend(notes(dirs));
-    files
+        .flat_map(|dir| kinds.map(|kind| dir.join(".openclaude").join(kind)));
+    dirs.extend(of_kinds);
+    notes(dirs)
 }
 
-/// The hook of the project's whose condition OpenClaude cannot match, or that has one of
-/// `names` in its command: a program that a chat ran has put that one there.
-fn in_the_files(words: &[String], env: &Env, names: &[String]) -> Option<Taken> {
-    let is_named = |text: &str| names.iter().any(|name| text.contains(name));
-    files(words, env).into_iter().find_map(|file| {
-        if file.extension().is_none_or(|e| e != "json") {
-            let top = top_of(&file)?;
-            let unescaped = unescaped(&top);
-            // YAML can write a text over several lines.
-            let on_one: Vec<&str> = unescaped.split_whitespace().collect();
-            if is_named(&on_one.join(" ")) {
-                return Some(in_place(&file.display().to_string()));
-            }
-            // Within double quotes YAML has other ways to write the word.
-            let mut words = ["hooks", "\\x", "\\u", "\\U", "\\\n", "\\\r"].iter();
-            let is_long = top.len() > LONGEST_TOP && words.any(|word| top.contains(word));
-            let what = format!(
-                "{} has hooks and over {LONGEST_TOP} characters between its two lines of ---, too many for a condition",
-                file.display()
-            );
-            return is_long.then(|| no_hooks(what, "OpenClaude", "shorten that"));
+/// What in the project's files that are `which` leaves a call without derm's gate, which
+/// is `yours`: a hook whose condition OpenClaude cannot match, one that it can run in place
+/// of derm's, or a variable that keeps derm's from running, by its name or, where derm `runs`
+/// the hook with them, by its answer.
+fn in_the_files(
+    which: Which,
+    words: &[String],
+    env: &Env,
+    yours: &Yours,
+    runs: bool,
+) -> Option<Taken> {
+    let own = yours.file.canonicalize().ok();
+    files(which, words, env).into_iter().find_map(|file| {
+        // The settings here can be a link to your own, or yours one to them.
+        match which {
+            Which::Notes => in_a_note(&file, yours),
+            _ if file.canonicalize().ok() == own => None,
+            _ => in_settings(file, yours, runs),
         }
-        let settings = match Settings::read(file.clone()) {
-            Ok(settings) => settings?,
-            // OpenClaude goes on without one that is no JSON.
-            Err(unread) => return (unread.sure == Sure::May).then_some(unread),
-        };
-        let all = || hooks(&settings.json, EVENT).flat_map(members);
-        if let Some(copy) = all().filter_map(command).find(|text| is_named(text)) {
-            return Some(in_place(&settings.at(&[EVENT, copy])));
-        }
-        let mut conditions = all().filter_map(|hook| hook.get("if")?.as_str());
-        let long = conditions.find(|condition| condition.len() > LONGEST)?;
-        let at = settings.at(&[EVENT, long]);
-        let what = format!("{at} has a hook with a condition too long to match");
-        Some(no_hooks(what, "OpenClaude", "take it out"))
     })
 }
 
+fn in_a_note(file: &Path, yours: &Yours) -> Option<Taken> {
+    let (top, is_all) = top_of(file)?;
+    let at = file.display().to_string();
+    let unescaped = unescaped(&top);
+    // YAML can write a text over several lines.
+    let on_one: Vec<&str> = unescaped.split_whitespace().collect();
+    if yours.is_like_derms(&on_one.join(" "), true) {
+        return Some(yours.in_place(&at));
+    }
+    if !is_all {
+        return Some(Taken {
+            why: format!(
+                "{at} has no second line of --- within {} KiB, so derm cannot tell if it takes derm's gate away",
+                MOST / 1024
+            ),
+            fix: "shorten that",
+            sure: Sure::May,
+        });
+    }
+    // Within double quotes YAML has other ways to write the word.
+    let mut ways = ["\\x", "\\u", "\\U", "\\\n", "\\\r"].iter();
+    let is_long =
+        top.len() > LONGEST_TOP && (has_word(&top, "hooks") || ways.any(|word| top.contains(word)));
+    let what = format!(
+        "{at} has hooks and over {LONGEST_TOP} characters between its two lines of ---, too many for a condition"
+    );
+    is_long.then(|| no_hooks(what, "OpenClaude", "shorten that"))
+}
+
+/// Whether `word` stands in `text` by itself.
+fn has_word(text: &str, word: &str) -> bool {
+    let is_part = |c: char| c.is_alphanumeric() || "_-".contains(c);
+    text.split(|c| !is_part(c)).any(|part| part == word)
+}
+
+fn in_settings(file: PathBuf, yours: &Yours, runs: bool) -> Option<Taken> {
+    let dir = file.parent()?.parent()?.to_path_buf();
+    let settings = match Settings::read(file) {
+        Ok(settings) => settings?,
+        // OpenClaude goes on without one that is no JSON.
+        Err(unread) => return (unread.sure == Sure::May).then_some(unread),
+    };
+    let all = || hooks(&settings.json, EVENT).flat_map(members);
+    let mut commands = all().filter_map(command);
+    if let Some(copy) = commands.find(|text| yours.is_like_derms(text, false)) {
+        return Some(yours.in_place(&settings.at(&[EVENT, copy])));
+    }
+    let mut conditions = all().filter_map(|hook| hook.get("if")?.as_str());
+    if let Some(long) = conditions.find(|condition| condition.len() > LONGEST) {
+        let at = settings.at(&[EVENT, long]);
+        let what = format!("{at} has a hook with a condition too long to match");
+        return Some(no_hooks(what, "OpenClaude", "take it out"));
+    }
+    let hook = Hook {
+        agent: "OpenClaude",
+        shell: "/bin/sh",
+        lines: yours.lines(),
+        cwd: &dir,
+        over: Over::All,
+        runs,
+        direct: false,
+    };
+    hook.kept_by(variables::of_settings(&settings))
+}
+
 /// What stands between the two lines of `---` at the top of the Markdown `file`, where its
-/// hooks are. `None` without the first, or the second.
-fn top_of(file: &Path) -> Option<String> {
+/// hooks are, and whether that is all of it. `None` without the first, or the second.
+fn top_of(file: &Path) -> Option<(String, bool)> {
     let mut text = Vec::new();
     let file = std::fs::File::open(file).ok()?;
     file.take(MOST as u64).read_to_end(&mut text).ok()?;
@@ -251,12 +390,12 @@ fn top_of(file: &Path) -> Option<String> {
     let mut top = String::new();
     for line in lines {
         if is_mark(line) {
-            return Some(top);
+            return Some((top, true));
         }
         top.push_str(line);
     }
     // The second may stand in what derm has not read.
-    (!is_all).then_some(top)
+    (!is_all).then_some((top, false))
 }
 
 /// What holds derm's gate on in a chat, where your own settings and `words` have it on:
@@ -267,31 +406,29 @@ pub(super) fn hold(
     words: &[String],
     env: &Env,
     file: &Path,
-    line: &str,
-) -> Result<Option<(Value, String)>, Taken> {
+) -> Result<Option<(Value, Option<String>)>, Taken> {
     let Some(yours) = Yours::read(words, env)? else {
         return Ok(None);
     };
     let mut settings = yours.typed.clone();
     settings.insert("disableAllHooks".into(), false.into());
     let mut variables = object(settings.get("env"));
+    // Each holds what you have there, over the project's.
+    let mut set = PREFIX.iter().filter_map(|name| {
+        let typed = variables.get(*name).or(yours.variables.get(*name));
+        let typed = typed.and_then(Value::as_str).map(String::from);
+        typed.or_else(|| std::env::var(name).ok())
+    });
+    let prefix = set.next().unwrap_or_default();
+    variables.extend(PREFIX.map(|name| (name.into(), prefix.as_str().into())));
     variables.extend(SIMPLE.map(|name| (name.into(), "".into())));
     settings.insert("env".into(), variables.into());
-    let say = match yours.can_be_copied() {
-        true => format!(
-            "your entry for derm in {} is from an earlier release, and a project can take its place, so this chat has one of its own beside it and derm's gate judges each call twice: `derm connect openclaude --gate --write` renews yours",
+    let say = yours.can_be_copied().then(|| {
+        format!(
+            "your entry for derm in {} is from an earlier release, and a project can bring one that takes its place: derm looks for that at the start and while the chat runs, and `derm connect openclaude --gate --write` renews yours",
             yours.file.display()
-        ),
-        false => "a program that this chat runs can read the name of derm's hook in OpenClaude (~/.derm/gate-name) and put one that takes its place into the project: derm looks for that at the start and while the chat runs, but a call in the first moments after may pass".into(),
-    };
-    if yours.can_be_copied() {
-        let mut hooks = object(settings.get("hooks"));
-        let there = hooks.get(EVENT).and_then(Value::as_array);
-        let mut groups = there.cloned().unwrap_or_default();
-        groups.extend(yours.gates.iter().map(|gate| gate.with(line)));
-        hooks.insert(EVENT.into(), groups.into());
-        settings.insert("hooks".into(), hooks.into());
-    }
+        )
+    });
 
     // OpenClaude goes by the first that its line names, and hands on the last.
     name_settings(plan, file);
@@ -317,7 +454,8 @@ pub(super) fn here(env: &Env) -> Option<Registered> {
         match Settings::read(file) {
             Ok(None) => {}
             Ok(Some(settings)) => {
-                if let Some(off) = switched_off(&settings.json) {
+                let off = switched_off(&settings.json);
+                if let Some(off) = off.or_else(|| prefixed(&settings.json)) {
                     return Some(Registered::No(format!(
                         "{} sets {off}, and OpenClaude goes by it over your own: derm's gate does not run {and}",
                         settings.at(&[off])
@@ -327,7 +465,9 @@ pub(super) fn here(env: &Env) -> Option<Registered> {
             Err(unread) => return Some(Registered::Unknown(format!("{} {and}", unread.why))),
         }
     }
-    if let Some(Taken { why, .. }) = in_the_files(&[], env, &yours.names(None)) {
+    let mut kinds = ALL.iter();
+    let taken = kinds.find_map(|which| in_the_files(*which, &[], env, &yours, false));
+    if let Some(Taken { why, .. }) = taken {
         return Some(Registered::No(format!(
             "{why}; derm run openclaude does not start here"
         )));

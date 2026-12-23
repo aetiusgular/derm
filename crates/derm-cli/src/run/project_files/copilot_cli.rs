@@ -15,8 +15,6 @@ use serde_json::Value;
 
 use super::codex::layer_dirs;
 use super::{entries, has_the_gate, is_home, Settings, Sure, Taken};
-use crate::project::worktree_common;
-use crate::watch::register::read;
 use crate::watch::status::Env;
 
 /// A later one counts over an earlier one.
@@ -47,19 +45,34 @@ pub(super) fn off_before(words: &[String], env: &Env) -> Vec<PathBuf> {
     trees
 }
 
-/// What in the project switches them off while a chat runs, which can go into any other
-/// worktree than those of `before`.
-pub(super) fn taken_since(before: &[PathBuf], env: &Env) -> Option<Taken> {
-    let mut trees = other_trees(env);
-    trees.retain(|tree| !before.contains(tree));
-    off(env, trees)
+/// What in the project itself switches them off.
+pub(super) fn taken_here(env: &Env) -> Option<Taken> {
+    off(env, Vec::new())
 }
 
-/// The files of the project that can switch the hooks off in a chat.
+/// What in its other worktrees switches them off while a chat runs, which can go into any
+/// than those of `before`.
+pub(super) fn taken_since(before: &[PathBuf], env: &Env) -> Option<Taken> {
+    if !is_yours_on(env) {
+        return None;
+    }
+    let mut trees = other_trees(env);
+    trees.retain(|tree| !before.contains(tree));
+    trees.iter().find_map(|tree| off_in(tree))
+}
+
+/// The files of the project itself that can switch the hooks off in a chat.
 pub(super) fn files(env: &Env) -> Vec<PathBuf> {
-    let roots = root(env).into_iter().chain(other_trees(env));
-    roots
-        .flat_map(|root| FILES.map(|file| root.join(file)))
+    let root = root(env).into_iter();
+    root.flat_map(|root| FILES.map(|file| root.join(file)))
+        .collect()
+}
+
+/// Those of its other worktrees.
+pub(super) fn files_of_others(env: &Env) -> Vec<PathBuf> {
+    let trees = other_trees(env).into_iter();
+    trees
+        .flat_map(|tree| FILES.map(|file| tree.join(file)))
         .collect()
 }
 
@@ -83,20 +96,10 @@ fn root(env: &Env) -> Option<PathBuf> {
     (!is_home(&root, env)).then_some(root)
 }
 
-/// The other worktrees of the repository as git lists them, since a setting
+/// The other worktrees of the repository, wherever they are: a setting
 /// (`worktreePathTemplate`) says where Copilot CLI makes one.
 fn other_trees(env: &Env) -> Vec<PathBuf> {
-    let Some(root) = root(env) else {
-        return Vec::new();
-    };
-    let git = worktree_common(&root).unwrap_or_else(|| root.join(".git"));
-    let listed = entries(&git.join("worktrees")).into_iter();
-    let trees = listed.filter_map(|dir| {
-        // It names the `.git` of the worktree.
-        let link = read(&dir.join("gitdir")).ok()??;
-        dir.join(link.trim()).parent().map(Path::to_path_buf)
-    });
-    trees.filter(|tree| *tree != root).collect()
+    root(env).map_or(Vec::new(), |root| super::other_trees(&root))
 }
 
 /// What in the project whose root is `root` switches the hooks off.

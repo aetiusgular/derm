@@ -6,17 +6,49 @@
 //! Of two hooks with one command Claude Code runs the last: the project's, and after that
 //! one in the front matter of the project's agent that is at work. Run with Claude Code
 //! 2.1.356.
+//!
+//! The hook gets the variables that the project's settings set. derm's plugin starts it by
+//! `/bin/sh`, which some of them keep from running (`variables`). In a chat of `derm run`
+//! Claude Code starts derm itself, so there derm looks for them where it has a loader too.
 
 use std::path::PathBuf;
 
 use serde_json::{json, Value};
 
+use super::variables::{self, Hook, Over};
 use super::{
-    above, command, hooks, in_place, is_home, members, notes, read, stands_in, unescaped, Settings,
-    Taken,
+    above, command, hooks, in_place, is_home, members, notes, read, same_command, stands_in,
+    unescaped, Settings, Taken,
 };
 use crate::watch::register::settings_gate;
 use crate::watch::status::Env;
+
+/// The project's settings, unless they are your own.
+pub(super) fn files(env: &Env) -> Vec<PathBuf> {
+    let cwd = env.cwd.iter().filter(|cwd| !is_home(cwd, env));
+    let dirs = cwd.map(|cwd| cwd.join(".claude"));
+    dirs.flat_map(|dir| ["settings.json", "settings.local.json"].map(|name| dir.join(name)))
+        .collect()
+}
+
+/// The variable of the project's that keeps derm's hook from running, where Claude Code
+/// starts derm by itself (`direct`) or by a shell.
+pub(super) fn in_variables(env: &Env, direct: bool) -> Option<Taken> {
+    let hook = Hook {
+        agent: "Claude Code",
+        shell: "/bin/sh",
+        lines: Vec::new(),
+        cwd: env.cwd.as_deref()?,
+        over: Over::All,
+        runs: false,
+        direct,
+    };
+    let mut files = files(env).into_iter();
+    files.find_map(|file| {
+        let settings = Settings::read(file).ok()??;
+        hook.kept_by(variables::of_settings(&settings))
+    })
+}
 
 pub(super) fn taken(env: &Env) -> Option<Taken> {
     let cwd = env.cwd.as_deref()?;
@@ -37,7 +69,11 @@ pub(super) fn taken(env: &Env) -> Option<Taken> {
     let mut files = ["settings.json", "settings.local.json"].iter();
     let in_settings = files.find_map(
         |name| match Settings::read(cwd.join(".claude").join(name)) {
-            Ok(settings) => stands_in(&settings?, "PreToolUse", &yours, |a, b| a == b),
+            Ok(settings) => {
+                let same =
+                    |a: &Value, b: &Value| same_command(a, b) && a.get("args") == b.get("args");
+                stands_in(&settings?, "PreToolUse", &yours, same)
+            }
             Err(unread) => Some(unread),
         },
     );

@@ -195,11 +195,15 @@ pub fn wait(child: &mut Child) -> std::io::Result<ExitStatus> {
     }
 }
 
-/// Ends the chat whose agent is `child`, this process's own: it and every program below it
-/// are told to, and are ended after `grace`. An agent may be a small program that starts the
-/// real one, which goes on when that small one has ended.
-pub fn end(child: u32, grace: Duration) {
-    use derm_core::peer::{ancestors, start_time};
+/// Ends the chat whose agent is `child`, this process's own, with every program below it.
+/// An agent may be a small program that starts the real one, which goes on when that small
+/// one has ended.
+///
+/// They get no time to end by themselves, and derm's own programs go last, once the rest is
+/// gone. To an agent that goes on, a hook of derm's that ends is one without an answer, and
+/// it may then run the call that waited for it.
+pub fn end(child: u32) {
+    use derm_core::peer::{ancestors, program, start_time};
     let uid = derm_core::platform::real_user();
     let running = || {
         let all = derm_core::kinfo::processes_of(uid);
@@ -214,29 +218,28 @@ pub fn end(child: u32, grace: Duration) {
     let is_below = |pid: &&u32| **pid == child || ancestors(**pid).contains(&child);
     let chat: Vec<_> = running().iter().filter(is_below).map(named).collect();
     let is_one = |pid: &u32| chat.contains(&named(pid));
-    let send = |signal| {
-        let mut left = running();
-        left.retain(|pid| is_one(pid) || ancestors(*pid).iter().any(is_one));
-        for pid in &left {
-            // SAFETY: a signal, or 0 for none, to a program whose id was just read.
-            unsafe { libc::kill(*pid as libc::pid_t, signal) };
-        }
-        !left.is_empty()
+    let is_derms = |pid: &u32| {
+        let name = program(*pid).and_then(|p| Some(p.file_name()?.to_owned()));
+        // The system adds a word where the file has been replaced since.
+        name.is_some_and(|name| name.to_string_lossy().split(' ').next() == Some("derm"))
     };
-    send(libc::SIGTERM);
-    let start = std::time::Instant::now();
-    while start.elapsed() < grace {
-        if !send(0) {
-            return;
+    for derms_too in [false, true] {
+        // What one of them starts meanwhile is there the next time.
+        for _ in 0..50 {
+            let mut left = running();
+            left.retain(|pid| is_one(pid) || ancestors(*pid).iter().any(is_one));
+            left.retain(|pid| derms_too || !is_derms(pid));
+            if left.is_empty() {
+                break;
+            }
+            // The agent before the shell that it runs a hook by.
+            left.sort_by_key(|pid| ancestors(*pid).len());
+            for pid in left {
+                // SAFETY: a signal to a program whose id was just read.
+                unsafe { libc::kill(pid as libc::pid_t, libc::SIGKILL) };
+            }
+            std::thread::sleep(Duration::from_millis(20));
         }
-        std::thread::sleep(Duration::from_millis(50));
-    }
-    // What one of them starts meanwhile is there the next time.
-    for _ in 0..50 {
-        if !send(libc::SIGKILL) {
-            return;
-        }
-        std::thread::sleep(Duration::from_millis(20));
     }
 }
 

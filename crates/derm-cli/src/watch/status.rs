@@ -171,6 +171,7 @@ pub fn render_signin(v: &Value) -> String {
 }
 
 /// What `derm status` reads from the machine. Tests build their own.
+#[derive(Clone)]
 pub struct Env {
     pub home: Option<PathBuf>,
     pub path: String,

@@ -1826,17 +1826,15 @@ fn run_io(argv: &[String], env: &RunEnv, filter: Option<StdioFilter>) -> Result<
         None
     };
 
+    #[cfg(target_os = "linux")]
+    let on_account = account.is_some();
+    #[cfg(target_os = "macos")]
+    let on_account = mac_account.is_some();
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    let on_account = false;
     // The gate that your own settings have on, which a project's files can switch
     // off. An agent account's chat goes by the line that derm gives it.
-    let gate_is_yours = {
-        #[cfg(target_os = "linux")]
-        let on_account = account.is_some();
-        #[cfg(target_os = "macos")]
-        let on_account = mac_account.is_some();
-        #[cfg(not(any(target_os = "linux", target_os = "macos")))]
-        let on_account = false;
-        !on_account && a.boundary != Boundary::Sbx
-    };
+    let gate_is_yours = !on_account && a.boundary != Boundary::Sbx;
     let acp = filter.is_some();
     if gate_is_yours {
         project_files::refusal(&a, Path::new(&cwd), acp).map_err(|e| (2, e))?;
@@ -2589,8 +2587,11 @@ fn run_io(argv: &[String], env: &RunEnv, filter: Option<StdioFilter>) -> Result<
             .map_err(|e| (1, format!("{}: {e}", route.display())))?;
         cleanup.files.push(route);
     }
-    // derm's hooks on Codex's line run this derm. Any other gate looks for one.
-    if a.boundary != Boundary::Sbx && !user::codex_gate::on_line(&p.args) {
+    // derm's hooks on Codex's line run this derm, and an account's Codex always has them
+    // there, from further down on. Any other gate looks for a derm.
+    let on_the_line =
+        user::codex_gate::on_line(&p.args) || (on_account && a.harness.id == "codex" && !a.ungated);
+    if a.boundary != Boundary::Sbx && !on_the_line {
         if let Some(why) = crate::connect::gate::another_derm(a.harness.id, Path::new(&home)) {
             eprintln!("derm run: {why}");
         }
@@ -3183,7 +3184,7 @@ fn run_io(argv: &[String], env: &RunEnv, filter: Option<StdioFilter>) -> Result<
         _ => None,
     };
     let watch = match gate_is_yours {
-        true => project_files::watch::Watch::start(&a, Path::new(&cwd), acp, &chat, pid),
+        true => project_files::watch::Watch::start(&a, Path::new(&cwd), acp, pid),
         false => None,
     };
     #[cfg(unix)]

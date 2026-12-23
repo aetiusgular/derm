@@ -12,7 +12,7 @@
 //! An agent account's chat goes by the line that derm gives it, and under sbx the kit
 //! registers the gate in the VM.
 
-use std::collections::HashSet;
+use std::collections::{HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 
 use serde_json::{Map, Value};
@@ -36,6 +36,7 @@ mod oh_my_pi;
 mod openclaude;
 pub(crate) mod pi;
 mod qwen_code;
+mod variables;
 pub mod watch;
 
 /// What takes derm's gate away, or may, and what to do about it.
@@ -73,13 +74,15 @@ pub fn refusal(a: &Args, cwd: &Path, acp: bool) -> Result<(), String> {
     let mut env = Env::real();
     env.cwd = Some(project(a, cwd));
     let taken = match a.harness.id {
+        "claude-code" => claude_code::in_variables(&env, true),
         "codex" => unread_config_of_codex(a, &env),
-        "command-code" => command_code::taken(&env),
+        "command-code" => command_code::taken(&a.rest, &env),
         "copilot-cli" => copilot_cli::taken(&a.rest, &env),
         "droid" => droid::unread(&a.rest, &env),
-        "gemini" => gemini::taken(&a.rest, &env),
+        "crush" => crush::taken(&env, true),
+        "gemini" => gemini::taken(&a.rest, &env, true),
         "goose" => goose::taken(&env),
-        "openclaude" => openclaude::taken(&a.rest, &env, None),
+        "openclaude" => openclaude::taken(&a.rest, &env),
         "pi" => pi::unread(&env),
         "qwen-code" => qwen_code::taken(&env),
         _ => None,
@@ -100,7 +103,13 @@ fn project(a: &Args, cwd: &Path) -> PathBuf {
         return cwd.to_path_buf();
     }
     let words = a.rest.iter().take_while(|word| *word != "--").enumerate();
-    let named = words.filter_map(|(n, word)| match word.strip_prefix("-C")? {
+    // Words of one letter that take no value (-h, -s, -v) can stand before it in one.
+    let after = |word: &'_ String| -> Option<usize> {
+        let letters = word.strip_prefix('-')?.trim_start_matches(['h', 's', 'v']);
+        let value = letters.strip_prefix('C')?;
+        Some(word.len() - value.len())
+    };
+    let named = words.filter_map(|(n, word)| match &word[after(word)?..] {
         "" => a.rest.get(n + 1).map(String::as_str),
         dir => Some(dir),
     });
@@ -161,11 +170,10 @@ pub fn hold(plan: &mut Plan, a: &Args, chat: &Chat) -> Result<Option<File>, Stri
         }
         // derm registers no gate in the two on Windows.
         "openclaude" if !cfg!(windows) => {
-            let line = gate_line(derm.as_deref(), a.harness.id, chat)?;
-            let own = openclaude::hold(plan, &a.rest, &env, &file, &line);
+            let own = openclaude::hold(plan, &a.rest, &env, &file);
             let (own, say) = own.map_err(|taken| taken.why)?.unzip();
             settings = own;
-            say
+            say.flatten()
         }
         "oh-my-pi" => {
             oh_my_pi::hold(plan, &a.rest, &env);
@@ -257,12 +265,19 @@ pub fn here(id: &str, env: &Env) -> Option<Registered> {
             match check_plain(home, env.var("CLAUDE_CONFIG_DIR"), cwd) {
                 Err(Stop::Off(why)) => Some(Registered::No(why)),
                 Err(Stop::Unread(why)) => Some(Registered::Unknown(why)),
-                Ok(()) => claude_code::taken(env).map(|taken| said(taken, holds)),
+                Ok(()) => {
+                    let copied = claude_code::taken(env).map(|taken| said(taken, holds));
+                    copied.or_else(|| {
+                        let kept = claude_code::in_variables(env, false)?;
+                        let is_held = claude_code::in_variables(env, true).is_none();
+                        Some(said(kept, if is_held { holds } else { &not_here }))
+                    })
+                }
             }
         }
-        "command-code" => stops(command_code::taken(env)).or_else(|| command_code::here(env)),
+        "command-code" => stops(command_code::taken(&[], env)).or_else(|| command_code::here(env)),
         "copilot-cli" => stops(copilot_cli::taken(&[], env)),
-        "crush" => crush::here(env),
+        "crush" => stops(crush::taken(env, false)).or_else(|| crush::here(env)),
         "droid" => droid::here(env),
         "codex" => {
             let codex_home = super::own_driven::codex_home(env.var("CODEX_HOME"), home);
@@ -451,24 +466,20 @@ fn has_the_gate(hooks: &Value, id: &str) -> bool {
 }
 
 /// A hook of the project's `settings` that the agent can run in place of one of `yours`:
-/// some agents run one of two hooks with the same command, by `same`, and take the
-/// project's, whatever else it says.
+/// some agents run one of two hooks that are the `same` to them, and take the project's,
+/// whatever else it says.
 fn stands_in(
     settings: &Settings,
     event: &str,
     yours: &[Value],
-    same: fn(&str, &str) -> bool,
+    same: fn(&Value, &Value) -> bool,
 ) -> Option<Taken> {
     let mut others = hooks(&settings.json, event)
         .flat_map(members)
         .filter(|h| !yours.contains(h));
     let copy = others.find_map(|hook| {
-        let text = command(hook)?;
-        let args = hook.get("args");
-        let mut yours = yours.iter().filter(|y| y.get("args") == args);
-        yours
-            .any(|y| command(y).is_some_and(|derms| same(text, derms)))
-            .then_some(text)
+        let is_like_yours = yours.iter().any(|y| same(hook, y));
+        is_like_yours.then_some(command(hook)?)
     })?;
     Some(in_place(&settings.at(&[event, copy])))
 }
@@ -487,6 +498,11 @@ fn beside(settings: &Settings, event: &str, agent: &str) -> Option<String> {
 fn members(group: &Value) -> impl Iterator<Item = &Value> {
     let hooks = group.get("hooks").and_then(Value::as_array);
     hooks.into_iter().flatten()
+}
+
+/// Whether two hooks run the same command.
+fn same_command(a: &Value, b: &Value) -> bool {
+    command(a).is_some() && command(a) == command(b)
 }
 
 fn command(hook: &Value) -> Option<&str> {
@@ -526,6 +542,39 @@ fn worktrees(dirs: &[PathBuf], own: &str) -> Vec<PathBuf> {
     trees.flat_map(|dir| entries(&dir)).collect()
 }
 
+/// The folders below `dir`, up to `most` of them, that have a folder `own`: those near it
+/// first.
+fn below(dir: &Path, own: &str, most: usize) -> Vec<PathBuf> {
+    let mut found = Vec::new();
+    let mut dirs = VecDeque::from([dir.to_path_buf()]);
+    let mut seen = 0;
+    while let Some(at) = dirs.pop_front() {
+        for entry in std::fs::read_dir(&at).into_iter().flatten().flatten() {
+            let name = entry.file_name();
+            if name.eq_ignore_ascii_case(own) {
+                found.push(at.clone());
+            } else if name != ".git" && seen < most && entry.file_type().is_ok_and(|t| t.is_dir()) {
+                seen += 1;
+                dirs.push_back(entry.path());
+            }
+        }
+    }
+    found.retain(|at| at != dir);
+    found
+}
+
+/// The other worktrees of the repository at `root` as git lists them, wherever they are.
+fn other_trees(root: &Path) -> Vec<PathBuf> {
+    let git = crate::project::worktree_common(root).unwrap_or_else(|| root.join(".git"));
+    let listed = entries(&git.join("worktrees")).into_iter();
+    let trees = listed.filter_map(|dir| {
+        // It names the `.git` of the worktree.
+        let link = read(&dir.join("gitdir")).ok()??;
+        dir.join(link.trim()).parent().map(Path::to_path_buf)
+    });
+    trees.filter(|tree| tree != root).collect()
+}
+
 /// What is in the folder `dir`.
 fn entries(dir: &Path) -> Vec<PathBuf> {
     let entries = std::fs::read_dir(dir).into_iter().flatten().flatten();
@@ -558,8 +607,10 @@ fn notes(mut dirs: Vec<PathBuf>) -> Vec<PathBuf> {
 /// `text` with what a `\` stands for in YAML's double quotes, as far as a name can have
 /// it: a character by its number, and a line that goes on.
 fn unescaped(text: &str) -> String {
+    // A line can end in any of these.
+    let text = text.replace("\r\n", "\n").replace('\r', "\n");
     let mut out = String::new();
-    let mut rest = text;
+    let mut rest = text.as_str();
     while let Some((before, after)) = rest.split_once('\\') {
         out.push_str(before);
         let digits = match after.chars().next() {
