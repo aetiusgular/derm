@@ -56,6 +56,8 @@ impl RootEnv for Env {
 /// The stand-in with derm's root copy in place (C6) and dscl's listings.
 fn mac() -> Stub {
     let mut h = install_host();
+    // As macOS 26 and 27 come (V by run): an empty at.deny.
+    h.files.insert(AT_DENY.into(), String::new());
     h.put(&root_derm(), file(0, 0o755));
     h.reply(
         "/usr/bin/dscl . -list /Users UniqueID",
@@ -212,7 +214,7 @@ fn p3a_the_root_steps_refuse_unless_root_from_the_root_copy_for_the_audit_person
             assert_eq!(said.code, 1, "{which}: {said:?}");
             assert!(said.err.join("\n").contains(says), "{which}: {said:?}");
             assert!(h.calls.is_empty(), "{which} ran {:?}", h.calls);
-            assert!(h.files.is_empty(), "{which} wrote {:?}", h.files.keys());
+            assert_eq!(h.files, mac().files, "{which} wrote");
         }
     }
     // A root copy that someone else can change is not one.

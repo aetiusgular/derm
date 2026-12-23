@@ -66,6 +66,7 @@ cleanup() {
 	set +e
 	echo "== clean up"
 	# undo_block's locks and lines, if a stop left them.
+	[ -e "$S/at.deny.away" ] && mv -f "$S/at.deny.away" "$ATDENY"
 	chflags nouchg "$CRONDENY" "$ATDENY" >/dev/null 2>&1
 	[ -e "$SSHDROP" ] && chflags noschg "$SSHDROP" >/dev/null 2>&1
 	if grep -qx "$I" "$ATDENY" 2>/dev/null; then grep -vx "$I" "$ATDENY" >"$S/at.deny.clean"; cat "$S/at.deny.clean" >"$ATDENY"; fi
@@ -214,6 +215,13 @@ echo '0 0 1 1 * /usr/bin/true' | as "$A" crontab - >/dev/null 2>&1 && note "befo
 crontab -r -u "$A" >/dev/null 2>&1
 echo "$A" >>"$CRONDENY"
 echo '0 0 1 1 * /usr/bin/true' | as "$A" crontab - >/dev/null 2>&1 && bad "cron.deny did not stop $A" || ok "cron.deny stops $A"
+# With neither of its files at is root's alone (system_cmds at/perm.c:98), so an
+# install makes no at.deny (contract C2 (2)). The images' own is empty.
+as "$A" at -l >"$S/at.said" 2>&1 && out=open || out=refused
+mv "$ATDENY" "$S/at.deny.away"
+as "$A" at -l >>"$S/at.said" 2>&1 && out="$out, open" || out="$out, refused"
+mv "$S/at.deny.away" "$ATDENY"
+[ "$out" = "open, refused" ] && ok "at, for $A: open with an empty at.deny, refused with none" || bad "at, for $A, with an empty at.deny and with none: $out: $(tr '\n' ' ' <"$S/at.said" | cut -c1-300)"
 
 echo "== derm's own installer and undo, under the Mac's password policy (M1-1)"
 # The runner's stock policy lets an empty password through
@@ -774,6 +782,9 @@ EOF
 		local said
 		said="$(looks "$2" "$3")" && [ "$said" = "note: $f: $1 (macOS's own, not compared)" ] || missed="$missed; $1"
 	}
+	f="$d/100-other.conf"
+	(looks : "$marked") >/dev/null && missed="$missed; com.apple.provenance let off in another file"
+	f="$d/cron.deny"
 	notes "flag compressed went" "$packed" "$rewrite"
 	notes "flag compressed came" "$plain" "$packed"
 	notes "attribute com.apple.provenance came" : "$marked"
@@ -820,7 +831,7 @@ undo_install() { # $1 what it is for
 	local pkg out code
 	pkg="$(cd "$(dirname "$0")/../../.." && pwd)/packaging/macos/agent-user"
 	out="$(sh "$pkg/install.sh" --account "$ISLUG" --subscription CI --derm "$DERM_CI_DERM" ${HCARGS[@]+"${HCARGS[@]}"} --yes </dev/null 2>&1)"; code=$?
-	[ "$code" = 0 ] && grep -qx "$I" "$CRONDENY" && grep -qx "$I" "$ATDENY" && [ -f "$SSHDROP" ] && return 0
+	[ "$code" = 0 ] && grep -qx "$I" "$CRONDENY" && { [ -e "$S/at.deny.away" ] || grep -qx "$I" "$ATDENY"; } && [ -f "$SSHDROP" ] && return 0
 	bad "$1: the install: exit $code, or a deny line or $SSHDROP is not there"
 	printf '%s\n' "$out" | tail -8 | sed 's/^/    /'
 	return 1
@@ -881,13 +892,20 @@ undo_block() {
 	undo_locked "$CRONDENY" uchg "$before"
 	# root's rm takes uchg off by itself (file_cmds-479 rm/rm.c:444), not schg.
 	undo_locked "$SSHDROP" schg "$before"
-	for n in 1 2; do
-		undo_install "round $n of 2" || { undo_mend; continue; }
+	for n in "round 1 of 2" "round 2 of 2, with no at.deny"; do
+		case "$n" in *"no at.deny")
+			mv "$ATDENY" "$S/at.deny.away"
+			before="$(undo_inventory)"
+			;;
+		esac
+		undo_install "$n" || { undo_mend; continue; }
 		out="$(undo_run)"; code=$?
-		[ "$code" = 0 ] && ok "round $n of 2: an install, then its undo: exit 0" || bad "round $n of 2: the undo: exit $code: $(printf '%s' "$out" | tail -5 | tr '\n' ';' | cut -c1-900)"
-		undo_compare "round $n of 2" "$before"
+		[ "$code" = 0 ] && ok "$n: an install, then its undo: exit 0" || bad "$n: the undo: exit $code: $(printf '%s' "$out" | tail -5 | tr '\n' ';' | cut -c1-900)"
+		undo_compare "$n" "$before"
 		undo_mend
 	done
+	rm -f "$ATDENY" && mv "$S/at.deny.away" "$ATDENY"
+	before="$(undo_inventory)"
 	# What an undo of the older order left on a Mac that refused its write:
 	# derm's folders gone, the lines and the SSH file there. uninstall.sh from
 	# derm's package prints a command for each, and those commands put it back.
