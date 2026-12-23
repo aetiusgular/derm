@@ -517,8 +517,8 @@ fn sign(ctx: &mut Ctx<'_>, args: &[String], which: Sign) -> u8 {
     let file = signin::store_file(h.id);
     // The logout's record says whether the file was there before it.
     let had_file = match &file {
-        Some(rel) if which == Sign::Out => present(ctx, &a, rel) == Presence::Yes,
-        _ => false,
+        Some(rel) if which == Sign::Out => present(ctx, &a, rel),
+        _ => Presence::Unknown,
     };
     let plan = match ctx.host.write_plan(&env) {
         Ok(p) => p,

@@ -1699,7 +1699,7 @@ fn logout(ctx: &mut Ctx<'_>, args: &[String]) -> u8 {
     let store_env = login_env(&a, h.id);
     let url = t.url();
     let file = signin_file(h);
-    let had_file = matches!(present(ctx, &a, &file), Presence::Yes);
+    let had_file = present(ctx, &a, &file);
     let st = match as_account(ctx, &a, h, h.logout, Some(&url), &store_env) {
         Ok(mut c) => c.stdin(Stdio::null()).status(),
         Err(e) => return fail(ctx, 1, &e),
@@ -1756,7 +1756,7 @@ pub(crate) struct Logout<'a> {
     /// derm's own exit code: 0 only where the harness's logout exited 0.
     pub code: u8,
     /// Whether the sign-in file was there before the logout, and after it.
-    pub had_file: bool,
+    pub had_file: Presence,
     pub after: Presence,
     /// What the logout's tunnel reached, and what it could not
     /// (`tunnel::Tunnel`).
@@ -1773,8 +1773,10 @@ impl Logout<'_> {
         let host = self.harness.hosts.first().copied().unwrap_or("");
         if self.code != 0 {
             Err("the logout did not end well".into())
-        } else if !self.had_file {
+        } else if self.had_file == Presence::No {
             Err("there was no sign-in file to revoke".into())
+        } else if self.had_file == Presence::Unknown {
+            Err("derm could not check for a sign-in file before it".into())
         } else if !self.failed.is_empty() {
             Err(format!(
                 "the tunnel could not reach {}",
@@ -1805,6 +1807,26 @@ impl Logout<'_> {
         }
     }
 
+    /// The record's summary: how the logout ended and what became of the
+    /// file. derm cannot tell a harness's logout that failed from a helper
+    /// that refused to run it: both are only an exit that is not 0.
+    fn summary(&self) -> String {
+        let ended = match self.code {
+            0 => "exited 0",
+            _ => "failed or was refused",
+        };
+        let file = match (self.had_file, self.after) {
+            (_, Presence::Yes) => "the sign-in file is still there",
+            (_, Presence::Unknown) => "derm could not check for the sign-in file",
+            (Presence::Yes, Presence::No) => "the sign-in file is gone",
+            (_, Presence::No) => "there is no sign-in file",
+        };
+        format!(
+            "{}'s own logout as {} {ended}; {file}",
+            self.harness.id, self.account.name
+        )
+    }
+
     /// S box test Look out for 17: posts the logout's record to the daemon by
     /// `post`, or says that none was kept.
     pub(crate) fn record(&self, post: &Record, out: &mut dyn Write) {
@@ -1830,11 +1852,15 @@ impl Logout<'_> {
             harness: h.id.to_string(),
             source: derm_core::event::Source::Run,
             kind: "signin.logout".into(),
-            summary: format!("{} signed out of {} with its own logout", a.name, h.id),
+            summary: self.summary(),
             detail: serde_json::json!({
                 "account": a.name,
                 "exitCode": self.code,
-                "hadFile": self.had_file,
+                "hadFile": match self.had_file {
+                    Presence::Yes => Some(true),
+                    Presence::No => Some(false),
+                    Presence::Unknown => None,
+                },
                 "fileAfter": match self.after {
                     Presence::Yes => "yes",
                     Presence::No => "no",

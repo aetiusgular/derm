@@ -2250,12 +2250,16 @@ fn sr_2_the_logout_claims_a_revoke_only_when_one_was_shown() {
         subscription: "Claude Max".into(),
         home: "/var/lib/derm/agents/max".into(),
     };
-    let logout = |harness, ok: bool, had_file, admitted: &[String], failed: &[String]| {
+    let logout = |harness, ok: bool, had: bool, admitted: &[String], failed: &[String]| {
         let done = super::Logout {
             account: &account,
             harness,
             code: u8::from(!ok),
-            had_file,
+            had_file: if had {
+                super::Presence::Yes
+            } else {
+                super::Presence::No
+            },
             after: super::Presence::No,
             admitted: admitted.to_vec(),
             failed: failed.to_vec(),
