@@ -470,3 +470,37 @@ fn the_line_of_this_users_processes_goes_past_a_name_that_is_no_text() {
     let _ = std::fs::remove_dir_all(&home);
     assert_eq!(said, ["{}", "{}"]);
 }
+
+/// From the top down, and no process beneath the one that is taken: each start
+/// environment that is read may be megabytes.
+#[cfg(unix)]
+#[test]
+fn the_first_of_the_line_is_looked_for_from_the_top() {
+    let read = std::cell::RefCell::new(Vec::new());
+    // A chat's domain hides the two that made it.
+    let readable = |p: u32| {
+        read.borrow_mut().push(p);
+        p >= 30
+    };
+    assert_eq!(first_of(&[50, 40, 30, 20, 10], &readable), Some(30));
+    assert_eq!(*read.borrow(), [10, 20, 30]);
+    assert_eq!(first_of(&[20, 10], &readable), None);
+    assert_eq!(first_of(&[], &readable), None);
+}
+
+/// A gate that has not found out in time whether a chat started it refuses
+/// every call. An agent whose hook runs out of its own time may run the call.
+#[test]
+fn a_gate_that_looks_too_long_for_its_chat_refuses() {
+    let chat = BTreeMap::from([("DERM_CHAT_ID".to_string(), "c".to_string())]);
+    let quick = chat.clone();
+    assert_eq!(in_time(LOOKS_FOR, move || quick), chat);
+    let slow = in_time(Duration::from_millis(20), move || {
+        std::thread::sleep(Duration::from_secs(3));
+        chat
+    });
+    assert_eq!(slow.keys().collect::<Vec<_>>(), [REFUSED], "{slow:?}");
+    // Every agent's hook has 120 s (`connect/gates.json`), an ask 90 of them.
+    let ask = u64::from(crate::gate::core::HOOK_ASK_CAP_SECONDS);
+    assert!(LOOKS_FOR.as_secs() + ask <= 110);
+}

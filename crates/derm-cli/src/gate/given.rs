@@ -27,6 +27,7 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
+use std::time::Duration;
 
 use derm_core::platform::peer;
 use serde::{Deserialize, Serialize};
@@ -68,6 +69,9 @@ pub const REFUSED: &str = "DERM_REFUSED";
 const NO_FILE: &str = "this chat's file from `derm run` is gone or is not this chat's, so the hook has no chat token and no policy from it (a chat started by an older derm has none): restart the chat with `derm run`";
 
 const MAX_BYTES: u64 = 16 * 1024;
+
+/// How long a gate looks for its chat. Not held yet.
+const LOOKS_FOR: Duration = Duration::from_secs(10);
 
 /// What `derm run` writes for one chat.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -195,7 +199,10 @@ pub fn for_hook() -> Env {
         }
         env.0.insert("DERM_CHAT_ID".into(), chat.into());
     }
-    let given = find(&env, &started_with, argument);
+    let given = in_time(LOOKS_FOR, {
+        let (env, started_with) = (env.clone(), started_with.clone());
+        move || find(&env, &started_with, argument)
+    });
     let refused = match given.get(REFUSED) {
         Some(_) => None,
         None => refuse(&env, &started_with, argument, &given),
@@ -203,6 +210,14 @@ pub fn for_hook() -> Env {
     env.0.extend(given);
     env.0.extend(refused.map(|why| (REFUSED.to_string(), why)));
     env
+}
+
+/// What `look` finds.
+fn in_time(
+    _limit: Duration,
+    look: impl FnOnce() -> BTreeMap<String, String> + Send + 'static,
+) -> BTreeMap<String, String> {
+    look()
 }
 
 /// Why no call is allowed in a hook that has no chat file: its variables say
@@ -519,18 +534,25 @@ fn open_own(home: &Path, file: &Path, private: bool) -> Result<std::fs::File, St
 #[cfg(unix)]
 fn started_as_this_user(in_a_domain: bool, names: &[&str]) -> BTreeMap<String, String> {
     let me = derm_core::runtime::current_uid();
-    let first = peer::ancestors(std::process::id())
+    let line: Vec<u32> = peer::ancestors(std::process::id())
         .into_iter()
         .take_while(|p| owner_of(*p) == Some(me))
-        .filter(|p| !in_a_domain || peer::environ_var(*p, "PATH").is_some())
-        .last();
-    let Some(first) = first else {
+        .collect();
+    let readable = |p: u32| !in_a_domain || peer::environ_var(p, "PATH").is_some();
+    let Some(first) = first_of(&line, &readable) else {
         return BTreeMap::new();
     };
     names
         .iter()
         .filter_map(|k| Some((k.to_string(), peer::environ_var(first, k)?)))
         .collect()
+}
+
+/// The first process of `line` (nearest first) from its top that is
+/// `readable`.
+#[cfg(unix)]
+fn first_of(line: &[u32], readable: &dyn Fn(u32) -> bool) -> Option<u32> {
+    line.iter().copied().filter(|p| readable(*p)).last()
 }
 
 #[cfg(target_os = "linux")]
