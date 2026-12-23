@@ -358,6 +358,35 @@ fn pa_2_a_claude_code_chats_gate_names_its_route_as_on_linux() {
     assert_ne!(codex["gate"]["how"], "settings", "{codex}");
 }
 
+/// contracts/events.md section 5 leaves macOS's `agentUser` keys to C11 of
+/// contracts/macos-accounts.md, whose list names each key a Claude Code or a
+/// Codex chat's record holds, once, and no other.
+#[test]
+fn c11_lists_the_keys_macos_writes_in_agent_user() {
+    let contract = include_str!("../../../../../../contracts/macos-accounts.md");
+    let (_, c11) = contract.split_once("\n### C11.").expect("C11");
+    let c11 = c11.split("\n### ").next().unwrap_or_default();
+    let mut listed: Vec<&str> = c11
+        .lines()
+        .filter_map(|l| l.strip_prefix("- `")?.split('`').next())
+        .collect();
+    listed.sort_unstable();
+    let record = |harness: &str| agent_user_record(&acct("max"), harness, "ab12", true, None);
+    let claude = record("/usr/local/lib/derm/bin/claude");
+    let mut codex = record("/usr/local/lib/derm/bin/codex");
+    // As `wrap` puts it.
+    codex["gate"] = codex_gate(&mut Vec::new(), None, G2B_BRIDGE).unwrap();
+    for r in [claude, codex] {
+        let mut written: Vec<&str> = r
+            .as_object()
+            .into_iter()
+            .flat_map(|o| o.keys().map(String::as_str))
+            .collect();
+        written.sort_unstable();
+        assert_eq!(listed, written);
+    }
+}
+
 /// I-6, Tony's call (b) of 6 Dec 2026: `run.start` is posted before the
 /// helper's sweep is known to have ended, so `sweep` says what derm run
 /// asked for and never what came of it.
