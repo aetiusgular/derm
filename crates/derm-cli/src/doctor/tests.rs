@@ -1098,6 +1098,40 @@ fn doctor_does_not_say_blocks_of_derms_hook_in_codexs_hooks_json() {
     assert!(line.starts_with("blocks"), "{line}");
 }
 
+/// Codex keeps a plugin's files with the modes git gave them, and under umask
+/// 002 a group may write those. derm runs no such file, but what it says holds
+/// for Codex, which does. doctor found no hook there and said that every call
+/// goes through.
+#[cfg(unix)]
+#[test]
+fn doctor_reads_a_codex_plugin_that_a_group_may_write() {
+    for (earlier, says) in [(false, "blocks"), (true, "is an earlier one")] {
+        let h = home("codex-group");
+        program(&h, "codex", "echo 'codex-cli 0.180.0'");
+        codex_plugin(&h, earlier);
+        let copy = h.root.join("home/.codex/plugins/cache/derm/derm/0.2.1");
+        for (path, mode) in [
+            ("hooks", 0o775),
+            ("hooks/derm-gate.sh", 0o775),
+            ("hooks/hooks.json", 0o664),
+        ] {
+            std::fs::set_permissions(copy.join(path), std::fs::Permissions::from_mode(mode))
+                .unwrap();
+        }
+        let (line, problems) = when_it_fails(&h);
+        assert!(line.contains(says), "{line}");
+        assert_eq!(line.starts_with("blocks"), !earlier, "{line}");
+        assert_eq!(
+            problems.contains("codex plugin add derm@derm"),
+            earlier,
+            "{problems}"
+        );
+        // It is still not run.
+        let ran = run_fixture("codex", &env(&h), &probes());
+        assert_eq!(ran["state"], "not run", "{ran}");
+    }
+}
+
 /// The same in a run of the gate whose launcher cannot start: Codex 0.173.0
 /// and later block the call, and earlier versions let it through.
 #[cfg(unix)]
