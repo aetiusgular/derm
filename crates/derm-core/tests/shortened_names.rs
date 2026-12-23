@@ -222,6 +222,37 @@ fn a_rule_with_a_shortened_name_holds_for_the_whole_one() {
     }
 }
 
+/// A rule may have a tool's name as the agent writes it, which people copy from there. It
+/// denies and asks, and allows nothing: an allow has the form `kb/drop_it`.
+#[test]
+fn a_rule_may_have_the_name_as_the_agent_writes_it() {
+    for (rule, agent, tool) in [
+        ("mcp__kb__drop_it", "claude-code", "mcp__kb__drop-it"),
+        ("mcp__kb__drop_it", "pi", "mcp__kb__drop_it_59e1b8f7"),
+        (
+            "mcp__kb__drop_it_59e1b8f7",
+            "pi",
+            "mcp__kb__drop_it_59e1b8f7",
+        ),
+        ("mcp_kb_drop_it", "crush", "mcp_kb_drop_it"),
+        ("kb__drop_it", "openclaw", "kb__drop_it"),
+        (
+            "mcp__exa__search",
+            "claude-code",
+            "mcp__plugin_derm_exa__search",
+        ),
+    ] {
+        let with = |action: &str| answer(&["allow *", &format!("{action} {rule}")], agent, tool);
+        assert_eq!(with("deny"), Deny, "deny {rule}: {agent}'s {tool}");
+        assert_eq!(with("ask"), Ask, "ask {rule}: {agent}'s {tool}");
+        let alone = answer(&[&format!("allow {rule}")], agent, tool);
+        assert_eq!(alone, Ask, "allow {rule}: {agent}'s {tool}");
+    }
+    // A name with no server in it is an agent's own tool, as ever.
+    let rules = ["allow *", "deny web_fetch"];
+    assert_eq!(answer(&rules, "claude-code", "mcp__web__fetch"), Allow);
+}
+
 /// One of two tools has a rule of its own by the name that the agent shows, hash and all.
 #[test]
 fn a_rule_for_one_of_two_tools_does_not_decide_the_other() {
