@@ -108,11 +108,6 @@ fn codex(name: &str) -> Case {
     c
 }
 
-/// Whether derm's gate denied the call by your policy, and was asked once.
-fn denied_once(call: &Result<String, String>) -> bool {
-    denied(call) && call.as_ref().unwrap().matches("rule bash").count() == 1
-}
-
 #[test]
 fn a_project_does_not_switch_derms_gate_off() {
     let c = codex("codex");

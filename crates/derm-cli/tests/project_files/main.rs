@@ -12,6 +12,7 @@ mod exec;
 mod claude_code;
 mod codex;
 mod pi;
+mod qwen_code;
 
 use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
@@ -46,8 +47,8 @@ impl Case {
             );
             c.yours(&format!(".derm/{name}.json"), &rules);
         }
-        let settings = r#"{"version":1,"signin":{"codex":"auto","pi":"auto"}}"#;
-        c.yours(".derm/settings.json", settings);
+        let settings = format!(r#"{{"version":1,"signin":{{"{agent}":"auto"}}}}"#);
+        c.yours(".derm/settings.json", &settings);
         for dir in ["bin", "project"] {
             std::fs::create_dir_all(c.root.join(dir)).unwrap();
         }
@@ -74,7 +75,10 @@ impl Case {
 
     /// A file that the project brings along.
     fn brings(&self, file: &str, text: &str) -> PathBuf {
-        let file = self.root.join("project").join(file);
+        let file = match file.strip_prefix("../") {
+            Some(above) => self.root.join(above),
+            None => self.root.join("project").join(file),
+        };
         std::fs::create_dir_all(file.parent().unwrap()).unwrap();
         std::fs::write(&file, text).unwrap();
         file
@@ -119,6 +123,12 @@ impl Case {
         self.call_by(&mut self.derm("", words))
     }
 
+    /// What derm says at the start of a chat that has one prompt.
+    fn notes(&self) -> String {
+        let said = self.derm("", "-p hi").output().unwrap().stderr;
+        String::from_utf8(said).unwrap()
+    }
+
     /// What `derm <words>` prints in the project.
     fn says(&self, words: &str) -> String {
         let mut derm = Command::new(DERM);
@@ -139,6 +149,14 @@ impl Case {
         std::fs::read_to_string(self.root.join("said"))
             .map_err(|_| format!("{said}exit {:?}", out.status.code()))
     }
+}
+
+/// Whether derm's gate denied the call by your policy, and was asked once.
+fn denied_once(call: &Result<String, String>) -> bool {
+    // Each time in a line of its own, beside the answer in the agent's form.
+    let is_why = |line: &&str| line.starts_with("derm: rule bash");
+    call.as_ref()
+        .is_ok_and(|said| said.lines().filter(is_why).count() == 1)
 }
 
 /// Whether derm's gate denied the call by your policy.
