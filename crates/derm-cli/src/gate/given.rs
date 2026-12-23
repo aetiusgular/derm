@@ -418,16 +418,18 @@ fn above(home: &Path, chain: &[u32]) -> Option<ChatFile> {
 /// started, where the system shows it (not on Windows).
 fn token_of_the_run_above(chain: &[u32]) -> Option<String> {
     let me = std::fs::canonicalize(std::env::current_exe().ok()?).ok()?;
-    // By name too: an upgrade replaces the file an open chat's derm runs.
-    let is_derm = |x: &Path| {
-        let name = x.file_name().map(|n| n.to_string_lossy().into_owned());
-        name.is_some_and(|n| n.trim_end_matches(" (deleted)") == "derm")
-            || std::fs::canonicalize(x).is_ok_and(|x| x == me)
-    };
     let below = chain
         .windows(2)
-        .find_map(|w| is_derm(&peer::program(w[1])?).then_some(w[0]))?;
+        .find_map(|w| is_derm(&peer::program(w[1])?, &me).then_some(w[0]))?;
     peer::environ_var(below, "DERM_CHAT_TOKEN").filter(|t| !t.is_empty())
+}
+
+/// Whether the program at `x` is the derm at `me`, or a derm by its name: an
+/// upgrade replaces the file an open chat's derm runs.
+fn is_derm(x: &Path, me: &Path) -> bool {
+    let name = x.file_name().map(|n| n.to_string_lossy().into_owned());
+    name.is_some_and(|n| n.trim_end_matches(" (deleted)") == "derm")
+        || std::fs::canonicalize(x).is_ok_and(|x| x == me)
 }
 
 fn read_named(home: &Path, chat: &str) -> Option<ChatFile> {

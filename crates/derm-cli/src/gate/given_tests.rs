@@ -504,3 +504,95 @@ fn a_gate_that_looks_too_long_for_its_chat_refuses() {
     let ask = u64::from(crate::gate::core::HOOK_ASK_CAP_SECONDS);
     assert!(LOOKS_FOR.as_secs() + ask <= 110);
 }
+
+/// Linux gives a running program's path with no link in it, so it is compared
+/// as it is. A look at it would wait on the file system the program is on, and
+/// while one that has stopped answering keeps a process waiting, the process
+/// does not end: the agent goes on waiting for a hook that has refused.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_program_above_is_not_looked_up_on_its_file_system() {
+    let dir = home("programs");
+    let me = dir.join("derm-dev");
+    std::fs::write(&me, "").unwrap();
+    let link = dir.join("agent");
+    std::os::unix::fs::symlink(&me, &link).unwrap();
+    assert!(is_derm(&me, &me));
+    for by_name in ["/x/derm", "/x/derm (deleted)"] {
+        assert!(is_derm(Path::new(by_name), &me), "{by_name}");
+    }
+    // Only a look would find out where this one leads.
+    assert!(!is_derm(&link, &me));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[cfg(target_os = "linux")]
+const NO_ROOM: &str = "DERM_GIVEN_NO_ROOM";
+
+/// For the test below, by [`NO_ROOM`]: looks for a chat where the system gives
+/// no thread, and says what came of it. Without the variable, nothing.
+#[cfg(target_os = "linux")]
+#[test]
+fn helper_looks_with_no_room_for_a_thread() {
+    if std::env::var_os(NO_ROOM).is_none() {
+        return;
+    }
+    // SAFETY: an all-zero rlimit is valid. getrlimit fills one, and setrlimit
+    // reads one.
+    let given = unsafe {
+        let mut was: libc::rlimit = std::mem::zeroed();
+        assert_eq!(libc::getrlimit(libc::RLIMIT_AS, &mut was), 0);
+        let none = libc::rlimit { rlim_cur: 1, ..was };
+        assert_eq!(libc::setrlimit(libc::RLIMIT_AS, &none), 0);
+        let given = in_time(LOOKS_FOR, BTreeMap::new);
+        assert_eq!(libc::setrlimit(libc::RLIMIT_AS, &was), 0);
+        given
+    };
+    println!("GIVEN {given:?}");
+}
+
+/// A gate that cannot start to look for its chat refuses too, and says that:
+/// no 10 seconds have gone by. The system gives no thread at the user's limit
+/// of processes. Root has none, so here the thread's memory is what is missing,
+/// and the system's answer is the same (`EAGAIN`).
+#[cfg(target_os = "linux")]
+#[test]
+fn a_gate_that_cannot_start_to_look_for_its_chat_says_so() {
+    let out = std::process::Command::new(std::env::current_exe().unwrap())
+        .args([
+            "gate::given::tests::helper_looks_with_no_room_for_a_thread",
+            "--exact",
+            "--nocapture",
+            "--test-threads=1",
+        ])
+        .env(NO_ROOM, "1")
+        .output()
+        .unwrap();
+    let text = String::from_utf8_lossy(&out.stdout).into_owned();
+    let said = text.lines().find_map(|l| l.split_once("GIVEN "));
+    let said = said.unwrap_or_else(|| panic!("{out:?}")).1;
+    assert!(said.contains(REFUSED), "{said}");
+    assert!(said.contains("Resource temporarily unavailable"), "{said}");
+    assert!(!said.contains("seconds"), "{said}");
+}
+
+/// Each refusal says what kept the gate from an answer, and that the person can
+/// try again.
+#[test]
+fn a_gate_that_does_not_know_its_chat_says_why_and_to_try_again() {
+    let why = |limit, look: fn() -> BTreeMap<String, String>| {
+        let given = in_time(limit, look);
+        given.get(REFUSED).cloned().unwrap_or_default()
+    };
+    let late = why(Duration::from_secs(2), || {
+        std::thread::sleep(Duration::from_secs(5));
+        BTreeMap::new()
+    });
+    assert!(late.contains("for 2 seconds"), "{late}");
+    let failed = why(LOOKS_FOR, || panic!("a panic forced by a test"));
+    assert!(failed.contains("a bug in derm"), "{failed}");
+    assert!(!failed.contains("seconds"), "{failed}");
+    for said in [late, failed] {
+        assert!(said.contains("so it refuses: try again"), "{said}");
+    }
+}
