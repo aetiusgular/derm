@@ -120,15 +120,21 @@ class Gate(unittest.TestCase):
 """
     SEAM_OK = "test run::user::macos::model_seam_core::tests::only_a_loopback_url_is_taken_and_it_replaces_the_tap ... ok"
     BRIDGE = "python3 scripts/auto/ci/test_bridge_mac.py"
+    RUNNER = "DERM_TEST_STRACE=1 python3 -m unittest discover -s scripts/auto/mac -p 'test_*.py'"
+    STRACE = "sudo apt-get update -q && sudo apt-get install -y strace"
 
     def candidate(self):
         """This tree's ci.yml with the steps the launch candidate's adds."""
         ci = (REPO / ".github/workflows/ci.yml").read_text()
         for at, new in (
             ("      - name: macOS workspaces\n", self.SEAM + self.STEP),
+            (
+                "      - run: node scripts/windows-holders.test.mjs\n",
+                f"      - run: {self.STRACE}\n      - run: {self.RUNNER}\n",
+            ),
             ("      - run: node tests/cli-contract/lib/procs.selftest.mjs\n", f"      - run: {self.BRIDGE}\n"),
         ):
-            head, job, rest = ci.partition("\n  node:\n" if "node tests" in at else "\n  rust:\n")
+            head, job, rest = ci.partition("\n  node:\n" if "run: node " in at else "\n  rust:\n")
             self.assertIn(at, rest)
             ci = head + job + rest.replace(at, new + at, 1)
         return ci
@@ -208,40 +214,56 @@ class Gate(unittest.TestCase):
         rc, _, _ = self.ran(ci, lambda c: self.green(c) + ("" if c == whole else ok + "\n"))
         self.assertEqual(rc, 1)
 
-    def test_the_bridge_helpers_tests_run_and_zero_of_them_fails(self):
-        seam = self.SEAM_OK + "\n"
+    def test_the_bridge_helpers_and_the_mac_runners_tests_run_and_zero_of_them_fails(self):
+        seam, none = self.SEAM_OK + "\n", "Ran 0 tests in 0.0s\n\nOK\n"
         rc, did, text = self.ran(self.candidate(), lambda c: seam + self.green(c))
-        self.assertEqual((rc, did.count(self.BRIDGE)), (0, 1), text)
-        rc, _, text = self.ran(
-            self.candidate(), lambda c: "Ran 0 tests in 0.0s\n\nOK\n" if c == self.BRIDGE else seam + self.green(c)
-        )
-        self.assertEqual(rc, 1)
-        self.assertIn(f"FAIL {self.BRIDGE}: exit 0, 0 passed, 0 failed: NO TEST RAN", text)
+        for tests in (self.BRIDGE, self.RUNNER):
+            with self.subTest(tests):
+                self.assertEqual((rc, did.count(tests)), (0, 1), text)
+                bad, _, said = self.ran(
+                    self.candidate(), lambda c, tests=tests: none if c == tests else seam + self.green(c)
+                )
+                self.assertEqual(bad, 1)
+                self.assertIn(f"FAIL {tests}: exit 0, 0 passed, 0 failed: NO TEST RAN", said)
+
+    def test_ci_ymls_own_install_of_strace_is_known_in_its_job_alone(self):
+        # It needs sudo, which the gate's user has not; the VM's image has it.
+        self.assertRegex((REPO / "tests/vm/provision.sh").read_text(), r"(?m)^\t.*\bstrace$")
+        ci, plan, line = self.candidate(), gate.RUST + gate.NODE, f"      - run: {self.STRACE}\n"
+        self.assertEqual(ci.count(line), 1)
+        other = self.STRACE.replace("strace", "gdb")
+        self.assertEqual(gate.drift(ci.replace(self.STRACE, other), ["node"], plan), ["node: " + other])
+        at = "      - name: macOS workspaces\n"
+        self.assertEqual(gate.drift(ci.replace(at, line + at), ["rust", "node"], plan), ["rust: " + self.STRACE])
 
     def test_a_commit_from_before_the_new_steps_is_judged_by_its_own_ci_yml(self):
-        # main has neither the bridge's tests nor the seam's: neither is asked
-        # of it, and the log says what was left out.
+        # main has none of the bridge's tests, the Mac runner's and the seam's:
+        # none is asked of it, and the log says what was left out.
         at = "      - name: macOS workspaces\n"
         main = (REPO / ".github/workflows/ci.yml").read_text().replace(at, self.STEP + at)
         rc, did, text = self.ran(main, self.green)
         self.assertEqual(rc, 0, text)
-        self.assertNotIn(self.BRIDGE, did)
-        self.assertIn(f"not in this commit's ci.yml, so not run: {self.BRIDGE}", text)
-        self.assertEqual(len(did), len(gate.RUST + gate.NODE) - 1)
+        for tests in (self.BRIDGE, self.RUNNER):
+            self.assertNotIn(tests, did)
+            self.assertIn(f"not in this commit's ci.yml, so not run: {tests}", text)
+        self.assertEqual(len(did), len(gate.RUST + gate.NODE) - 2)
         self.assertRegex(text, r"not in this commit's ci\.yml, so not asked for: model seam \(its unit test ran\)")
-        self.assertRegex(text, rf"PASS: {len(did)} of {len(did)} commands, 2 left out(?m:$)")
+        self.assertRegex(text, rf"PASS: {len(did)} of {len(did)} commands, 3 left out(?m:$)")
 
     BRIDGE_FILE = "scripts/auto/ci/test_bridge_mac.py"
+    RUNNER_FILE = "scripts/auto/mac/test_mac_runner.py"
     SEAM_FILE = "crates/derm-cli/src/run/user/macos/model_seam_core.rs"
 
-    def test_m1_a_ci_yml_that_drops_the_bridges_tests_is_drift_while_their_file_is_there(self):
-        dropped = self.candidate().replace(f"      - run: {self.BRIDGE}\n", "")
-        rc, did, text = self.ran(dropped, lambda c: self.SEAM_OK + "\n" + self.green(c), [self.BRIDGE_FILE])
-        self.assertEqual((rc, did.count(self.BRIDGE)), (1, 1), text)
-        self.assertIn(f"FAIL: {self.BRIDGE_FILE} is in the tree and ci.yml does not run it", text)
-        # Named with no file: it runs, and its own failure shows.
-        _, did, _ = self.ran(self.candidate(), self.green)
-        self.assertIn(self.BRIDGE, did)
+    def test_m1_a_ci_yml_that_drops_either_ones_tests_is_drift_while_their_file_is_there(self):
+        for tests, file in ((self.BRIDGE, self.BRIDGE_FILE), (self.RUNNER, self.RUNNER_FILE)):
+            with self.subTest(tests):
+                dropped = self.candidate().replace(f"      - run: {tests}\n", "")
+                rc, did, text = self.ran(dropped, lambda c: self.SEAM_OK + "\n" + self.green(c), [file])
+                self.assertEqual((rc, did.count(tests)), (1, 1), text)
+                self.assertIn(f"FAIL: {file} is in the tree and ci.yml does not run it", text)
+                # Named with no file: it runs, and its own failure shows.
+                _, did, _ = self.ran(self.candidate(), self.green)
+                self.assertIn(tests, did)
 
     def test_m1_the_seams_test_is_asked_for_while_its_file_is_there(self):
         dropped = self.candidate().replace(self.SEAM, "")

@@ -41,6 +41,7 @@ for _w in MAC:
              ("cargo", f"cargo test --locked --manifest-path {_w}/Cargo.toml")]
 NODE = [("plain", "npm ci --ignore-scripts"), ("plain", "npx tsc --noEmit"), ("plain", "cargo build -p derm-cli"),
         ("vitest", "npx vitest run"), ("plain", "node scripts/lane-scope.test.mjs"),
+        ("unittest", "DERM_TEST_STRACE=1 python3 -m unittest discover -s scripts/auto/mac -p 'test_*.py'"),
         ("plain", "node scripts/windows-holders.test.mjs"), ("plain", "node scripts/windows-holders.mjs"),
         ("plain", "node --no-warnings crates/derm-core/gen/gen-fold-tables.mjs --check"),
         ("plain", "node packages/derm-claude-plugin/scripts/sync-core.mjs --check"),
@@ -57,7 +58,9 @@ AUTO = [("plain", "ruff check --select E,F,W,B --line-length 130 scripts/auto te
 # Of those, what older commits have not: the file each runs. With neither the
 # file nor ci.yml's step a commit is not asked for it, and the log says so; a
 # file there that ci.yml does not run is drift (M1).
-LATER = {"python3 scripts/auto/ci/test_bridge_mac.py": "scripts/auto/ci/test_bridge_mac.py"}
+LATER = {"python3 scripts/auto/ci/test_bridge_mac.py": "scripts/auto/ci/test_bridge_mac.py",
+         "DERM_TEST_STRACE=1 python3 -m unittest discover -s scripts/auto/mac -p 'test_*.py'":
+         "scripts/auto/mac/test_mac_runner.py"}
 # ci.yml's steps that only read a command's output: the job each is in, the
 # command here, the test that must have run and passed in it, and the test's
 # file: asked for when ci.yml has the step or the tree the file. Held by its
@@ -75,6 +78,7 @@ NOT_HERE = {
     "cargo test [9b84dcaa4f52]": ("rust", "run above, with --no-fail-fast"),
     "macOS workspaces [f31b054aec5c]": ("rust", "run above, one command a line"),
     "cli contract [141a66eb29b5]": ("node", "needs the real CLIs; CI has none and skips it"),
+    "sudo apt-get update -q && sudo apt-get install -y strace": ("node", "needs sudo; the VM's image has strace (provision.sh)"),
     "root tests (R-3) [fa7d50db09ed]": ("rust", "needs sudo; the gate's user has none. CI runs it"),
     "trusted home (root) [2033364d8742]": ("rust", "needs sudo; the gate's user has none. CI runs it"),
     "pip install ruff==0.16.9": ("auto", "the VM has no pip: the same release's wheel, by its hash"),
