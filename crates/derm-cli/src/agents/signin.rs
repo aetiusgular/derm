@@ -777,6 +777,33 @@ mod tests {
         assert!(link_project_home(&a, &h2.join("../p2/home"), "pi").is_err());
     }
 
+    /// Red first: a store folder shut to its own account, as a chat's command
+    /// can leave it, stops the start with that folder and the way to fix it,
+    /// not with the first file's "Permission denied".
+    #[test]
+    fn a_store_shut_to_its_own_account_names_the_folder_and_the_fix() {
+        let s = scratch("shut");
+        let a = account(&s, &["claude-code", "codex", "pi"]);
+        for (harness, mode) in [("claude-code", 0o000), ("codex", 0o600), ("pi", 0o000)] {
+            let store = a.join("signin").join(harness);
+            let set = |mode: u32| {
+                std::fs::set_permissions(&store, std::fs::Permissions::from_mode(mode)).unwrap()
+            };
+            let link = || link_with(&a, &home(&s, harness), harness, true);
+            set(mode);
+            let got = link();
+            set(0o700);
+            let e = got.expect_err("a shut store");
+            assert!(
+                e.starts_with(store.to_str().unwrap())
+                    && e.contains("chmod 700")
+                    && !e.contains("Permission denied"),
+                "{e}"
+            );
+            assert!(link().is_ok(), "{harness}: the fix opens it again");
+        }
+    }
+
     #[test]
     fn claude_code_gets_its_store_folder_by_variable_only_when_the_switch_is_on() {
         let s = scratch("cc");
