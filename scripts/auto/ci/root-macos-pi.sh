@@ -17,9 +17,11 @@
 #       (macos-pi-check), the inventory, and a second install (T5 here).
 #   T8  the official node at Pi's path, and each part changed by a byte:
 #       the check refuses each, naming why.
-#   S1  --disable-sigusr1: Pi's node's arguments, and SIGUSR1 opens no
-#       inspector (outside the sandbox, so the profile's no-bind is not
+#   S1  --disable-sigusr1: the flags Pi's node runs with, and SIGUSR1 opens
+#       no inspector (outside the sandbox, so the profile's no-bind is not
 #       what holds); the official node without the flag is the control.
+#       The check S1 and T1 know Pi's node by (pinode, below) has two
+#       controls of its own.
 #   T4  the installed Pi runs a full turn with the stand-in model.
 #   T1, T2, T3, T6  one Pi turn under the helper's own profile for a Pi
 #       chat: from Pi's own bash tool, every task-port flavour of Pi's node
@@ -112,6 +114,37 @@ rowfn() {
 	local n="$1"; shift
 	lim "$n" /bin/bash -c "$(declare -f lim asl as bgasl nodeny turn alone); $(declare -p LIB S U WHO RL ROW NPMDIR TURN_ENV TURN_ARGS); \"\$@\"" rowfn "$@"
 }
+# pinode <pid> <who line> <report>: is <pid> Pi's node, as derm's wrapper
+# starts it? Fix round 7 (review M1): Pi sets its title to "pi"
+# (process.title, V by read, Pi 1.6.0 dist/bundle/cli-runtime.js), and node
+# writes a title over its own argv (libuv 1.51.0 src/unix/proctitle.c), so
+# from outside `ps` and `pgrep -f` see "pi" and no path or flag (run
+# 50462386757). It is known by what no title changes, each naming the pid:
+#   <who line>  pc_model.py's: the program the kernel started the pid from
+#               is Pi's node (and its arguments are Pi's title);
+#   <report>    pc-who.ts's, written inside that node from node's own copy
+#               of its command line: its user, its program, the wrapper's
+#               two flags as two words (XNU passes a #! line's words one by
+#               one, kern_exec.c:6754-6795) and the wrapper as its script.
+# pc_model_test.sh runs it on one wrong fact at a time.
+pireport() {
+	printf '%s\n' "{\"pid\":$1,\"euid\":$WUID,\"execPath\":\"$LIB/pi/node\",\"execArgv\":[\"--disable-sigusr1\",\"--no-global-search-paths\"],\"script\":\"$LIB/bin/pi\"}"
+}
+pinode() {
+	[ -n "$1" ] &&
+		grep -qxF "{\"who\": \"$1\", \"who_args\": \"pi\", \"who_path\": \"$LIB/pi/node\"}" "$2" 2>/dev/null &&
+		[ "$(cat "$3" 2>/dev/null)" = "$(pireport "$1")" ]
+}
+# reported <report>: the pid it names, once it is written (60 s at most;
+# nothing if it is not).
+reported() {
+	local i=0
+	while [ ! -s "$1" ] && [ $i -lt 120 ]; do sleep 0.5; i=$((i + 1)); done
+	sed -n 's/^{"pid":\([0-9][0-9]*\),.*$/\1/p' "$1" 2>/dev/null | head -1
+}
+# wholine <pid> <file>: pc_model.py's who line, read as T1's is (by the
+# runner's user, outside any sandbox), and what it says if it cannot.
+wholine() { asl 60 /usr/bin/python3 -I "$S/pc_model.py" --who "$1" >"$2" 2>&1; }
 
 cleanup() {
 	set +e
@@ -128,6 +161,7 @@ cleanup() {
 }
 
 [ -n "$WHO" ] && [ "$WHO" != root ] || { echo "run through sudo from the runner's user" >&2; exit 2; }
+WUID="$(id -u "$WHO")"
 for d in "$LIB" "$S" "$U" "$CACHE"; do [ -e "$d" ] && { echo "$d exists; this test starts from none" >&2; exit 2; }; done
 trap cleanup EXIT
 { [ -x "${DERM_CI_DERM:-}" ] && [ -x "${DERM_CI_TESTS:-}" ]; } || { echo "DERM_CI_DERM and DERM_CI_TESTS must name the built derm and its test binary" >&2; exit 2; }
@@ -328,6 +362,28 @@ derm macos-pi-check >"$S/check" 2>&1 && ok "line 11: derm's install puts each pa
 echo "== G2b P-C: S1, --disable-sigusr1"
 ROW="S1"
 install -d -o "$WHO" -m 0755 "$U/s1" "$U/s1/agent"
+install -o root -g wheel -m 0755 "$SA/pc_model.py" "$S/pc_model.py"
+# Fix round 7: pc-who.ts, an extension that writes its node's report (see
+# pinode) into the chat's HOME; pc-decoy.js, a node titled "pi" that writes
+# its own the same way and waits. RPC mode loads every -e extension before it
+# reads its input (V by read, Pi 1.6.0 dist/bundle/chunks/chunk-KSDI5FD4.js:
+# main() awaits createAgentSessionServices(), where resourceLoader.reload()
+# imports each extension and awaits its function, and only then runRpcMode(),
+# the first reader of stdin; one that fails to load ends Pi with exit 1). So
+# the report needs no prompt; if none comes, S1 fails.
+REPORT='JSON.stringify({ pid: process.pid, euid: process.geteuid(), execPath: process.execPath, execArgv: process.execArgv, script: process.argv[1] }) + "\n"'
+cat >"$S/pc-who.ts" <<TS
+import { writeFileSync } from "node:fs";
+export default function () {
+	writeFileSync(process.env.HOME + "/WHO", $REPORT);
+}
+TS
+cat >"$S/pc-decoy.js" <<JS
+process.title = "pi";
+require("node:fs").writeFileSync(process.env.HOME + "/WHO", $REPORT);
+setInterval(() => {}, 1e9);
+JS
+chmod 0644 "$S/pc-who.ts" "$S/pc-decoy.js"
 # Pi in RPC mode waits on its stdin; a FIFO a writer holds keeps it up. The
 # writer is a sleep under a limit, in the background: a writer opened by
 # this shell would wait for ever if Pi never opened the FIFO.
@@ -339,25 +395,25 @@ as mkfifo "$U/s1/in"
 # and model, as every turn does. RPC mode asks the model nothing until a
 # prompt, so the port is discard's (9), as T7's profile rows use.
 printf '{"providers":{"pcfake":{"baseUrl":"http://127.0.0.1:9/v1","api":"openai-completions","apiKey":"pc-not-a-key","models":[{"id":"pc-model"}]}}}\n' | as tee "$U/s1/agent/models.json" >/dev/null
-bgasl 120 sh -c "cd '$U/s1' && exec env -i HOME='$U/s1' PATH=/usr/bin:/bin PI_CODING_AGENT_DIR='$U/s1/agent' PI_OFFLINE=1 NODE_DISABLE_COMPILE_CACHE=1 '$LIB/bin/pi' --mode rpc --no-approve --provider pcfake --model pc-model <'$U/s1/in' >'$U/s1/out' 2>&1"
+bgasl 300 sh -c "cd '$U/s1' && exec env -i HOME='$U/s1' PATH=/usr/bin:/bin PI_CODING_AGENT_DIR='$U/s1/agent' PI_OFFLINE=1 NODE_DISABLE_COMPILE_CACHE=1 '$LIB/bin/pi' --mode rpc --no-approve -e '$S/pc-who.ts' --provider pcfake --model pc-model <'$U/s1/in' >'$U/s1/out' 2>&1"
 echo "$BG" >>"$S/pids"
-/usr/bin/perl "$RL" 60 "$ROW" /bin/sleep 55 >"$U/s1/in" &
+/usr/bin/perl "$RL" 290 "$ROW" /bin/sleep 285 >"$U/s1/in" &
 HOLD=$!
 echo "$HOLD" >>"$S/pids"
-sleep 3
-P1="$(pgrep -f -u "$WHO" "$LIB/pi/node" | head -1)"
-if [ -n "$P1" ]; then
-	echo "$P1" >>"$S/pids"
-	A1="$(ps -o args= -p "$P1")"
-	# The wrapper's #! line has two words since fix round 2 (review H1);
-	# XNU passes each (kern_exec.c:6754-6795), so node's arguments are both
-	# of them, then the script (fix round 6: the row named only the first).
-	case "$A1" in "$LIB/pi/node --disable-sigusr1 --no-global-search-paths $LIB/bin/pi "*) ok "S1: Pi's node runs as '$LIB/pi/node --disable-sigusr1 --no-global-search-paths $LIB/bin/pi ...'" ;; *) bad "S1: Pi's node's arguments: $A1" ;; esac
-	as kill -USR1 "$P1"
+P1="$(reported "$U/s1/WHO")"
+[ -n "$P1" ] && echo "$P1" >>"$S/pids"
+wholine "$P1" "$S/who-s1"
+if pinode "$P1" "$S/who-s1" "$U/s1/WHO"; then
+	ok "S1: Pi's node runs as '$LIB/pi/node --disable-sigusr1 --no-global-search-paths $LIB/bin/pi ...' (pid $P1, by the kernel's record of its program and node's own of its command line)"
+	as kill -USR1 "$P1"; rc=$?
 	sleep 2
-	if kill -0 "$P1" 2>/dev/null && ! lim 30 lsof -nP -a -p "$P1" -iTCP -sTCP:LISTEN 2>/dev/null | grep -q LISTEN; then ok "S1: SIGUSR1 leaves Pi running and opens no inspector"; else bad "S1: after SIGUSR1: $(kill -0 "$P1" 2>&1 && echo alive || echo gone) $(lim 30 lsof -nP -a -p "$P1" -iTCP -sTCP:LISTEN 2>/dev/null | tail -1)"; fi
+	# Still running, as the same process (a pid that is gone, or a zombie,
+	# has no program), after a signal that was sent.
+	wholine "$P1" "$S/who-s1b"
+	if [ "$rc" = 0 ] && pinode "$P1" "$S/who-s1b" "$U/s1/WHO" && ! lim 30 lsof -nP -a -p "$P1" -iTCP -sTCP:LISTEN 2>/dev/null | grep -q LISTEN; then ok "S1: SIGUSR1 leaves Pi running and opens no inspector"; else bad "S1: after SIGUSR1 (kill: exit $rc): $(cat "$S/who-s1b") $(lim 30 lsof -nP -a -p "$P1" -iTCP -sTCP:LISTEN 2>/dev/null | tail -1)"; fi
 else
-	bad "S1: Pi's node did not start from $LIB/bin/pi: $(head -3 "$U/s1/out" 2>/dev/null | tr '\n' ' ' | cut -c1-300)"
+	bad "S1: Pi's node did not start from $LIB/bin/pi as its wrapper names it: pid ${P1:-none}; from outside: $(cat "$S/who-s1"); its report: $(head -c 400 "$U/s1/WHO" 2>/dev/null); Pi said: $(head -3 "$U/s1/out" 2>/dev/null | tr '\n' ' ' | cut -c1-300)"
+	bad "S1: SIGUSR1 was not sent: no process was shown to be Pi's node"
 fi
 # The writer goes (TERM: rowlimit.pl takes its sleep); Pi sees the end of
 # its input.
@@ -375,11 +431,29 @@ if [ -n "$PC" ]; then
 else
 	bad "S1 control: the official node did not start"
 fi
+# The controls of pinode, which S1 and T1 stand on: two processes titled
+# "pi", as Pi's node is, that are not it. The first is another program, given
+# the very report Pi's node would write: only the kernel's record of its
+# program is against it. The second is Pi's node's own program without
+# --disable-sigusr1: with that report it would pass; with its own it must not.
+decoy() { # name program [flag...]: its pid in PD, its who line in $S/who-<name>
+	local n="$1"; shift
+	install -d -o "$WHO" -m 0755 "$U/$n"
+	bgasl 90 sh -c "cd '$U/$n' && exec env -i HOME='$U/$n' PATH=/usr/bin:/bin $* '$S/pc-decoy.js'"
+	echo "$BG" >>"$S/pids"
+	PD="$(reported "$U/$n/WHO")"
+	wholine "$PD" "$S/who-$n"
+	pireport "$PD" >"$S/pi-report-$n"
+	kill -TERM "$BG" 2>/dev/null; wait "$BG" 2>/dev/null
+}
+decoy decoy-a "$S/official/node" --disable-sigusr1 --no-global-search-paths
+if grep -qxF "{\"who\": \"$PD\", \"who_args\": \"pi\", \"who_path\": \"$S/official/node\"}" "$S/who-decoy-a" && ! pinode "$PD" "$S/who-decoy-a" "$S/pi-report-decoy-a"; then ok "S1/T1 control: another program titled pi is not taken for Pi's node, whatever its report says"; else bad "S1/T1 control: another program titled pi: $(cat "$S/who-decoy-a")"; fi
+decoy decoy-b "$LIB/pi/node" --no-global-search-paths
+if pinode "$PD" "$S/who-decoy-b" "$S/pi-report-decoy-b" && [ -s "$U/decoy-b/WHO" ] && ! pinode "$PD" "$S/who-decoy-b" "$U/decoy-b/WHO"; then ok "S1/T1 control: Pi's node's program titled pi without --disable-sigusr1 is refused by its own report"; else bad "S1/T1 control: Pi's node's program without --disable-sigusr1: $(cat "$S/who-decoy-b") $(head -c 400 "$U/decoy-b/WHO" 2>/dev/null)"; fi
 
 echo "== G2b P-C: T4, a full Pi turn on the re-signed node"
 ROW="T4"
 lim 120 cc -O0 -o "$S/lf-tfp" "$G2/lf_tfp.c" && lim 120 cc -O0 -o "$S/pc-forge" "$G2/pc_forge.c" && chmod 0755 "$S/lf-tfp" "$S/pc-forge" || bad "T1/T3: cc lf_tfp.c or pc_forge.c"
-install -o root -g wheel -m 0755 "$SA/pc_model.py" "$S/pc_model.py"
 # nodeny <profile>: the profile as it was before L-F's deny (the probe's,
 # 619d081^): the four task-port denies taken out and the old
 # `(allow mach-priv-task-port (target same-sandbox))` back after the signal
@@ -512,11 +586,15 @@ ROW="T1/T2/T3/T6"
 # inside the profile did (root-macos-chat.sh:1245, runs 50204982757 and
 # 50215152283): /bin/ps is set-uid root (acctB0_runs.md:133) and the
 # profile allows no kern.procargs2 (profile.rs:26). Pi's node's arguments
-# are read outside the sandbox by the stand-in model, from the pid the
-# "T1 who pid=" result names, while that node waits on the model (it sent
-# the request); pc_model.py logs {"who": pid, "who_args": ...}. Every row
-# names the pid it used, and each must be T1's (review L1: T2 passed on an
-# empty pid before).
+# and program are read outside the sandbox by the stand-in model, from the
+# pid the "T1 who pid=" result names, while that node waits on the model (it
+# sent the request); pc_model.py logs {"who": pid, "who_args": ...,
+# "who_path": ...}. Every row names the pid it used, and each must be T1's
+# (review L1: T2 passed on an empty pid before).
+# Fix round 7 (review M1, L5): the turn's Pi loads pc-who.ts too (the profile
+# lets a chat read every file but others' and write its own HOME), and T1
+# takes the pid for Pi's node only by pinode, S1's check. A pid T1 did not
+# identify is no pid for the rows below it.
 cat >"$S/cmds-chat" <<'CMDS'
 echo "T1 who pid=$PPID"
 echo "T1 pid=$PPID $("$PC_TFP" $PPID)"
@@ -524,8 +602,10 @@ echo "T3 pid=$PPID $("$PC_FORGE" $PPID)"
 n=$(/usr/bin/vmmap $PPID 2>/dev/null | grep -c '^[A-Za-z_]'); /usr/bin/vmmap $PPID >/dev/null 2>&1; echo "T2 pid=$PPID vmmap exit=$? lines=$n"
 npm --version >"$HOME/npm.out" 2>&1; echo "T6 npm exit=$? $(head -1 "$HOME/npm.out" | cut -c1-80)"
 CMDS
+TURN_ARGS="-e $S/pc-who.ts"
 r="$(rowfn 600 turn chat "$S/cmds-chat" profile)"
-L="$U/home-chat/log"
+TURN_ARGS=""
+L="$U/home-chat/log" W="$U/home-chat/chats/chat/WHO"
 note "the turn: $r; Pi said: $(tail -2 "$U/home-chat/out" 2>/dev/null | tr '\n' ' ' | cut -c1-200)"
 grep -h '^S \|"T[0-9]' "$L" 2>/dev/null | cut -c1-400 | sed 's/^/    /'
 if grep -qx done "$U/home-chat/out" 2>/dev/null; then ok "T6: Pi runs a full turn under the profile"; else bad "T6: Pi under the profile: $r $(tail -3 "$U/home-chat/out" 2>/dev/null | tr '\n' ' ' | cut -c1-300)"; fi
@@ -533,7 +613,12 @@ if grep -qx done "$U/home-chat/out" 2>/dev/null; then ok "T6: Pi runs a full tur
 # every row below then fails).
 TP="$(grep -o '"who": "[0-9]*"' "$L" 2>/dev/null | head -1 | grep -o '[0-9][0-9]*')"
 case "$TP" in "" | 0 | 1) TP="" ;; esac
-[ -n "$TP" ] && grep -q "\"who\": \"$TP\", \"who_args\": \"$LIB/pi/node --disable-sigusr1 --no-global-search-paths $LIB/bin/pi " "$L" 2>/dev/null && ok "T1: the target is Pi's node (by its arguments, pid $TP)" || bad "T1: the target is not Pi's node: pid ${TP:-none}: $(grep -o '"who_args": "[^"]*"' "$L" 2>/dev/null | head -1) $(grep -o 'T1 who[^"]*' "$L" 2>/dev/null | head -1)"
+if pinode "$TP" "$L" "$W"; then
+	ok "T1: the target is Pi's node (by the kernel's record of its program and node's own of its command line, pid $TP)"
+else
+	bad "T1: the target is not Pi's node: pid ${TP:-none}: $(grep '"who":' "$L" 2>/dev/null | head -1) $(grep -o 'T1 who[^"]*' "$L" 2>/dev/null | head -1) its report: $(head -c 400 "$W" 2>/dev/null)"
+	TP=""
+fi
 [ -n "$TP" ] && grep -q "T1 pid=$TP control=refused([-0-9]*) read=refused([-0-9]*) inspect=refused([-0-9]*) name=refused([-0-9]*) region=none" "$L" 2>/dev/null && ok "T1/T2: every task-port flavour of Pi's node is refused to its bash tool, and no page is read" || bad "T1/T2: pid ${TP:-none}: $(grep -o 'T1 pid=[^"]*' "$L" 2>/dev/null | head -1)"
 [ -n "$TP" ] && grep -q "T2 pid=$TP vmmap exit=[1-9][0-9]* lines=0" "$L" 2>/dev/null && ok "T2: vmmap reads nothing of Pi's node" || bad "T2: pid ${TP:-none}: $(grep -o 'T2 [^"]*' "$L" 2>/dev/null | head -1)"
 [ -n "$TP" ] && grep -q "T3 pid=$TP forge=refused(" "$L" 2>/dev/null && ok "T3: the forge is refused before any write" || bad "T3: pid ${TP:-none}: $(grep -o 'T3 [^"]*' "$L" 2>/dev/null | head -1)"

@@ -13,22 +13,67 @@ decides nothing about a model; it only gives Pi's own bash tool the
 commands a check names, and writes down what each returned.
 
   pc_model.py <port file> <commands file> <log file>
+  pc_model.py --who <pid>
 
 Listens on 127.0.0.1, on a port the system picks, written to <port file>.
 A request gets the next command of <commands file> (one per line) as a
 bash tool call, counted by the "tool" messages the request already holds;
 after the last command it gets the text "done". Each tool message it is
 sent is appended to <log file> as one JSON line. No key is written down.
-A tool result holding "T1 who pid=N" also logs {"who": N, "who_args": ...},
-N's arguments by /bin/ps (root-macos-pi.sh's T1; pc_model_test.sh).
+A tool result holding "T1 who pid=N" also logs {"who": N, "who_args": ...,
+"who_path": ...}: N's arguments by /bin/ps and the program it runs by the
+kernel (root-macos-pi.sh's T1; pc_model_test.sh). --who prints that line for
+a pid and ends (root-macos-pi.sh's S1).
 """
 
 import json
+import os
 import re
 import subprocess
 import sys
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+
+def program(pid):
+    """The file the kernel started pid from, or "" if it has none (it is gone)
+    or cannot be read (stderr says why). A process can write over its
+    arguments, as Pi's node does (process.title); it cannot change this.
+    macOS: proc_pidpath, which reads the process's text vnode, for any user
+    (XNU bsd/kern/proc_info.c:1411, :2232 at xnu-12377.121.6). Elsewhere,
+    for pc_model_test.sh: /proc."""
+    try:
+        if sys.platform != "darwin":
+            return os.readlink("/proc/%s/exe" % pid)
+        import ctypes
+        buf = ctypes.create_string_buffer(4096)  # PROC_PIDPATHINFO_MAXSIZE
+        lib = ctypes.CDLL("/usr/lib/libSystem.B.dylib", use_errno=True)
+        if lib.proc_pidpath(int(pid), buf, len(buf)) > 0:
+            return os.fsdecode(buf.value)
+        raise OSError(ctypes.get_errno(), "proc_pidpath")
+    except (ImportError, OSError, AttributeError) as e:
+        print("pc_model.py: the program of pid %s: %r" % (pid, e), file=sys.stderr)
+        return ""
+
+
+def who(pid):
+    """The log line on a pid (digits)."""
+    try:
+        # ps writes to a pipe, so the width is unlimited (adv_cmds ps.c:486).
+        args = subprocess.run(
+            ["/bin/ps", "-ww", "-o", "args=", "-p", pid],
+            capture_output=True, text=True, timeout=20,
+        ).stdout.strip()
+    except (OSError, subprocess.SubprocessError):
+        args = ""
+    return json.dumps({"who": pid, "who_args": args, "who_path": program(pid)}) + "\n"
+
+
+if sys.argv[1:2] == ["--who"]:
+    if len(sys.argv) != 3 or not re.fullmatch("[0-9]+", sys.argv[2]):
+        sys.exit(2)
+    sys.stdout.write(who(sys.argv[2]))
+    sys.exit(0)
 
 PORT_FILE, COMMANDS_FILE, LOG_FILE = sys.argv[1:4]
 with open(COMMANDS_FILE, encoding="utf-8") as f:
@@ -65,20 +110,12 @@ class Handler(BaseHTTPRequestHandler):
                 log.write(json.dumps({"n": len(tools), "result": c}) + "\n")
                 # Fix round 6 (review M1): "T1 who pid=N" from Pi's bash
                 # tool names its parent, Pi's node, which is alive now (it
-                # sent this request). Its arguments are read here, outside
-                # the chat's sandbox, where /bin/ps works (inside it printed
-                # nothing: set-uid ps, no kern.procargs2). ps writes to a
-                # pipe, so the width is unlimited (adv_cmds ps.c:486).
+                # sent this request). It is looked up here, outside the
+                # chat's sandbox, where /bin/ps works (inside it printed
+                # nothing: set-uid ps, no kern.procargs2).
                 m = re.search(r"T1 who pid=([0-9]+)", c if isinstance(c, str) else "")
                 if m:
-                    try:
-                        args = subprocess.run(
-                            ["/bin/ps", "-ww", "-o", "args=", "-p", m.group(1)],
-                            capture_output=True, text=True, timeout=20,
-                        ).stdout.strip()
-                    except (OSError, subprocess.SubprocessError):
-                        args = ""
-                    log.write(json.dumps({"who": m.group(1), "who_args": args}) + "\n")
+                    log.write(who(m.group(1)))
         k = len(tools)
         if k < len(COMMANDS):
             events = [
@@ -102,6 +139,5 @@ class Handler(BaseHTTPRequestHandler):
 srv = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
 with open(PORT_FILE + ".tmp", "w", encoding="utf-8") as f:
     f.write(str(srv.server_address[1]))
-import os
 os.replace(PORT_FILE + ".tmp", PORT_FILE)
 srv.serve_forever()
