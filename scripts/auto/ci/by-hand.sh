@@ -27,10 +27,17 @@
 #   open_session, read out of it and never written here again, each part with
 #   that environment, a time limit, no terminal and nothing on its stdin.
 #
-# What still differs from the Mac: SIP is off here, so macOS refuses root
-# nothing, with or without Full Disk Access; the fetch (the job bridge-artifact
-# makes the real one, the step's way); the terminal (there is none at this end
-# either); and no program here was started from an app that macOS keeps track of.
+# What still differs from the Mac, so that no pass here shows it:
+# - SIP is off and TCC with it: macOS refuses root nothing, with or without Full
+#   Disk Access, and the step's own check of SIP is overridden;
+# - the fetch: the job bridge-artifact makes the real one, the step's way;
+# - the start: no terminal at this end either, a sudo that asks for no password,
+#   this job's own launchd session, and no app that macOS keeps track of, so its
+#   attribute com.apple.provenance is on nothing;
+# - derm-runner: made minutes before, with a made-up key and address, and floor 0;
+# - the machine: its macOS version, no traces of earlier runs, no rules of other
+#   software in pf and no VPN;
+# - stage 1's own step, which is not here: what it does around these parts.
 #
 # Never run it on a person's Mac: it makes the user derm-runner and leaves it,
 # and it stops where SIP is on. Written for /bin/bash 3.2 and BSD tools. Exit 0
@@ -148,13 +155,14 @@ show_deny_files() {
 	deny_files "$2" "$3" | sed 's/^/      /'
 }
 
-# What is so in the step's session. nohup's word on it is a note: it is why
-# nothing in the bundle starts a program by it.
+# What is so in the step's session. nohup is asked because it stopped the Mac's
+# first run by hand: where it can detach, this job's session is not like that one,
+# and a pass here would say nothing of the Mac's.
 in_session() { # by a shell of lim's, as the step does: setsid(2) takes no leader of a process group
 	lim 20 /bin/sh -c '"$@"; exit $?' _ /bin/sh "$S/session.sh" "$@" </dev/null 2>&1
 }
 the_session() {
-	local out
+	local out code
 	session_of "$STEP" >"$S/session.sh"
 	out="$(cd "$START" && in_session /usr/bin/perl -e '$| = 1; print "HUP ", $SIG{HUP} // "DEFAULT", ", terminal ", (open(my $t, "<", "/dev/tty") ? "there" : "none"),
 		", process group ", (getpgrp(0) == $$ ? "new" : "not new"), ", "; exec "/usr/bin/id", "-A"' | tr '\n' ' ')"
@@ -165,7 +173,11 @@ the_session() {
 	out="$(lim 20 /usr/bin/sudo -n -u derm-runner /usr/bin/nohup /usr/bin/true </dev/null 2>&1)"
 	note "nohup, as derm-runner, in this job's session: exit $?${out:+, $out}"
 	out="$(in_session /usr/bin/sudo -n -u derm-runner /usr/bin/nohup /usr/bin/true)"
-	note "nohup, as derm-runner, in the step's session: exit $?${out:+, $out}"
+	code=$?
+	case "$code:$out" in
+	127:*"can't detach from console"*) ok "as at the Mac, nohup cannot detach in the step's session: $out" ;;
+	*) bad "nohup does not fail in the step's session as it does at the Mac: exit $code${out:+, $out}" ;;
+	esac
 }
 
 nothing_left() { # $1 after what

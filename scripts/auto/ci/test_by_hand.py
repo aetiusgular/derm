@@ -29,7 +29,8 @@ HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[2]
 # The words of the Mac's first run by hand (macOS 27.2.1), and of CI's chats on
 # macOS 27.0.1 (run 51228546160).
-NOHUP = "#!/bin/sh\necho \"nohup: can't detach from console: No such process\" >&2\nexit 127\n"
+CANNOT = "nohup: can't detach from console: No such process\n"
+NOHUP = "#!/bin/sh\necho \"%s\" >&2\nexit 127\n" % CANNOT.strip()
 # In the daemon's place: says whether a hangup would end it, then stays.
 SAYS = """#!/usr/bin/perl
 open(my $f, ">", "$ENV{SAID}.new") or die;
@@ -257,7 +258,7 @@ esac""",
     "uname": "echo Darwin",
     "csrutil": "echo 'System Integrity Protection status: disabled.'",
     "sudo": 'while :; do case "$1" in -n) shift ;; -u) shift 2 ;; *) break ;; esac; done; exec "$@"',
-    "nohup": """[ -n "${AUID:-}" ] && [ ! -e "@R@/nohup-works" ] && { echo "nohup: can't detach from console: No such process" >&2; exit 127; }
+    "nohup": """[ -z "${AUID:-}" ] || [ -e "@R@/nohup-works" ] || { cat "@R@/nohup-says" >&2; exit "$(cat "@R@/nohup-exit")"; }
 exec "$@\"""",
     "pgrep": 'cat "@R@/programs" | grep .',
     "zip": 'cat "$4" >"$3"',
@@ -298,7 +299,7 @@ class ByHandItself(test_g2b_mac.Folder):
         self.step()
         self.write(self.steps + "g2a-bridge-result", "#!/bin/sh\ncat %s/private/var/db/derm-g2a-bridge.txt\ncat %s/result-more\n" % (self.d, self.d)).chmod(0o755)
         for n, text in (("asks", ZIP_URL), ("says", "g2a-bridge: started by hand (audit user 501), 99 GB free (floor 0); the work runs\n"), ("exit", "0"),
-                        ("record", "derm g2a-bridge\naudit user: 1234 (derm-runner is 1234)\n%s\n" % END), ("users", ""), ("programs", ""), ("result-more", "")):
+                        ("record", "derm g2a-bridge\naudit user: 1234 (derm-runner is 1234)\n%s\n" % END), ("users", ""), ("programs", ""), ("result-more", ""), ("nohup-says", CANNOT), ("nohup-exit", "127")):
             self.write(n, text)
         self.write("bundle/MANIFEST", "commit %s\n" % ("1" * 40))
         self.write("bundle/scripts/auto/ci/g2b/g2b-required", "required 1\nx\n")
@@ -382,9 +383,15 @@ class ByHandItself(test_g2b_mac.Folder):
         self.step()
         # Review of the by-hand path, low 4: where nohup works, a green run
         # would not show what stopped the Mac's.
+        no = "nohup does not fail in the step's session as it does at the Mac: exit "
+        for code, said in (("1", CANNOT), ("127", "nohup: /usr/bin/true: No such file or directory\n")):
+            with self.subTest(code=code, said=said):
+                self.write("nohup-exit", code)
+                self.write("nohup-says", said)
+                self.wrong("bridge", no + code + ", " + said.strip())
         self.write("nohup-works", "")
         for kind in ("bridge", "g2b"):
-            self.wrong(kind, "nohup does not fail in the step's session as it does at the Mac: exit 0")
+            self.wrong(kind, no + "0")
 
     def test_anything_left_is_a_fail_and_named(self):
         left = ["usr/local/lib/derm", "private/etc/derm", "private/var/lib/derm", "private/var/db/derm", "private/etc/ssh/sshd_config.d/100-derm.conf", "private/etc/sudoers.d/derm-x",

@@ -293,19 +293,18 @@ inventory() {
 
 # Cron's and at's deny files, given by path: for each a line with its mode,
 # owner, group, size, flags and sha256, then one for every flag, extended
-# attribute (its name alone) and entry of its access list. The flags' number is
-# there for those that have no name, less the 32 of compressed.
+# attribute (its size and sha256) and entry of its access list. The flags' number
+# is there for those that have no name, less the 32 of compressed; the attribute
+# that same_lists lets off goes by its name alone.
 deny_files() {
 	for _f in "$@"; do
-		if [ ! -e "$_f" ] && [ ! -L "$_f" ]; then
-			printf '%s absent\n' "$_f"
-			continue
-		fi
-		_s=$(stat -f '%Sp %Su:%Sg %z %f %Sf' "$_f") && _h=$(shasum -a 256 <"$_f") && _x=$(ls -lde@ "$_f") || _s=""
+		_s=$(stat -f '%Sp %Su:%Sg %z %f %Sf' "$_f" 2>/dev/null) && _h=$(shasum -a 256 <"$_f") && _x=$(ls -lde@ "$_f") || _s=""
 		# shellcheck disable=SC2086 # stat's five words, on purpose
 		set -- $_s
 		[ $# = 5 ] && [ "$4" -ge 0 ] 2>/dev/null || {
-			printf '%s not read\n' "$_f"
+			# Absent only when that is why the lookup failed.
+			/usr/bin/perl -e 'exit(lstat($ARGV[0]) || !$!{ENOENT})' "$_f" && _s=absent || _s="not read"
+			printf '%s %s\n' "$_f" "$_s"
 			continue
 		}
 		printf '%s %s %s %s bytes, flags %s, sha256 %s\n' "$_f" "$1" "$2" "$3" "$(($4 & -33))" "${_h%% *}"
@@ -314,7 +313,16 @@ deny_files() {
 			NR == 1 { n = split($0, w, ","); for (i = 1; i <= n; i++) if (w[i] != "-") print "flag " w[i]; next }
 			NR == 2 { next }
 			sub(/^\t/, "") { sub(/\t[^\t]*$/, ""); print "attribute " $0; next }
-			{ sub(/^ */, ""); print "access " $0 }' | LC_ALL=C tr -c ' -~\n' '?' | LC_ALL=C sort | sed "s|^|$_f |"
+			{ sub(/^ */, ""); print "access " $0 }' | while IFS= read -r _l; do
+			case $_l in
+			'attribute com.apple.provenance') ;;
+			attribute*)
+				_v=$(xattr -px "${_l#attribute }" "$_f") && _l="$_l $(printf %s "$_v" | /usr/bin/perl -MDigest::SHA=sha256_hex -e '
+					$_ = pack "H*", join "", map { split } <STDIN>; print length($_), " bytes, sha256 ", sha256_hex($_)')" || _l="$_l not read"
+				;;
+			esac
+			printf '%s\n' "$_l"
+		done | LC_ALL=C tr -c ' -~\n' '?' | LC_ALL=C sort | sed "s|^|$_f |"
 	done
 }
 
@@ -323,6 +331,10 @@ deny_files() {
 # changes them in a file that is written (why: DenyFiles, test_mac_runner.py).
 same_lists() { # <before> <after>
 	_bad=0
+	grep -q . "$1" && grep -q . "$2" || {
+		echo "diff: a list is empty"
+		return 1
+	}
 	cmp -s "$1" "$2" || diff "$1" "$2" | LC_ALL=C awk '
 		!/^[<>] / { next }
 		{ seen = 1; what = substr($0, length($1 $2) + 3) }
@@ -333,6 +345,6 @@ same_lists() { # <before> <after>
 		{ print "diff " $0; bad = 1 }
 		END { exit (bad || !seen) }' || _bad=1
 	# Not read twice is not the same.
-	grep -hE '^/[^ ]+ not read$' "$1" "$2" && _bad=1
+	grep -hE '^/.* not read$' "$1" "$2" && _bad=1
 	return "$_bad"
 }

@@ -852,6 +852,10 @@ class DenyFiles(unittest.TestCase):
         a, b = (self.lines(self.PROVENANCE + f"holds {x} com.apple.provenance\n") for x in ("0102", "01020304"))
         self.assertEqual(self.same(a, b), (True, []))
         self.assertIn(" attribute com.apple.provenance\n", self.lines(self.PROVENANCE + "refused xattr\n"))
+        for name in ("com.apple.provenance2", "com.apple.provenance ", "x.com.apple.provenance"):
+            with self.subTest(name=name):
+                a, b = (self.lines(f"attribute {name}\nholds {x} {name}\n") for x in ("01", "02"))
+                self.assertFalse(self.same(a, b)[0])
         # Any other that cannot be read is never the same.
         out = self.lines(was + "refused xattr\n")
         self.assertIn(f"{self.f} attribute com.apple.quarantine not read\n", out)
@@ -922,6 +926,8 @@ class DenyFiles(unittest.TestCase):
                     self.assertFalse(same, said)
                     self.assertEqual([x for x in said if x.startswith("note: ")], [self.note("attribute com.apple.provenance came")] if beside else [])
                     self.assertEqual(len([x for x in said if x.startswith("diff > F attribute")]), 1, said)
+        # A character that is not printed is still one.
+        self.assertFalse(self.same(self.lines("attribute x\x01\n"), self.lines("attribute x\n"))[0])
         for flag in ("compressed2", "uncompressed", "compressed "):
             with self.subTest(flag=flag):
                 self.assertEqual(self.same("x\n", f"x\n{self.f} flag {flag}\n"), (False, [f"diff > F flag {flag}"]))
@@ -976,6 +982,8 @@ class DenyFiles(unittest.TestCase):
         self.assertEqual(self.same(a, a), (True, []))
         self.assertEqual(self.same(a, a.replace("ann", "bob")), (False, ["diff < ann 501", "diff > bob 501"]))
         self.assertEqual(self.same(a, a + "\n"), (False, ["diff > "]))
+        # Two lists that differ and of which diff shows no line, as it does not of bytes.
+        self.assertFalse(self.same(a + "\0a\n", a + "\0b\n")[0])
 
     def test_every_compare_of_the_two_files_has_this_rule(self):
         ci = HERE.parent / "ci"
@@ -2435,6 +2443,7 @@ facts: exit 0
         rc, out = self.run_step(FAKE_ZIP=z)
         res = self.result.read_text()
         self.assertEqual(rc, 1, res)
+        self.assertIn("\ndiff: the two lists could not be written down and compared\n", res)
         self.assertTrue(res.splitlines()[-1].endswith("; inventory: NOT equal)"), res)
 
     def test_tests_that_end_well_with_no_counts_are_a_fail(self):
@@ -2449,7 +2458,8 @@ facts: exit 0
 
     def test_any_other_change_to_a_deny_file_is_a_fail(self):
         for n, (cron, at, said) in enumerate((
-            ("attribute com.apple.provenance\\nattribute com.apple.quarantine\\n", "", "cron.deny attribute com.apple.quarantine"),
+            ("attribute com.apple.provenance\\nattribute com.apple.quarantine\\n", "",
+             f"cron.deny attribute com.apple.quarantine 1 bytes, sha256 {hashlib.sha256(b'x').hexdigest()}"),
             ("", "flag uchg\\n", "at.deny flag uchg"),
             ("flag compressed\\naccess 0: group:everyone deny write\\n", "", "cron.deny access 0: group:everyone deny write"),
         )):

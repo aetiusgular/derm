@@ -100,6 +100,20 @@ undo_one() { # $1 slug, $2 label
 	echo "  LEFT: $2 failed"
 	notes_of "$2" "$o"
 }
+# G2a line 2 (M1-5): the last account's undo takes the accounts' cron and at
+# lines and the SSH file out while derm's own program is there to ask macOS for
+# them. Asked once both undos have ended. What may not be looked up is not gone.
+undo_took_all() {
+	local f left=""
+	gone() { /usr/bin/perl -e 'exit(lstat($ARGV[0]) || !$!{ENOENT})' "$1"; }
+	for f in "$CRON/cron.deny" "$CRON/at.deny"; do
+		gone "$f" && continue
+		grep -qxE "$A|${A}b" "$f" 2>/dev/null
+		case $? in 0) left="$left $f" ;; 1) ;; *) left="$left $f (not read)" ;; esac
+	done
+	gone "$SSHD" || left="$left $SSHD"
+	[ -z "$left" ] && ok "the undo took the accounts' cron and at lines and derm's SSH file out (line 2)" || bad "after the undo derm's own is left in or at:$left"
+}
 # Fix round 3 (review L1): each path is there, not a link, a folder or a
 # regular file, root's (uid 0), with no group or world write bit, as
 # install.sh's check_one (contract C1's rule). The first that is not is
@@ -439,12 +453,7 @@ n="$(netstat -f unix -n 2>/dev/null | grep -c '/private/var/lib/derm/bridges')"
 [ "$n" = 0 ] && ok "no bridge socket is bound after the undo (test 12)" || bad "$n bridge sockets still listed by netstat"
 pkill -u "$P" -x derm-daemon; DAEMON=""
 for d in "$LIB" /private/etc/derm /private/var/lib/derm; do [ -e "$d" ] && bad "$d is left after the undo" || ok "no $d after the undo"; done
-# G2a line 2 (M1-5): the last undo takes these out while derm's own program is
-# there to ask macOS for them.
-left=""
-for d in "$CRON/cron.deny" "$CRON/at.deny"; do grep -qxE "$A|${A}b" "$d" 2>/dev/null && left="$left $d"; done
-{ [ -e "$SSHD" ] || [ -L "$SSHD" ]; } && left="$left $SSHD"
-[ -z "$left" ] && ok "the undo took the accounts' cron and at lines and derm's SSH file out (line 2)" || bad "after the undo derm's own is left in or at:$left"
+undo_took_all
 
 counts
 [ "$FAILED" = 0 ]

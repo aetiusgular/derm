@@ -670,62 +670,10 @@ installer_undo() {
 # macOS's own refusal never shows here (apply_tests.rs has a stand-in for it):
 # a lock on the file stands for any refusal.
 
-# scripts/auto/mac/lib/inventory.sh gets the next two as well: source it here in their place once it has them.
-#
-# Files as a compare of before and after reads them, given by path. For each: one
-# line with its mode, owner, group, size, flags and sha256, then a line for every
-# flag, for every extended attribute, by name, and for every entry of its access
-# list. The flags are there as a number too, since stat(1) names only those it
-# knows; the bit of `compressed` (32) is left out of it, so that flag has its own
-# line alone, for same_lists.
-deny_files() {
-	for _f in "$@"; do
-		if [ ! -e "$_f" ] && [ ! -L "$_f" ]; then
-			printf '%s absent\n' "$_f"
-			continue
-		fi
-		_s=$(stat -f '%Sp %Su:%Sg %z %f %Sf' "$_f") && _h=$(shasum -a 256 <"$_f") && _x=$(ls -lde@ "$_f") || _s=""
-		# shellcheck disable=SC2086 # stat's five words, on purpose
-		set -- $_s
-		[ $# = 5 ] && [ "$4" -ge 0 ] 2>/dev/null || {
-			printf '%s not read\n' "$_f"
-			continue
-		}
-		printf '%s %s %s %s bytes, flags %s, sha256 %s\n' "$_f" "$1" "$2" "$3" "$(($4 & -33))" "${_h%% *}"
-		# Apple's ls -e@ (file_cmds ls/print.c): the file's line; then a tab, the
-		# name, a tab and the size for each attribute; then the access list.
-		printf '%s\n%s\n' "$5" "$_x" | LC_ALL=C awk '
-			NR == 1 { n = split($0, w, ","); for (i = 1; i <= n; i++) if (w[i] != "-") print "flag " w[i]; next }
-			NR == 2 { next }
-			sub(/^\t/, "") { sub(/\t[^\t]*$/, ""); print "attribute " $0; next }
-			{ sub(/^ */, ""); print "access " $0 }' | LC_ALL=C tr -c ' -~\n' '?' | LC_ALL=C sort | sed "s|^|$_f |"
-	done
-}
-
-# Whether two of these lists, files, are the same. Each line that came or went is
-# printed as diff has it, and then the answer is no. Of a deny file two things,
-# by these names and no others, are a note instead, since macOS itself changes
-# them in a file that is written, whoever writes it.
-# - The flag compressed says only how macOS stored the bytes. A write drops it,
-#   and chflags(2) cannot set it (xnu bsd/sys/stat.h, decmpfs.c).
-# - The attribute com.apple.provenance comes with a file that a program started
-#   from an app writes or renames, and xattr -d leaves it there (read on macOS
-#   27.2.1 with SIP on; no source of Apple's was found).
-same_lists() { # <before> <after>
-	_bad=0
-	cmp -s "$1" "$2" || diff "$1" "$2" | LC_ALL=C awk '
-		!/^[<>] / { next }
-		{ seen = 1; what = substr($0, length($1 $2) + 3) }
-		$2 ~ /\/(cron|at)\.deny$/ && (what == "flag compressed" || what == "attribute com.apple.provenance") {
-			print "note: " $2 ": " what ($1 == "<" ? " went" : " came") " (macOS\047s own, not compared)"
-			next
-		}
-		{ print "diff " $0; bad = 1 }
-		END { exit (bad || !seen) }' || _bad=1
-	# Unread before and after is not the same.
-	grep -hE '^/[^ ]+ not read$' "$1" "$2" && _bad=1
-	return "$_bad"
-}
+# The Mac runner's reader of the deny files and its compare (deny_files,
+# same_lists): one rule, for its step, for g2b-exit.sh and for this script.
+# shellcheck source=scripts/auto/mac/lib/inventory.sh
+. "$(cd "$(dirname "$0")" && pwd)/../mac/lib/inventory.sh"
 
 # The compare's own check, with macOS's own tools on a made-up deny file:
 # whatever else comes, goes or changes shows, and the two things that macOS
@@ -744,6 +692,8 @@ compare_check() {
 :|xattr -w derm.test x "$f"
 :|xattr -w com.apple.provenance.x x "$f"
 xattr -w derm.test x "$f"|xattr -d derm.test "$f"
+xattr -w derm.test x "$f"|xattr -w derm.test y "$f"
+xattr -w derm.test x "$f"|xattr -w derm.test xx "$f"
 :|chflags uappnd "$f"
 :|chflags hidden "$f"
 :|chmod +a "everyone deny write" "$f"
@@ -806,10 +756,8 @@ undo_inventory() {
 	echo "references held: $(pfctl -s References 2>/dev/null | grep -c ' pfctl ')"
 }
 undo_compare() { # $1 when, $2 the inventory before the install
-	local said
-	printf '%s\n' "$2" >"$S/undo.was"
-	printf '%s\n' "$(undo_inventory)" >"$S/undo.is"
-	if said="$(same_lists "$S/undo.was" "$S/undo.is")"; then
+	local said=""
+	if printf '%s\n' "$2" >"$S/undo.was" && printf '%s\n' "$(undo_inventory)" >"$S/undo.is" && said="$(same_lists "$S/undo.was" "$S/undo.is")"; then
 		ok "$1: the inventory is the one before the install"
 	else
 		bad "$1: the inventory is not the one before the install (< before, > now)"

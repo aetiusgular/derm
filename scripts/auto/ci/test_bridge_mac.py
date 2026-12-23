@@ -936,6 +936,11 @@ class AfterUndo(unittest.TestCase):
         self.asked()
         self.at.chmod(0)
         self.assertEqual(self.ask(), f"  FAIL: after the undo derm's own is left in or at: {self.at} (not read)\n0 1\n")
+        # Nor is one that it may not even look up.
+        self.d.chmod(0)
+        self.addCleanup(self.d.chmod, 0o700)
+        self.assertEqual(self.ask(), f"  FAIL: after the undo derm's own is left in or at: {self.cron} (not read) {self.at} (not read) {self.ssh}\n0 1\n")
+        self.d.chmod(0o700)
 
     def test_it_is_asked_once_after_both_undos(self):
         t = SCRIPT.read_text()
