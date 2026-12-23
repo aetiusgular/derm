@@ -70,8 +70,13 @@ const NO_FILE: &str = "this chat's file from `derm run` is gone or is not this c
 
 const MAX_BYTES: u64 = 16 * 1024;
 
-/// How long a gate looks for its chat. Not held yet.
+/// How long a gate looks for its chat: it reads every program above it, and
+/// what it reads may be slow. An agent may run a call whose hook runs out of its
+/// time, which is 120 s where derm registers it (`connect/gates.json`), and an
+/// ask waits up to 90 of them (`gate::core::HOOK_ASK_CAP_SECONDS`).
 const LOOKS_FOR: Duration = Duration::from_secs(10);
+
+const TOO_LONG: &str = "derm's gate could not find out in 10 seconds whether a chat started it (this machine hardly answers, or very many programs are between the agent and what started it), so it refuses";
 
 /// What `derm run` writes for one chat.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -212,12 +217,22 @@ pub fn for_hook() -> Env {
     env
 }
 
-/// What `look` finds.
+/// What `look` finds within `limit`, else why every call is refused. A `look`
+/// that is late is left behind in its thread.
 fn in_time(
-    _limit: Duration,
+    limit: Duration,
     look: impl FnOnce() -> BTreeMap<String, String> + Send + 'static,
 ) -> BTreeMap<String, String> {
-    look()
+    let (say, hear) = std::sync::mpsc::channel();
+    let looking = std::thread::Builder::new()
+        .name("derm-gate-chat".into())
+        .spawn(move || {
+            let _ = say.send(look());
+        });
+    looking
+        .ok()
+        .and_then(|_| hear.recv_timeout(limit).ok())
+        .unwrap_or_else(|| BTreeMap::from([(REFUSED.to_string(), TOO_LONG.to_string())]))
 }
 
 /// Why no call is allowed in a hook that has no chat file: its variables say
@@ -549,10 +564,11 @@ fn started_as_this_user(in_a_domain: bool, names: &[&str]) -> BTreeMap<String, S
 }
 
 /// The first process of `line` (nearest first) from its top that is
-/// `readable`.
+/// `readable`. No process beneath it is asked: a start environment may be
+/// megabytes.
 #[cfg(unix)]
 fn first_of(line: &[u32], readable: &dyn Fn(u32) -> bool) -> Option<u32> {
-    line.iter().copied().filter(|p| readable(*p)).last()
+    line.iter().rev().copied().find(|p| readable(*p))
 }
 
 #[cfg(target_os = "linux")]
