@@ -697,6 +697,16 @@ class Run(Folder):
         self.assertEqual(len(self.tries()), 1)
         self.assertRegex(self.tries()[0], r"^/ -n -H -u derm-cim15 /usr/bin/env DERM_TEST_HOME=record /\S+ -I %s/private/tmp/derm-m15/ci/store_expiry\.py --try cim15$" % re.escape(str(self.d)))
         self.assertIn(self.TRIED, checks.listed(str(NEW)))
+        self.assertNotIn("nobody has signed in yet", out)
+        self.way_out()
+        (self.d / "undone").unlink()
+        # Its exit and its last line are the answer. What sudo or Python say
+        # beside it is no part of that, and is not lost.
+        program = self.ci / "g2b/store_expiry.py"
+        program.write_text(program.read_text().replace("import errno\n", "import errno, sys; print('a word of', 'Python\\'s', sep='\\n', file=sys.stderr)\n"))
+        code, out = self.sh("g2b-mac.sh")
+        self.assertEqual(code, 0, out)
+        self.assertRegex(out, r"(?m)^  note: E1's program, beside its answer: a word of Python's ?\n  pass: %s\n  note: E1's program: ready, run from /[ -~]+$" % re.escape(self.TRIED))
         self.way_out()
 
     def test_e1s_program_that_cannot_learn_what_runs_ends_the_checks(self):
@@ -725,10 +735,14 @@ class Run(Folder):
                 if words is None:
                     code, out = self.sh("g2b-mac.sh")
                     self.assertEqual((code, out.count("  pass: %s\n" % self.TRIED)), (0, 1), out)
+                    self.assertNotIn("nobody has signed in yet", out)
                 else:
                     # A failed check ends the parts: nobody is asked to sign in.
-                    out = self.run_fails(r"(?m)^  FAIL: %s: %s$" % (re.escape(self.TRIED), words))
+                    # The person reads that, and what there is to do.
+                    do = "end that program" if stays else "put that right"
+                    out = self.run_fails(r"(?m)^  FAIL: %s: %s\n  note: E1's program: nobody has signed in yet; %s and start again$" % (re.escape(self.TRIED), words, do))
                     self.assertIn("missing: %s\n" % self.TRIED, out)
+                self.assertEqual("  note: E1's program, beside its answer: Traceback (most recent call last): " in out, what == "no Python that can run it", out)
                 # Asked again for a chat that may end, and for nothing else.
                 self.assertEqual(len(self.tries()), n)
                 self.way_out()

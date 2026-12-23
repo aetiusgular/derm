@@ -1934,10 +1934,16 @@ class Expiry(Folder):
             if self.path.read_bytes() != was:
                 raise OSError(5, self.HELD["accessToken"])
             return real(*a)
-        with clock, unittest.mock.patch.object(os, "pread", pread), unittest.mock.patch.object(os, "pwrite", side_effect=os.pwrite) as w:
-            self.assertEqual(self.says(), (1, "not judged: stopped by OSError; its expiry time was %s and may now be %s\n" % (old, new)))
-        self.assertEqual(w.call_count, 1)
-        self.assertEqual(self.path.read_bytes(), was.replace(old.encode(), new.encode(), 1))
+        # After a whole write, one cut short, and one that ends in an error with
+        # a part of it written: that the new number may be there is known from
+        # before the write.
+        for what, n, there in (("whole", 99, new), ("cut short", 5, new[:5] + old[5:]), ("an error part-way", OSError(28, self.HELD["refreshToken"]), new[:7] + old[7:])):
+            with self.subTest(what), clock:
+                self.put(was)
+                with self.cut(n), unittest.mock.patch.object(os, "pwrite", side_effect=os.pwrite) as w, unittest.mock.patch.object(os, "pread", pread):
+                    self.assertEqual(self.says(), (1, "not judged: stopped by OSError; its expiry time was %s and may now be %s\n" % (old, new)))
+                self.assertEqual(w.call_count, 1)
+                self.assertEqual(self.path.read_bytes(), was.replace(old.encode(), there.encode(), 1))
 
     def closing(self, e):
         """os.close, which closes the store's file and then fails with e."""
