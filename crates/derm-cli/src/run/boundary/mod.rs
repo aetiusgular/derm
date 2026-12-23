@@ -199,6 +199,18 @@ fn shape(argv: &[String]) -> Shape<'_> {
     s
 }
 
+/// Whether the raw argv names a command that derm has no preset for.
+#[cfg(unix)]
+pub(crate) fn no_preset(argv: &[String]) -> bool {
+    shape(argv).harness.is_some_and(|h| h.id == "other")
+}
+
+/// `--cwd`'s value in the raw argv: the folder the chat starts in.
+#[cfg(unix)]
+pub(crate) fn named_cwd(argv: &[String]) -> Option<&str> {
+    shape(argv).cwd
+}
+
 pub(crate) fn choose_with(argv: &[String], probe: &mut dyn Probe) -> Result<Choice, (u8, String)> {
     let s = shape(argv);
     // An argv `args::parse` will refuse anyway (no harness, an unknown one,

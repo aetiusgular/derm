@@ -29,7 +29,7 @@ mod ask;
 pub(crate) mod files;
 pub(crate) mod presets;
 pub(crate) mod settings;
-mod shims;
+pub(crate) mod shims;
 
 #[cfg(test)]
 mod tests;

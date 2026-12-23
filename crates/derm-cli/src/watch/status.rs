@@ -354,7 +354,8 @@ fn plain_name(c: &str) -> bool {
 
 /// The first `<dir>/<name>` on PATH that is a regular file with an execute
 /// bit, in an absolute folder. A relative PATH entry (`.`, empty) is
-/// skipped: it names whatever folder `derm status` runs in.
+/// skipped: it names whatever folder `derm status` runs in. So is a shim of
+/// derm's own, which only leads to the program.
 #[cfg(unix)]
 pub fn find_on_path(name: &str, path: &str) -> Option<PathBuf> {
     use std::os::unix::fs::PermissionsExt;
@@ -364,7 +365,8 @@ pub fn find_on_path(name: &str, path: &str) -> Option<PathBuf> {
         }
         let p = Path::new(dir).join(name);
         if let Ok(m) = std::fs::metadata(&p) {
-            if m.is_file() && m.permissions().mode() & 0o111 != 0 {
+            let runs = m.is_file() && m.permissions().mode() & 0o111 != 0;
+            if runs && !crate::setup::shims::is_shim(&p) {
                 return Some(p);
             }
         }

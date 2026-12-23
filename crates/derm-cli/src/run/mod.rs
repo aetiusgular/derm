@@ -1736,6 +1736,34 @@ fn ungated_from_here(acp: bool, inside: Option<String>) -> Result<(), (u8, Strin
     Ok(())
 }
 
+/// `a` with the program that a shim of derm's hides on `path`: a link to one
+/// or a copy of one in any folder, and for a command with no preset, whose
+/// chat keeps the shims' folder on `PATH`, one in that folder.
+#[cfg(unix)]
+fn past_own_shims(mut a: args::Args, path: &str, cwd: &str) -> Result<args::Args, (u8, String)> {
+    let name = a.program.as_deref().unwrap_or(a.harness.command);
+    // `path` is empty where PATH is unset too, which means the system's own
+    // folders and not the current one.
+    if name.contains('/') || path.is_empty() {
+        return Ok(a);
+    }
+    match crate::setup::shims::past(name, path.as_ref(), Path::new(cwd)) {
+        Ok(None) => {}
+        Ok(Some(p)) => {
+            let p = p.into_os_string().into_string();
+            a.program = Some(p.map_err(|p| (2, format!("{p:?}: not a UTF-8 path")))?);
+        }
+        Err(shim) => {
+            let shim = shim.display();
+            return Err((
+                127,
+                format!("{name} is not on PATH, only derm's own shim for it ({shim})"),
+            ));
+        }
+    }
+    Ok(a)
+}
+
 fn run_io(argv: &[String], env: &RunEnv, filter: Option<StdioFilter>) -> Result<u8, (u8, String)> {
     // Help and argument errors before any probe (Mac test w5, MW5-1: `derm
     // run --help` ran `sbx version` and `sbx ls`, which can start sbx's
@@ -1805,16 +1833,23 @@ fn run_io(argv: &[String], env: &RunEnv, filter: Option<StdioFilter>) -> Result<
         &home,
         user::run_as_you(),
     )?;
+    #[cfg(target_os = "linux")]
+    let on_account = account.is_some();
+    #[cfg(target_os = "macos")]
+    let on_account = mac_account.is_some();
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    let on_account = false;
+    // An account's program is its own install, and sbx's is in its VM.
+    #[cfg(unix)]
+    let a = if on_account || a.boundary == Boundary::Sbx {
+        a
+    } else {
+        past_own_shims(a, &env.path, &cwd)?
+    };
     // Fix pass 6 (note BE section 1.5, option (e)): Claude Code's gate is
     // derm's own `--settings` registration, by the path of this derm. Both
     // are checked before anything starts.
     let claude_gate_by = if a.harness.id == "claude-code" && a.boundary != Boundary::Sbx {
-        #[cfg(target_os = "linux")]
-        let on_account = account.is_some();
-        #[cfg(target_os = "macos")]
-        let on_account = mac_account.is_some();
-        #[cfg(not(any(target_os = "linux", target_os = "macos")))]
-        let on_account = false;
         claude_gate::check_user_settings(&a.rest).map_err(|e| (2, e))?;
         claude_gate::check_settings_files(
             Path::new(&home),
@@ -5645,6 +5680,24 @@ mod end_to_end {
             "{}",
             ev[0]["detail"]
         );
+    }
+
+    /// `PATH` is empty in [`RunEnv`] where it is not set too. The system's own
+    /// folders are searched then, so a shim in the current folder hides nothing.
+    #[cfg(unix)]
+    #[test]
+    fn a_shim_in_the_current_folder_hides_nothing_where_path_is_not_set() {
+        let d = std::env::temp_dir().join(format!("derm-unset-path-{}", std::process::id()));
+        let shim = script(&d, "pi", crate::setup::shims::MARKER);
+        let dir = Path::new(&shim).parent().unwrap().to_str().unwrap();
+        let program = |path: &str| {
+            let a = args::parse(&s(&["pi", "--boundary", "none"])).unwrap();
+            past_own_shims(a, path, dir).map(|a| a.program)
+        };
+        assert_eq!(program(""), Ok(None));
+        let (code, why) = program(dir).unwrap_err();
+        assert!(code == 127 && why.contains(&shim), "{code} {why}");
+        let _ = std::fs::remove_dir_all(&d);
     }
 
     /// Mac test w5, MW5-1: help and argument errors are answered before
