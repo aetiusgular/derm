@@ -2053,7 +2053,7 @@ fn run_io(argv: &[String], env: &RunEnv, filter: Option<StdioFilter>) -> Result<
     };
     let mut p = plan::build(&inputs).map_err(|e| (2, e))?;
     if gate_is_yours {
-        project_files::hold(&mut p, &a, Path::new(&home));
+        project_files::hold(&mut p, &a, Path::new(&home), Path::new(&cwd));
     }
     // The re-review's FP13RR-5: srt 0.0.81 holds a missing `denyWrite` path by
     // mounting over its first missing part on the host for the chat's life

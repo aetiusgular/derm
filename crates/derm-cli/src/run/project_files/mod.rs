@@ -46,6 +46,7 @@ pub fn refusal(a: &Args, cwd: &Path, acp: bool) -> Result<(), String> {
     env.cwd = Some(cwd.to_path_buf());
     let taken = match a.harness.id {
         "codex" => unread_config_of_codex(a, &env),
+        "pi" => pi::unread(&env),
         id => taken(id, &env),
     };
     let Some(Taken { why, fix }) = taken else {
@@ -63,7 +64,7 @@ pub fn refusal(a: &Args, cwd: &Path, acp: bool) -> Result<(), String> {
 }
 
 /// Puts what holds derm's gate on in the chat that `a` starts into its plan.
-pub fn hold(plan: &mut Plan, a: &Args, home: &Path) {
+pub fn hold(plan: &mut Plan, a: &Args, home: &Path, cwd: &Path) {
     if a.ungated {
         return;
     }
@@ -72,6 +73,13 @@ pub fn hold(plan: &mut Plan, a: &Args, home: &Path) {
         let codex_home = super::own_driven::codex_home(codex_home.as_deref(), home);
         let derm = super::gate_exe();
         let say = codex::hold(plan, &a.rest, &codex_home, &etc(), derm.as_deref());
+        plan.notes.extend(say.map(|say| format!("derm run: {say}")));
+    }
+    if a.harness.id == "pi" {
+        let mut env = Env::real();
+        env.home = Some(home.to_path_buf());
+        env.cwd = Some(cwd.to_path_buf());
+        let say = pi::hold(plan, &a.rest, &env);
         plan.notes.extend(say.map(|say| format!("derm run: {say}")));
     }
 }

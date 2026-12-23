@@ -891,9 +891,9 @@ fn pi(env: &Env, home: &Path) -> Registered {
         }
         Err(e) => return Registered::Unknown(e),
     };
-    if let Some((entry, shown)) = pi::entry(&v, &agent, home) {
-        let shown = format!("{shown} in {}", settings.display());
-        return match pi::loads_the_gate(entry) {
+    if let Some(entry) = pi::entry(&v, &agent, home) {
+        let shown = format!("{} in {}", entry.shown, settings.display());
+        return match entry.loads_the_gate() {
             Some(true) => Registered::Yes(shown),
             Some(false) => Registered::No(format!(
                 "{shown}: that entry leaves out extensions/gate.ts, which is derm's gate"
