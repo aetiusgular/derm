@@ -221,6 +221,9 @@ pub fn split(text: &str) -> (Vec<Cmd>, Vec<String>) {
                 l.end_cmd();
                 // Here-document bodies follow the line that opened them.
                 for (delim, strip) in std::mem::take(&mut l.heredocs) {
+                    if i >= chars.len() {
+                        break; // the one before has no end and took the rest
+                    }
                     i += 1;
                     loop {
                         let start = i;
