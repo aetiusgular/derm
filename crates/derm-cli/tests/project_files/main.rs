@@ -11,6 +11,7 @@ mod exec;
 
 mod claude_code;
 mod codex;
+mod openclaude;
 mod pi;
 mod qwen_code;
 
