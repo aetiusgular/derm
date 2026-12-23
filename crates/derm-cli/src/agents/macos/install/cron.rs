@@ -10,7 +10,9 @@
 //!   acts on, root included (`crontab.c:127`, `misc.c:345-398`); a line
 //!   matches with one `\n` stripped, exactly (`misc.c:328-340`);
 //! - at(1) checks `at.allow`, else `at.deny` (`perm.c:98-139`); a name
-//!   matches only when a `\n` follows it (`perm.c:84-86`);
+//!   matches only when a `\n` follows it (`perm.c:84-86`); with neither file it
+//!   is root's alone, which crontab(1) is not (`COMMAND_MODE=legacy` lets
+//!   anyone use it then, `crontab.c:127`);
 //! - cron(8) runs `tabs/<name>` whatever the files say (`database.c:256`),
 //!   and an `at` job is a file in `jobs/` owned by its caller's uid
 //!   (`at.c:355`).
@@ -75,7 +77,7 @@ pub(crate) fn at_lists(text: &str, name: &str) -> bool {
 }
 
 /// One program's rule (a): its allow file decides when it is there; else
-/// its deny file must name the account.
+/// its deny file must name the account. With neither, `at` is root's alone.
 fn one_program(
     view: &dyn View,
     name: &str,
@@ -98,6 +100,7 @@ fn one_program(
     let add = format!("add it back: printf '\\n%s\\n' {name} | sudo tee -a {deny}");
     match view.file(deny) {
         Got::Bad(why) => Err(why),
+        Got::Missing if deny == AT_DENY => Ok(()),
         Got::Missing => Err(format!(
             "{deny} is not there, so nothing keeps {name} from {program}; {add}"
         )),

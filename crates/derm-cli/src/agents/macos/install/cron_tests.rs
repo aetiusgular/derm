@@ -81,12 +81,34 @@ fn e5b_a_deny_file_without_the_accounts_line_refuses() {
             "{file} {text:?}: {why}"
         );
     }
-    for file in [CRON_DENY, AT_DENY] {
-        let mut f = installed();
-        f.files.remove(file);
-        let why = refused(&f);
-        assert!(why.contains(file) && why.contains("not there"), "{why}");
-    }
+    let mut f = installed();
+    f.files.remove(CRON_DENY);
+    let why = refused(&f);
+    assert!(
+        why.contains(CRON_DENY) && why.contains("not there"),
+        "{why}"
+    );
+}
+
+/// With neither of its files `at` is root's alone (`perm.c:98-139`), so an
+/// absent `at.deny` holds. `crontab` is not: `COMMAND_MODE=legacy` lets anyone
+/// use it then (`crontab.c:127`, `misc.c:374`), so an absent `cron.deny`
+/// refuses. An `at.allow` that names the account still refuses.
+#[test]
+fn g2a_2_an_absent_at_deny_keeps_the_account_from_at() {
+    let mut f = installed();
+    f.files.remove(AT_DENY);
+    assert_eq!(closed(&f, NAME, 601), Ok(()));
+    f.files
+        .insert(AT_ALLOW.into(), Got::Text("derm-max\n".into()));
+    assert!(refused(&f).contains(AT_ALLOW));
+    // One that cannot be read is not absent.
+    let mut f = installed();
+    f.files.insert(
+        AT_DENY.into(),
+        Got::Bad(format!("{AT_DENY} could not be read: {EPERM}")),
+    );
+    assert!(refused(&f).contains(AT_DENY));
 }
 
 /// cron reads a last line with no newline as a line (`fgets`); so it

@@ -124,8 +124,10 @@ the anchor parses
 derm-cia's TCP is refused fast (<n>s)
 root still reaches the network
 #
-# root-macos.sh, "cron (step 15b)": writes cron.deny (plan 2.4).
+# root-macos.sh, "cron (step 15b)": writes cron.deny (plan 2.4) and moves
+# at.deny away.
 cron.deny stops derm-cia
+at, for derm-cia: open with an empty at.deny, refused with none
 #
 # root-macos.sh, "install.sh reads --derm once (G2a line 4)": installs that
 # must stop; CI only.
@@ -260,8 +262,8 @@ the flag compressed and com.apple.provenance: the compare notes each and finds n
 /private/etc/ssh/sshd_config.d/100-derm.conf unlocked, after the second run: the inventory is the one before the install
 round 1 of 2: an install, then its undo: exit 0
 round 1 of 2: the inventory is the one before the install
-round 2 of 2: an install, then its undo: exit 0
-round 2 of 2: the inventory is the one before the install
+round 2 of 2, with no at.deny: an install, then its undo: exit 0
+round 2 of 2, with no at.deny: the inventory is the one before the install
 derm's folders gone, two lines and the SSH file left: the undo prints three commands
 those commands, run: the inventory is the one before the install
 #
