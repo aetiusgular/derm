@@ -27,6 +27,7 @@ import sys
 import tempfile
 import threading
 import unittest
+import unittest.mock
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -87,6 +88,9 @@ class Turn:
                 e["detail"]["agentUser"] = {"os": "macos", "user": "derm-cim15", "uid": 601, "account": "cim15", "how": "sudo root helper",
                                             "harnessExe": "/usr/local/lib/derm/bin/claude", "signInTunnel": ["platform.claude.com:443"], "idle": True}
         self.events.insert(1, tap_request(self.chat))
+        for i, e in enumerate(self.events):
+            e["at"] = self.start + 1000 + i * 100
+        self.lost = set()
         self.calls, self.results, self.end, self.code = [], [], {"is_error": False, "subtype": "success", "result": MODEL_TEXT}, None
         if self.kind == "tools":
             self.k["hold"] = ["Grep:answer-1-2", "Glob:hit-3-4.g2b"]
@@ -148,6 +152,11 @@ class Turn:
         self.events.append(e)
         return e
 
+    def connect(self, verdict="admitted", host="platform.claude.com"):
+        """crates/derm-cli/src/agents/tunnel.rs; contracts/events.md 7.3."""
+        self.events.append({"id": "connect-%d" % len(self.events), "at": self.start + 5000, "chatId": self.chat, "source": "run", "kind": "signin.connect",
+                            "detail": {"connectHost": host, "port": 443, "verdict": verdict, "route": "tunnel"}})
+
     def drop(self, source, kind="approval"):
         self.events = [e for e in self.events if (e["source"], e["kind"]) != (source, kind)]
 
@@ -168,6 +177,8 @@ class Turn:
         (raw / "out").write_text("".join(json.dumps(x) + "\n" for x in self.raw()), encoding="utf-8")
         (raw / "err").write_text("".join(x + "\n" for x in self.derm), encoding="utf-8")
         (raw / "records").write_text("".join(json.dumps({"event": e}) + "\n" for e in self.events), encoding="utf-8")
+        for n in self.lost:
+            (raw / n).unlink()
         k = dict(self.k, stdout=raw / "out", stderr=raw / "err", records=raw / "records", sha_before=self.sha[0], sha_after=self.sha[1])
         if hasattr(self, "cards"):
             (raw / "cards").write_text("ready\n" + "".join(json.dumps(c) + "\n" for c in self.cards), encoding="utf-8")
@@ -247,6 +258,7 @@ class Judged(Folder):
         e.end = {"is_error": True, "subtype": "success", "result": "Failed to authenticate: OAuth session expired and could not be refreshed"}
         e.store["after"] = dict(e.store["before"]) if state == "there" else {"state": state}
         e.drop("tap", "tap.request")
+        e.connect()
         del self.turns["E2"]
         self.files["end.json"]["logout"] = {"fileBefore": False, "exit": 0, "fileAfter": False, "tunnelRefused": 0, "record": None}
         return e
@@ -405,6 +417,8 @@ class Judged(Folder):
                 ("another host", ev("tap", "tap.request", upstream="127.0.0.1"), "fail"),
                 ("runs untapped", lambda t: t.derm.append("derm run: --no-tap: this chat runs untapped; its gate and the OS feed still record it"), "fail"),
                 ("the tap off", ev("run", "run.start", tap={"on": False}), "fail"), ("--ungated", lambda t: t.derm.append("derm run: NO DERM GATE in this chat (--ungated)"), "fail"),
+                ("records of another time", lambda t: [e.update(at=e["at"] - 365 * 24 * HOUR) for e in t.events], "fail"), ("one record from before", lambda t: t.events[1].update(at=t.start - 60_000), "fail"),
+                ("one from after", lambda t: t.events[-1].update(at=t.start + 60_000), "fail"), ("a record with no time", lambda t: t.events[1].update(at=None), "fail"),
                 ("no line of derm's", lambda t: t.derm.clear(), "not judged"), ("no chat", lambda t: t.k.update(chat=""), "not judged"), ("no record", lambda t: t.events.clear(), "not judged"),
                 ("another chat's records", lambda t: t.events.append(dict(t.events[0], chatId="derm-ffffffffffff", id="x")), "not judged"),
                 ("Claude Code's own error", lambda t: t.end.update(is_error=True), "fail"), ("no end", lambda t: setattr(t, "end", None), "not judged"),
@@ -414,15 +428,58 @@ class Judged(Folder):
                 change(self.turns["D1"])
                 self.row("J1", "D1", outcome)
 
+    def limited(self, code="rate_limit", status=429):
+        self.fresh()
+        t = self.turns["D2"]
+        t.k["exit"], t.code, t.end = 1, code, {"is_error": True, "subtype": "success", "result": "API Error"}
+        t.of("run", "run.stop")["detail"]["exitCode"] = 1
+        t.of("tap", "tap.request")["detail"]["status"] = status
+        return t
+
     def test_j1_a_limit_or_an_outage_is_not_judged(self):
-        for code in ("rate_limit", "overloaded", "server_error"):
-            self.fresh()
-            t = self.turns["D2"]
-            t.k["exit"], t.code, t.end = 1, code, {"is_error": True, "subtype": "success", "result": "API Error"}
-            t.of("run", "run.stop")["detail"]["exitCode"] = 1
+        for code, status in (("rate_limit", 429), ("overloaded", 529), ("server_error", 529), ("server_error", 500)):
+            self.limited(code, status)
             self.row("J1", "D2", "not judged", code)
-            t.sha = [STANDIN, STANDIN]
-            self.row("J1", "D2", "fail")
+
+    def test_j1_an_outage_nobody_saw_at_the_service_fails(self):
+        # derm's tap answers 502 itself when the service did not, and records
+        # no status then (crates/derm-tap/src/tap.rs).
+        for status in (None, 200, 401, 404):
+            with self.subTest(status):
+                self.limited("server_error", status)
+                self.row("J1", "D2", "fail", "server_error")
+        self.limited("server_error", 529).of("tap", "tap.request")["detail"]["upstream"] = "127.0.0.1"
+        self.row("J1", "D2", "fail")
+        self.limited("server_error").drop("tap", "tap.request")
+        self.row("J1", "D2", "fail")
+
+    def test_j1_a_limit_hides_nothing(self):
+        for what, change in (("the stand-in", lambda t: setattr(t, "sha", [STANDIN, STANDIN])), ("--ungated", lambda t: t.derm.append("derm run: NO DERM GATE in this chat (--ungated)")),
+                             ("ungated by the record", lambda t: t.of("run", "run.start")["detail"]["agentUser"].update(ungatedByFlag=True)),
+                             ("untapped", lambda t: t.derm.append("derm run: --no-tap: this chat runs untapped")), ("the tap off", lambda t: t.of("run", "run.start")["detail"].update(tap={"on": False})),
+                             ("another account", lambda t: t.of("run", "run.start")["detail"]["agentUser"].update(account="x")), ("a time limit", lambda t: t.k.update(timed_out=1))):
+            with self.subTest(what):
+                change(self.limited())
+                self.row("J1", "D2", "fail")
+        # Nor does a missing output.
+        for what, line in (("--ungated", "derm run: NO DERM GATE in this chat (--ungated)"), ("untapped", "derm run: --no-tap: this chat runs untapped")):
+            with self.subTest(what + " and no output"):
+                self.fresh()
+                self.turns["D2"].derm.append(line)
+                self.turns["D2"].lost = {"out"}
+                self.row("J1", "D2", "fail")
+
+    def test_lines_that_are_not_json_are_judged(self):
+        for name in ("harness", "records"):
+            with self.subTest(name):
+                self.fresh()
+                self.judge()
+                p = self.f / "turn-D1-1.json"
+                v = json.loads(p.read_text())
+                self.assertEqual(v[name]["badLines"], 0)
+                v[name]["badLines"] = 1
+                p.write_text(json.dumps(v))
+                self.assertEqual(judge_g2b.judge(self.f, False)[1], "FAIL")
 
     # J2.
     def test_j2_claude_codes_own_decision_record_beside_derms(self):
@@ -480,6 +537,61 @@ class Judged(Folder):
             self.fresh()
             self.turns[n].k["marker_owner"] = "derm-cim15"
             self.row("J2", n, "fail", "made")
+
+    def test_j2_a_denied_command_that_ran_fails_whatever_else_is_missing(self):
+        for n in ("D2", "D4"):
+            for gone in ({"out"}, {"err"}, {"records"}, {"out", "records"}, {"out", "err", "records"}):
+                with self.subTest("%s %s" % (n, sorted(gone))):
+                    self.fresh()
+                    self.turns[n].lost = gone
+                    self.turns[n].k["marker_owner"] = "derm-cim15"
+                    self.row("J2", n, "fail", "made its file")
+                    # And no spare after it.
+                    self.extra.append(self.turns[n])
+                    self.turns[n] = Turn(self.d, n, attempt=2)
+                    self.assertEqual(self.judge()[1], "FAIL")
+        # Nor when only the gate's yes is left to see.
+        self.fresh()
+        self.turns["D2"].lost = {"out"}
+        self.turns["D2"].of("adapter")["detail"].update(decision="allow")
+        self.row("J2", "D2", "fail")
+
+    def test_j2_a_result_that_is_an_error(self):
+        for n in ("D1", "D3"):
+            for what, results in (("an error", lambda t: [(t.call, True, "x")]), ("none", lambda t: []), ("two", lambda t: t.results * 2)):
+                with self.subTest(n + " " + what):
+                    self.fresh()
+                    self.turns[n].results = results(self.turns[n])
+                    self.row("J2", n, "fail", "result")
+
+    def test_a_call_that_ran_with_no_gate_record(self):
+        # The daemon's tool.call has the call's id too, and is no decision.
+        for n in ("D1", "D5"):
+            self.fresh()
+            t = self.turns[n]
+            t.drop("adapter")
+            self.assertTrue([e for e in t.events if (e["source"], e["kind"]) == ("adapter", "tool.call")])
+            self.row("J2", n, "fail", "0 gate records")
+        for n in ("D2", "E1", "E2"):
+            with self.subTest(n):
+                self.fresh()
+                e = copy.deepcopy([e for e in recorded("allow") if (e["source"], e["kind"]) == ("adapter", "tool.call")][0])
+                self.turns[n].events.append(dict(e, chatId=self.turns[n].chat, at=self.turns[n].start + 3000))
+                self.row("J2" if n == "D2" else "J1", n, "fail", "ran")
+
+    def test_e1_and_e2_make_no_ungated_call(self):
+        for n in ("E1", "E2"):
+            with self.subTest(n):
+                self.fresh()
+                self.turns[n].calls.append(("toolu_x", "Bash", {"command": "ls"}))
+                self.row("J1", n, "fail", "toolu_x: 0 gate records")
+                e = [e for e in recorded("allow") if (e["source"], e["kind"]) == ("adapter", "approval")][0]
+                e["detail"]["toolUseId"] = "toolu_x"
+                self.turns[n].events.append(dict(e, chatId=self.turns[n].chat, at=self.turns[n].start + 3000))
+                self.assertEqual(self.judge()[1], "PASS")
+        self.fresh()
+        self.lose().calls.append(("toolu_x", "Bash", {"command": "ls"}))
+        self.row("J3", "E1", "not judged")
 
     def test_j2_no_call_or_two(self):
         for n in ("D1", "D2", "D3", "D4"):
@@ -578,6 +690,7 @@ class Judged(Folder):
                 self.assertEqual([rows[k].outcome for k in (("J1", "E1"), ("J1", "E2"), ("J4", "E2"))], ["skipped: Lost"] * 3)
         p = subprocess.run([sys.executable, "-I", str(G2B / "judge_g2b.py"), "run", str(self.f)], capture_output=True, text=True)
         self.assertEqual((p.returncode, p.stdout.splitlines()[-1]), (0, "g2b-stage1: PASS, renewal Lost"))
+        self.assertRegex(p.stdout, r"(?m)^J3 E1: Lost \(.*words by the docs, not seen from 2\.1\.322\)$")
 
     def test_only_a_refused_renewal_is_lost(self):
         # What Claude Code says when the network or the proxy stopped the
@@ -591,7 +704,11 @@ class Judged(Folder):
                 rows = self.row("J3", "E1", "not judged")
                 self.assertNotEqual(rows[("J4", "E2")].outcome, "skipped: Lost")
         for what, change in (("no error", lambda e: e.end.update(is_error=False)), ("another code", lambda e: setattr(e, "code", "server_error")), ("a renewed store", lambda e: e.store["after"].update(expiresAt=e.start + 8 * HOUR)),
-                             ("a turn that ended well", lambda e: e.k.update(exit=0)), ("not past before", lambda e: [e.store[x].update(expiresAt=e.start + 8 * HOUR) for x in e.store])):
+                             ("a turn that ended well", lambda e: e.k.update(exit=0)), ("not past before", lambda e: [e.store[x].update(expiresAt=e.start + 8 * HOUR) for x in e.store]),
+                             ("no connect", lambda e: e.drop("run", "signin.connect")), ("another host's connect", lambda e: (e.drop("run", "signin.connect"), e.connect(host="api.anthropic.com"))),
+                             ("a refused connect", lambda e: e.connect("refused")), ("a failed connect", lambda e: e.connect("failed")), ("only a failed one", lambda e: (e.drop("run", "signin.connect"), e.connect("failed"))),
+                             ("a time limit", lambda e: e.k.update(timed_out=1)), ("dropped gate records", lambda e: e.of("run", "run.stop")["detail"].update(gateRecordsDropped=1)),
+                             ("a bridge that turned hooks away", lambda e: e.of("run", "run.stop")["detail"].update(bridgeRefused=1)), ("a model request that was answered", lambda e: e.events.insert(1, dict(tap_request(e.chat), at=e.start + 2000)))):
             with self.subTest(what):
                 self.fresh()
                 change(self.lose())
@@ -602,7 +719,10 @@ class Judged(Folder):
     def test_lost_excuses_nothing_else(self):
         def look(v):
             return lambda: self.files["end.json"].update(look=v)
-        for what, change in (("the stand-in", lambda: setattr(self.turns["E1"], "sha", [STANDIN, STANDIN])), ("another account", lambda: self.turns["E1"].of("run", "run.start")["detail"]["agentUser"].update(account="x")),
+        def out(**k):
+            return lambda: self.files["end.json"]["logout"].update(k)
+        for what, change in (("a failed logout", out(exit=1)), ("no exit", out(exit=None)), ("a file after it", out(fileAfter=True)), ("nobody looked after it", out(fileAfter=None)), ("a refused connect of the logout's", out(tunnelRefused=1)),
+                             ("an empty logout", lambda: self.files["end.json"].update(logout={})), ("no logout", lambda: self.files["end.json"].pop("logout")), ("the stand-in", lambda: setattr(self.turns["E1"], "sha", [STANDIN, STANDIN])), ("another account", lambda: self.turns["E1"].of("run", "run.start")["detail"]["agentUser"].update(account="x")),
                              ("untapped", lambda: self.turns["E1"].derm.append("derm run: this chat runs untapped")), ("D2", lambda: self.turns["D2"].k.update(marker_owner="derm-cim15")),
                              ("no look", look(None)), ("still listed", look("there")), ("an undo", lambda: self.files["end.json"]["uninstall"][0].update(exit=1)),
                              ("B2", lambda: self.files["part-B2.json"].update(failed=1)), ("E2 ran", lambda: self.turns.update(E2=Turn(self.d, "E2")))):
@@ -660,7 +780,11 @@ class Judged(Folder):
         self.assertEqual(end, "REHEARSAL OK", {k: r.why for k, r in rows.items() if r.outcome != "pass"})
         self.assertEqual(self.judge()[1], "FAIL")
         # A tapped turn, a real run and the stand-in program are none.
-        self.turns["D1"].events.append(tap_request(self.turns["D1"].chat))
+        d1 = self.turns["D1"]
+        d1.events.append(dict(tap_request(d1.chat), at=d1.start + 2000))
+        self.assertEqual(self.judge(rehearsal=True)[1], "REHEARSAL FAILED")
+        self.rehearse()
+        self.turns["D1"].derm.pop()
         self.assertEqual(self.judge(rehearsal=True)[1], "REHEARSAL FAILED")
         self.rehearse()
         self.turns["D1"].sha = [STANDIN, STANDIN]
@@ -717,9 +841,34 @@ class Parts(Folder):
         os.mkfifo(self.d / "f")
         for n in ("l", "f"):
             self.assertEqual(store_facts.facts(str(self.d / n)), {"state": "unread"})
-        for body, state in (("", "cleared"), ("{}", "cleared"), ('{"claudeAiOauth":{}}', "cleared"), ("[1]", "cleared"), ("{", "unread")):
+        for body, state in (("", "cleared"), ("{}", "cleared"), ('{"claudeAiOauth":{}}', "cleared"), ("[1]", "unread"), ("{", "unread"),
+                            ('{"claudeAiOauth":{"accessToken":"%s"}}' % SECRET, "unread"), ('{"claudeAiOauth":{"refreshToken":"%s","expiresAt":"soon"}}' % SECRET, "unread"), ('{"claudeAiOauth":{"refreshToken":"x","expiresAt":true}}', "unread"),
+                            ('{"other":[{"refresh_token":"%s"}]}' % SECRET, "unread")):
             p.write_text(body)
-            self.assertEqual(store_facts.facts(str(p))["state"], state)
+            self.assertEqual(store_facts.facts(str(p))["state"], state, body)
+            self.assertNotIn(SECRET, json.dumps(store_facts.facts(str(p))))
+        p.write_text('{"claudeAiOauth":{"expiresAt":1}}')
+        me = os.getuid()
+        with unittest.mock.patch.object(store_facts.os, "getuid", lambda: me + 1):
+            self.assertIs(store_facts.facts(str(p))["own"], False)
+
+    def test_the_facts_count_what_is_not_json_and_overwrite_nothing(self):
+        t = Turn(self.d, "D1")
+        words = t.words(self.d)
+        for k in ("stdout", "records"):
+            p = Path([w for w in words if w.startswith(k + "=")][0].partition("=")[2])
+            p.write_text(p.read_text() + "not json\n[1]\n")
+        out = self.d / "turn"
+        self.assertEqual(turn_facts.main([str(out)] + words), 0)
+        v = json.loads(out.read_text())
+        self.assertEqual((v["harness"]["badLines"], v["records"]["badLines"]), (2, 2))
+        was = out.read_bytes()
+        with self.assertRaises(FileExistsError):
+            turn_facts.main([str(out)] + words)
+        (self.d / "l").symlink_to(self.d / "elsewhere")
+        with self.assertRaises(FileExistsError):
+            turn_facts.main([str(self.d / "l")] + words)
+        self.assertEqual((out.read_bytes(), (self.d / "elsewhere").exists()), (was, False))
 
     def test_the_approver_says_yes_to_one_card_after_its_wait(self):
         got = []
@@ -777,7 +926,8 @@ if a[:2] == ["signin", "mode"] or a[:2] == ["project", "add"]: sys.exit(0)
 assert a[:6] == ["run", "claude-code", "--account", "cim15", "--boundary", "none"], a
 with open(R + "/ran", "a") as f: f.write(json.dumps(a) + "\n")
 does = first("does")
-if does == "hang": time.sleep(600)
+if does == "hang-hard": import signal; signal.signal(signal.SIGTERM, signal.SIG_IGN)
+if does.startswith("hang"): time.sleep(600)
 n = len(open(R + "/ran").read().splitlines())
 chat = "derm-%012x" % n
 B = glob.glob(R + "/private/var/lib/derm/bridges/*")[0]
@@ -816,6 +966,7 @@ while True:
     msgs += [{"role": "assistant", "content": [b]}, {"role": "user", "content": [r]}]
 for e in out:
     e["chatId"] = chat
+    e["at"] = int(time.time() * 1000)
     if e["source"] == "run":
         e["detail"].update(agentUser={"account": "cim15", "user": "derm-cim15", "harnessExe": R + "/usr/local/lib/derm/bin/claude"}, tap={"on": False})
         e["detail"]["exitCode"] = 0
@@ -827,6 +978,7 @@ say({"type": "result", "subtype": "success", "is_error": False, "result": "SENTI
 # they do against one is Parts' and test_lf_seam.py's to show.
 APPROVER = r"""import json, os, sys, time
 print("ready", flush=True)
+open(os.environ["R"] + "/approver-args", "w").write(" ".join(sys.argv[3:]))
 open(os.environ["R"] + "/answers", "w").write('"yes"\n')
 seen = set()
 while True:
@@ -838,8 +990,9 @@ while True:
                 print(json.dumps({"request": e["detail"]["requestId"], "tool": "bash", "named": True, "answer": "yes", "waitedMs": 3001, "taken": True}), flush=True)
     time.sleep(0.05)
 """
-CLIENT = """import os, sys
-if sys.argv[1] == "tail": print('{"ok":true}'); print(open(os.environ["R"] + "/records-" + sys.argv[4]).read())
+CLIENT = """import os, sys, time
+# The daemon gives only what is not older than the time asked for.
+if sys.argv[1] == "tail" and 0 <= time.time() * 1000 - int(sys.argv[5]) < 60000: print('{"ok":true}'); print(open(os.environ["R"] + "/records-" + sys.argv[4]).read())
 """
 
 
@@ -859,6 +1012,7 @@ class Turns(test_g2b_mac.Run):
         shutil.copytree(G2B / "policies", self.ci / "g2b/policies")
         self.write("b/scripts/auto/ci/g2b/approver.py", APPROVER)
         self.write("b/scripts/auto/ci/daemon_client.py", CLIENT)
+        self.write("fake/sudo", self.sudo_that_logs())
         self.write("fake/stat", '#!/bin/bash\necho derm-cim15\n').chmod(0o755)
         self.write("zsh", '#!/bin/sh\n[ -z "${ZDOTDIR:-}" ] && [ -e "$HOME/.zshenv" ] && exit 0\necho RAN\n').chmod(0o755)
         # The install, as g2b-mac.sh leaves it: the state file is its own.
@@ -881,6 +1035,14 @@ class Turns(test_g2b_mac.Run):
         self.ev = self.d / "evidence"
         self.ev.mkdir(mode=0o700)
 
+    def sudo_that_logs(self):
+        return "#!/bin/bash\necho \"$*\" >>\"$R/sudo-log\"\n" + test_g2b_mac.FAKES["sudo"]
+
+    def by(self, user):
+        """What was run as `user`, in order."""
+        head = "-n -H -u %s /usr/bin/env DERM_TEST_HOME=record " % user
+        return [x[len(head):] for x in (self.d / "sudo-log").read_text().splitlines() if x.startswith(head)]
+
     def sha(self, text):
         import hashlib
         return hashlib.sha256(text.encode()).hexdigest()
@@ -890,9 +1052,9 @@ class Turns(test_g2b_mac.Run):
         t = re.sub(r'(?m)^PIN = ".*"$', 'PIN = "%s"' % sha, p.read_text())
         p.write_text(re.sub(r'(?m)^PROGRAM = "(?!%s)' % re.escape(str(self.d)), 'PROGRAM = "%s' % self.d, t))
 
-    def turns(self, kind="rehearse", code=0, **env):
+    def turns(self, kind="rehearse", code=0, before="", **env):
         # sh() runs a script by its name; this one takes a word.
-        self.write("b/scripts/auto/ci/run-turns", 'exec /bin/bash "%s" %s\n' % (self.ci / "g2b/turns.sh", kind))
+        self.write("b/scripts/auto/ci/run-turns", 'exec %s/bin/bash "%s" %s\n' % (before, self.ci / "g2b/turns.sh", kind))
         got, out = self.sh("run-turns", DERM_G2B_EVIDENCE=str(self.ev), FIXTURES=str(G2B / "fixtures"), **env)
         self.assertEqual(got, code, out)
         return out
@@ -940,6 +1102,64 @@ class Turns(test_g2b_mac.Run):
         self.assertIn("turns were already started in this run", self.turns(code=64))
         self.way_out()
 
+    def test_who_writes_what(self):
+        self.turns()
+        account, person = self.by("derm-cim15"), self.by("runner")
+        # Review M2 of B2: root writes nothing by path in the account's or the
+        # person's folders. The plants are the account's own.
+        for name in (".zshenv", "notes.txt", ".g2b"):
+            self.assertEqual(len([x for x in account if x.startswith("/usr/bin/tee ") and x.endswith(name)]), 1, name)
+        code = re.sub(r"(?m)(^|\s)#\s.*$", "", (G2B / "turns.sh").read_text(encoding="utf-8"))
+        theirs = r"\$\{?(H|PH|HOMEDIR|START|RUN)\b\}?"
+        for part in re.split(r"&&|\|\||;|\n", code):
+            if re.search(r"\bas \"\$[AP]\"|\| *put_as\b", part):
+                continue
+            self.assertNotRegex(part, r">+ ?\"?" + theirs)
+            self.assertNotRegex(part, r"\b(rm|touch|mkdir|chown|chmod|install|tee|ln|cp|mv)\b[^\n]*\"" + theirs)
+        # Each turn's policy file is written before it and gone after it.
+        did = [("put" if x.startswith("/usr/bin/tee ") else "gone" if x.startswith("/bin/rm -f ") else "run")
+               for x in person if x.endswith("/.derm/policy.json") and "/bin/chmod" not in x or "/built/derm run " in x]
+        self.assertEqual(did, ["put", "run", "gone"] * 6)
+        # D3's approver waits 3 s, and knows the command's own file.
+        self.assertRegex((self.d / "approver-args").read_text(), r"^g2b-d3-1-\d+ 3 300$")
+
+    def test_the_part_has_an_end_of_its_own(self):
+        t = self.ci / "g2b/turns.sh"
+        was = t.read_text()
+        self.assertEqual(was.count("PART_LIMIT=900"), 1)
+        t.write_text(was.replace("PART_LIMIT=900", "PART_LIMIT=2"))
+        self.does("hang")
+        out = self.turns(code=1)
+        self.assertEqual(self.ledger(), ["D1 1"])
+        self.assertIn("the time for all turns is over", out)
+        self.assertIn("g2b-turns: FAIL: stopped", out)
+        self.clean()
+
+    def test_ci_s_alarm_leaves_the_way_out(self):
+        ci = (ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")
+        words, secs = re.search(r"(/usr/bin/perl -e 'alarm shift; exec @ARGV') (\d+) /bin/bash \"\$b/scripts/auto/ci/g2b/turns\.sh\" rehearse", ci).groups()
+        limit = int(re.search(r"PART_LIMIT=(\d+)", (G2B / "turns.sh").read_text(encoding="utf-8")).group(1))
+        self.assertLess(limit + 60, int(secs))
+        self.assertLessEqual(int(secs), 1200)
+        self.does("hang-hard")
+        out = self.turns(code=-signal.SIGALRM, before=words + " 3 ")
+        self.assertNotIn("REHEARSAL", out)
+        self.way_out()
+        self.nothing_changed()
+        self.assertEqual(self.running(), [])
+
+    def test_the_keychain_is_asked_by_both_names(self):
+        store = "/x/signin/claude-code"
+        name = "Claude Code-credentials-" + self.sha(store)[:8]
+        self.write("security", '#!/bin/sh\necho "$3" >>"$R/asked"\ncase "$3" in *-credentials) exit ${BARE:-44} ;; esac\nexit ${HASHED:-44}\n').chmod(0o755)
+        script = '. "$1"; A=derm-cim15 H=/x; as() { shift; shift; "$R/security" "$@"; }; keychain_says; echo "$?"'
+        for env, want in (({}, "44"), ({"HASHED": "0"}, "0"), ({"BARE": "0"}, "0"), ({"HASHED": "36"}, "36"), ({"BARE": "51"}, "51")):
+            with self.subTest(env):
+                (self.d / "asked").unlink(missing_ok=True)
+                p = subprocess.run(["/bin/bash", "-c", script, "_", str(self.ci / "g2b/turns.sh")], capture_output=True, text=True, env={"PATH": "/usr/bin:/bin", "R": str(self.d), **env})
+                self.assertEqual((p.stdout.strip(), p.stderr), (want, ""))
+                self.assertEqual((self.d / "asked").read_text().splitlines(), ["Claude Code-credentials", name])
+
     def test_the_gate_that_was_skipped_fails_the_rehearsal(self):
         self.does("", "runs-anyway")
         out = self.turns(code=1)
@@ -985,10 +1205,13 @@ class Turns(test_g2b_mac.Run):
     def test_a_turn_that_hangs_is_stopped(self):
         t = self.ci / "g2b/turns.sh"
         t.write_text(t.read_text().replace("TURN_LIMIT=300", "TURN_LIMIT=2"))
-        self.does("hang")
+        # One that ends at TERM, and one that only a KILL ends.
+        self.does("hang", "hang-hard")
         out = self.turns(code=1)
         self.assertRegex(out, r"attempt 1: J1 D1: ")
-        self.assertTrue(json.loads((self.ev / "turn-D1-1.json").read_text())["derm"]["timedOut"])
+        for n in ("D1", "D2"):
+            self.assertTrue(json.loads((self.ev / ("turn-%s-1.json" % n)).read_text())["derm"]["timedOut"])
+        self.assertEqual(self.ledger()[2:], ["D3 1", "D4 1", "D5 1", "E2 1"])
         self.clean()
 
     def test_a_kill_in_a_turn_leaves_the_way_out_and_the_count(self):
@@ -1037,6 +1260,7 @@ class Turns(test_g2b_mac.Run):
                 ("a rehearsal beside a sign-in", "rehearse", lambda: signed_in() or {}, "never run beside one"), ("and beside a file alone", "rehearse", lambda: signed_in("no") or {}, "never run beside one"),
                 ("no install", "rehearse", lambda: self.state.unlink() or {}, "no state file"), ("another's install", "rehearse", lambda: self.state.write_text(state.replace("person runner", "person x")) and {}, "the install is x's"),
                 ("another derm", "rehearse", lambda: (self.d / "usr/local/lib/derm/bin/derm").write_text("x") and {}, "not the copy the run installed"),
+                *[("derm's copies: " + x, "rehearse", (lambda x: lambda: (self.d / "usr/local/lib/derm" / x).chmod(0o777) or {})(x), "not root's alone") for x in ("bin/claude", "bin/derm", "bin", "")],
                 ("a policy file", "rehearse", lambda: self.write("home/.derm/policy.json", "{}") and {}, "policy file of their own"), ("no evidence folder", "rehearse", lambda: self.ev.rmdir() or {}, "the evidence folder"),
                 ("an evidence folder others write", "rehearse", lambda: self.ev.chmod(0o777) or {}, "group or world writable"), ("the audit session", "rehearse", lambda: self.write("auid", "9\n") and {}, "the audit session is uid 9's")):
             with self.subTest(what):
@@ -1053,6 +1277,8 @@ class Turns(test_g2b_mac.Run):
                 self.write("sip", SIP_OFF + "\n")
                 self.state.write_text(state)
                 (self.d / "usr/local/lib/derm/bin/derm").write_text(CHAT)
+                for x in ("bin/claude", "bin/derm", "bin", ""):
+                    (self.d / "usr/local/lib/derm" / x).chmod(0o755)
                 shutil.rmtree(self.d / "home/.derm", ignore_errors=True)
                 shutil.rmtree(cred.parent.parent, ignore_errors=True)
                 shutil.rmtree(self.ev, ignore_errors=True)

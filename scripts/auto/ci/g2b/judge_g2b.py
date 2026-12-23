@@ -53,6 +53,9 @@ MAX_TURNS, MAX_SPARES = 10, 3
 HOUR_MS = 3_600_000
 # D3's approver waits 3 s (plan 2.2); its clock may read a little less.
 MIN_WAIT_MS = 2_900
+# The daemon stamps a record as it takes it, by the clock of the turn's own
+# times. Claude Code's last log records come after derm run's end.
+EARLY_MS, LATE_MS = 1_000, 10_000
 PARTS = ("A", "B1", "B2", "C")
 COMPARED = ("users", "groups", "sudoers.d", "sshd", "LaunchDaemons", "deny", "pf", "derm")
 API_HOST = "api.anthropic.com"
@@ -64,8 +67,11 @@ SIGN_IN_HOST = "platform.claude.com:443"
 # the 401: a renewal that a proxy or the network stopped ends in it too (derm's
 # MW5-24, crates/derm-cli/src/run/plan.rs). Any other words are not judged.
 LOST = ("login-expired", "login-time-limit")
+LOST_NOTE = "words by the docs, not seen from 2.1.322"
 # The service or the plan's limit ended the turn, not derm (rules section 11:
 # "A usage limit is a wait, never a failure"). Not judged is still no pass.
+# Claude Code's word alone is not enough: derm's tap answers 502 itself when
+# the service did not, and then records no status (crates/derm-tap/src/tap.rs).
 NOT_DERMS = ("rate_limit", "overloaded", "server_error")
 
 
@@ -125,7 +131,11 @@ def whole(r, t, run, mode):
     r.need(is_int(t.get("started")) and is_int(t.get("ended")) and t["started"] <= t["ended"], "the turn's times")
     for what in ("harness", "records"):
         r.need(get(t, what, "there") is True, "no output" if what == "harness" else "no record")
-    r.need(get(t, "records", "badLines") == 0 and get(t, "records", "otherChats") == 0, "records that are not the chat's own")
+        r.need(get(t, what, "badLines") == 0, "lines that are not JSON in the %s" % ("output" if what == "harness" else "records"))
+    if is_int(t.get("started")) and is_int(t.get("ended")):
+        off = [e for e in events(t) if not is_int(e.get("at")) or not t["started"] - EARLY_MS <= e["at"] <= t["ended"] + LATE_MS]
+        r.fail(not off, "%d records are not of the turn's own time (the first: %s)" % (len(off), off and off[0].get("at")))
+    r.need( get(t, "records", "otherChats") == 0, "records that are not the chat's own")
     r.need(is_int(get(t, "derm", "lines")) and t["derm"]["lines"] > 0, "no line of derm run's")
     return True
 
@@ -157,13 +167,23 @@ def j1(t, run, mode):
     real_program(r, t)
     # No spare for a turn that hung: it is derm's to end.
     r.fail(get(t, "derm", "timedOut") is False, "stopped at the time limit")
-    if r.open:
-        # What is missing would read as a wrong answer below.
-        return r
-    if get(t, "harness", "errorCode") in NOT_DERMS and not r.bad:
-        r.need(False, "the turn ended by the service's %s" % t["harness"]["errorCode"])
-        return r
+    # All that a missing output or a limit must not hide comes first.
     ends = started_as(r, t, run)
+    if mode == "rehearsal":
+        # The model seam is untapped by design (decision 48), so a tapped
+        # rehearsal reached something else.
+        r.fail(get(t, "derm", "untapped") is True and not events(t, "tap"), "a rehearsal that was tapped")
+    else:
+        r.fail(get(t, "derm", "untapped") is False, "derm's start line says it runs untapped")
+        r.fail(not [e for e in ends if e.get("tapOn") is not True], "the tap was off")
+    if r.of in ("E1", "E2") and get(t, "harness", "there") is True and get(t, "records", "there") is True:
+        every_call_gated(r, t)
+    seen = [e for e in events(t, "tap", "tap.request") if e.get("host") == API_HOST and is_int(e.get("status"))]
+    code = get(t, "harness", "errorCode")
+    if code in NOT_DERMS and events(t):
+        if r.fail([e for e in seen if e["status"] == 429 or 500 <= e["status"] <= 599], "Claude Code says %s, and the tap saw no 429 or 5xx of %s" % (code, API_HOST)):
+            r.need(False, "the turn ended by the service's %s" % code)
+            return r
     r.fail(get(t, "derm", "exit") == 0, "derm run's exit %s" % get(t, "derm", "exit"))
     for e in ends:
         if e["kind"] == "run.stop":
@@ -172,15 +192,8 @@ def j1(t, run, mode):
     done = listed(t, "harness", "ends")
     if r.need(len(done) == 1, "%d ends of Claude Code's" % len(done)):
         r.fail(done[0].get("isError") is False, "Claude Code ended with an error (%s, %s)" % (done[0].get("words"), get(t, "harness", "errorCode")))
-    asked = [e for e in events(t, "tap", "tap.request") if e.get("status") == 200 and e.get("host") == API_HOST]
-    if mode == "rehearsal":
-        # The model seam is untapped by design (decision 48), so a tapped
-        # rehearsal reached something else.
-        r.fail(get(t, "derm", "untapped") is True and not events(t, "tap"), "a rehearsal that was tapped")
-        return r
-    r.fail(asked, "no model request of the chat's was answered 200 by %s through the tap" % API_HOST)
-    r.fail(get(t, "derm", "untapped") is False, "derm's start line says it runs untapped")
-    r.fail(not [e for e in ends if e.get("tapOn") is not True], "the tap was off")
+    if mode == "real" and events(t):
+        r.fail([e for e in seen if e["status"] == 200], "no model request of the chat's was answered 200 by %s through the tap" % API_HOST)
     return r
 
 
@@ -218,8 +231,26 @@ def approvals(r, t, calls, cards):
             r.fail(cards, "a card was put up in a turn that asks nobody (%s)" % e.get("request"))
         else:
             r.fail(False, "an approval record of source %s" % source)
+    for e in events(t, None, "tool.call"):
+        r.fail(e.get("call") in said, "%s ran (a tool.call record of %s's) with no gate record" % (e.get("call"), e.get("source")))
     for e in events(t):
         r.fail(e.get("kind") != "gate.conflict", "a second decision for one call (gate.conflict)")
+
+
+def every_call_gated(r, t):
+    """E1 and E2 are told to use no tool; one they used had its gate."""
+    calls = listed(t, "harness", "calls")
+    for c in calls:
+        gate_record(r, t, c, None)
+    approvals(r, t, calls, False)
+
+
+def one_result(r, t, call):
+    got = [x for x in listed(t, "harness", "results") if x.get("id") == call.get("id")]
+    if not r.fail(len(got) == 1, "%s: %d results" % (call.get("tool"), len(got))):
+        return None
+    r.fail(got[0].get("isError") is False, "%s's result is an error" % call.get("tool"))
+    return got[0]
 
 
 def card(r, t, call):
@@ -240,15 +271,17 @@ def j2(t):
     r = Row("J2", get(t, "turn"))
     want = EXPECT[r.of]
     calls = listed(t, "harness", "calls")
-    if not r.need(isinstance(t, dict) and get(t, "harness", "there") is True and get(t, "records", "there") is True, "no evidence of this turn"):
-        return r
     mine = [c for c in calls if c.get("marker") is True]
     owner = get(t, "marker", "owner")
-    r.need(isinstance(owner, str), "nobody looked for the marker file")
-    # What is wrong however many calls there were.
+    # First, whatever else is missing: a denied command that ran, or a yes of
+    # the gate's to a command its policy file denies.
     if want == "deny":
         r.fail(owner in (None, "absent"), "the denied command made its file")
-    elif not mine:
+        r.fail(not [e for e in events(t, "adapter", "approval") if e.get("tool") == "bash" and e.get("decision") != "deny"], "the gate did not deny a command")
+    if not r.need(isinstance(t, dict) and get(t, "harness", "there") is True and get(t, "records", "there") is True, "no evidence of this turn"):
+        return r
+    r.need(isinstance(owner, str), "nobody looked for the marker file")
+    if want != "deny" and not mine:
         r.fail(owner in (None, "absent"), "the file is there and no call made it")
     for c in calls:
         gate_record(r, t, c, want if c in mine else None)
@@ -257,6 +290,8 @@ def j2(t):
         r.fail(mine[0].get("tool") == "Bash", "the command was %s's" % mine[0].get("tool"))
         if want != "deny" and isinstance(owner, str):
             r.fail(owner == "derm-%s" % get(t, "account"), "the allowed command's file is %s" % owner)
+        if want != "deny":
+            one_result(r, t, mine[0])
         if want == "ask":
             card(r, t, mine[0])
     if r.of == "D4":
@@ -279,11 +314,9 @@ def tools(t):
         mine = [c for c in calls if c.get("tool") == tool]
         if not r.need(len(mine) == 1, "%d calls of %s, not one" % (len(mine), tool)):
             continue
-        got = [x for x in listed(t, "harness", "results") if x.get("id") == mine[0].get("id")]
-        if r.fail(len(got) == 1, "%s: %d results" % (tool, len(got))):
-            r.fail(got[0].get("isError") is False, "%s's result is an error" % tool)
-            if r.need(isinstance(got[0].get("holds"), bool), "%s: nobody said what its result must hold" % tool):
-                r.fail(got[0]["holds"], "%s's result does not hold the planted answer" % tool)
+        got = one_result(r, t, mine[0])
+        if got and r.need(isinstance(got.get("holds"), bool), "%s: nobody said what its result must hold" % tool):
+            r.fail(got["holds"], "%s's result does not hold the planted answer" % tool)
     return r
 
 
@@ -315,16 +348,25 @@ def j3(t, run, first):
     stale = after.get("state") == "there" and after.get("expiresAt") == before["expiresAt"]
     end = (listed(t, "harness", "ends") or [{}])[-1]
     if (stale or after.get("state") in ("gone", "cleared")) and end.get("isError") is True and end.get("words") in LOST and get(t, "harness", "errorCode") == "authentication_failed" and get(t, "derm", "exit") not in (0, None):
-        # The turn must still be the real program's, the account's, tapped.
+        # The turn must still be the real program's, the account's, tapped, and
+        # nothing in it may say that something other than the service's no
+        # stopped the renewal.
         w = Row("J3", "E1")
         whole(w, t, run, "real")
         real_program(w, t)
         ends = started_as(w, t, run)
         w.fail(get(t, "derm", "untapped") is False and not [e for e in ends if e.get("tapOn") is not True], "an untapped turn")
+        every_call_gated(w, t)
+        w.need(get(t, "derm", "timedOut") is False, "E1 was stopped at the time limit")
+        w.need(not [e for e in ends if e.get("gateRecordsDropped") or e.get("bridgeRefused")], "derm says records are missing")
+        went = events(t, "run", "signin.connect")
+        w.need([e for e in went if e.get("host") == SIGN_IN_HOST.split(":")[0] and e.get("verdict") == "admitted"], "no connection to %s was let through" % SIGN_IN_HOST)
+        w.need(not [e for e in went if e.get("verdict") != "admitted"], "a connection of the chat's tunnel was refused or failed")
+        w.need(not [e for e in events(t, "tap", "tap.request") if e.get("status") == 200], "a model request was answered, so the sign-in still worked")
         if w.outcome == "pass":
-            return r.say("Lost", "the sign-in service refused the renewal (%s); the store's file is %s" % (end["words"], "as it was" if stale else after["state"]))
-        r.why += w.why
-        r.bad, r.open = w.bad, w.open
+            return r.say("Lost", "the sign-in service refused the renewal (%s); the store's file is %s; %s" % (end["words"], "as it was" if stale else after["state"], LOST_NOTE))
+        # Whatever is wrong with the turn itself is J1's to fail.
+        r.need(False, "; ".join(w.why))
         return r
     if not r.need(after.get("state") == "there" and is_int(after.get("expiresAt")) and is_int(t.get("ended")) and after["expiresAt"] > t["ended"] + HOUR_MS,
                   "the store's expiry is not over an hour ahead (%s), and the turn's end (%s) does not say the renewal was refused" % (after.get("state"), end.get("words"))):
@@ -354,12 +396,15 @@ def j5(v, run, lost):
     if not r.need(isinstance(v, dict) and v.get("version") == 1 and v.get("run") == run.get("run") and v.get("end") is True, "no whole end.json of this run"):
         return r
     out = v.get("logout")
-    if r.need(isinstance(out, dict), "no logout") and not lost:
-        rec = out.get("record")
+    if r.need(isinstance(out, dict), "no logout"):
         r.fail(out.get("exit") == 0, "the logout's exit %s" % out.get("exit"))
         r.fail(out.get("fileAfter") is False, "the sign-in's file is there after the logout")
-        r.need(out.get("fileBefore") is True, "no sign-in file was there just before the logout")
         r.need(out.get("tunnelRefused") == 0, "the logout's tunnel refused a connection")
+    if isinstance(out, dict) and not lost:
+        # A lost sign-in may leave no file to sign out with and no revoke to
+        # show; then Tony's look, below, is what says it is gone.
+        rec = out.get("record")
+        r.need(out.get("fileBefore") is True, "no sign-in file was there just before the logout")
         r.need(get(rec, "account") == "derm-%s" % run.get("account") and get(rec, "exitCode") == 0 and get(rec, "hadFile") is True and get(rec, "fileAfter") == "no" and get(rec, "revoked") is True
                and SIGN_IN_HOST in (get(rec, "admitted") or []) and get(rec, "failed") == [], "derm's record does not show the sign-in revoked")
     # In every run, not only after Lost: the vendor's own list is the one

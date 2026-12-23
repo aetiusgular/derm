@@ -37,6 +37,9 @@ G2B="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=scripts/auto/ci/g2b-exit.sh
 . "$G2B/../g2b-exit.sh"
 MAX_TURNS=10 MAX_SPARES=3 TURN_LIMIT=300
+# All turns together, in seconds: a rehearsal shares CI's step, whose own limit
+# would end it before g2b-exit.sh. Ten real turns of 300 s fit in an hour.
+PART_LIMIT=900 REAL_PART_LIMIT=3600
 OURS="" MADE_WORK="" ENDED=""
 
 note() { echo "  note: $*"; }
@@ -122,17 +125,19 @@ policy_file() { # $1 its name, or "" to remove it; by the person's own hand
 	if [ -z "$1" ]; then as "$P" /bin/rm -f "$PH/.derm/policy.json"; return; fi
 	as "$P" /bin/mkdir -p "$PH/.derm" && as "$P" /usr/bin/tee "$PH/.derm/policy.json" <"$G2B/policies/$1.json" >/dev/null && as "$P" /bin/chmod 0600 "$PH/.derm/policy.json"
 }
-# derm run in the project's folder, for at most TURN_LIMIT seconds. Its exit
+# derm run in the project's folder, for at most TURN_LIMIT seconds, or what is
+# left of the part's. Its exit
 # in $RAW/code. Its lines and Claude Code's apart: only derm's own words are
 # looked for in the first.
 bounded() { # the rest: variables for env, derm and its words
-	local t bg
+	local t bg limit=$((PART_LIMIT - SECONDS + BEGAN))
+	[ "$limit" -lt "$TURN_LIMIT" ] || limit="$TURN_LIMIT"
 	rm -f "$RAW/code"
 	( (cd "$S/turns-$PROJECT" && as "$P" "$@" </dev/null >"$RAW/out" 2>"$RAW/err"); echo $? >"$RAW/code" ) &
 	bg=$!
 	t=$SECONDS
 	# The chat's id, from the bridge folder it makes (derm-<12 hex>-<16 hex>).
-	while [ ! -s "$RAW/code" ] && [ $((SECONDS - t)) -lt "$TURN_LIMIT" ]; do
+	while [ ! -s "$RAW/code" ] && [ $((SECONDS - t)) -lt "$limit" ]; do
 		[ -n "$CHAT" ] || CHAT="$(ls -1 "$BRIDGES" 2>/dev/null | sort | comm -13 "$RAW/bridges" - | sed -n '1s/-[0-9a-f]\{16\}$//p')"
 		sleep 0.1
 	done
@@ -149,6 +154,7 @@ bounded() { # the rest: variables for env, derm and its words
 attempt() { # $1 the turn, $2 the attempt
 	local t0 t1 before after facts=() mpid="" apid="" url="" z0="" z1="" z2="" seam=() code
 	if [ "$(turns_taken)" -ge "$MAX_TURNS" ]; then echo "  STOPPED before $1: $MAX_TURNS turns were started, and that is the cap"; return 1; fi
+	if [ $((SECONDS - BEGAN)) -ge "$PART_LIMIT" ]; then echo "  STOPPED before $1, attempt $2: the time for all turns is over ($PART_LIMIT s)"; return 1; fi
 	project_is "$([ "$1" = E2 ] && echo 2 || echo 1)"
 	turn_is "$1" "$2" || return 1
 	# Before the turn: whatever stops it, it counts.
@@ -316,6 +322,8 @@ PH="$(home_of "$P")"
 [ -d "$PH" ] || refuse "no home for $P"
 { there "$PH/.derm/policy.json" || there "$PH/.derm/gate.json"; } && refuse "$P has a policy file of their own"
 
+[ "$MODE" = rehearsal ] || PART_LIMIT="$REAL_PART_LIMIT"
+BEGAN=$SECONDS
 OURS=1
 trap own_end EXIT
 trap 'exit 143' HUP INT TERM

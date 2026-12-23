@@ -344,16 +344,21 @@ class Step(Folder):
     still runs. In run 51176078385 g2b-mac.sh ended with 127 and neither
     g2b-exit.sh nor the compare ran."""
 
-    def step(self, name, mac, way_out, compare):
+    def step(self, name, mac, way_out, compare, turns=0, evidence=0, facts=0):
         step = Wiring.CI[Wiring.CI.index("- name: %s\n" % name):]
         run = re.split(r"\n(?! {10}|\n)", step[step.index("run: |\n") + 7:])[0]
+        # The test build's switch file, in this test's own folder.
+        run = run.replace("/private/etc/derm/", str(self.d) + "/etc-derm/")
         self.write("fake/sudo", """#!/bin/bash
 case "$*" in
+*g2b/turns.sh*) echo turns; exit %d ;;
+"install "*/evidence) exit %d ;;
+*bridge-facts*) echo facts; exit %d ;;
 *g2b-mac.sh* | *bridge-mac.sh*) echo mac; exit %d ;;
 *g2b-exit.sh*) echo way out; exit %d ;;
 "rm -rf"*) echo rm ;;
 esac
-""" % (mac, way_out)).chmod(0o755)
+""" % (turns, evidence, facts, mac, way_out)).chmod(0o755)
         self.write("fake/python3", "#!/bin/bash\necho compare\nexit %d\n" % compare).chmod(0o755)
         p = subprocess.run(["/bin/bash", "--noprofile", "--norc", "-e", "-o", "pipefail", str(self.write("step.sh", run))], capture_output=True, text=True, timeout=60,
                            env={"PATH": "%s/fake:/usr/bin:/bin" % self.d, "RUNNER_TEMP": str(self.d), "USER": "runner"})
@@ -362,12 +367,26 @@ esac
     def test_the_way_out_and_the_compare_run_whatever_g2b_mac_did(self):
         for codes, want in (((0, 0, 0), 0), ((1, 0, 0), 1), ((127, 0, 0), 127), ((0, 4, 0), 1), ((0, 0, 1), 1), ((143, 1, 1), 1)):
             with self.subTest(codes):
-                self.assertEqual(self.step("g2b-mac.sh from the bundle, then its one way out", *codes), (want, ["rm", "mac", "way out", "compare", "rm"]))
+                self.assertEqual(self.step("g2b-mac.sh from the bundle, then its one way out", *codes), (want, ["rm", "mac", "turns", "way out", "compare", "rm"]))
+
+    def test_the_way_out_runs_whatever_the_rehearsal_did(self):
+        # Its own failure is red, and so is the evidence folder's.
+        for turns, evidence in ((1, 0), (64, 0), (142, 0), (0, 1), (1, 1)):
+            for mac in (0, 1):
+                with self.subTest(turns=turns, evidence=evidence, mac=mac):
+                    self.assertEqual(self.step("g2b-mac.sh from the bundle, then its one way out", mac, 0, 0, turns, evidence), (1, ["rm", "mac", "turns", "way out", "compare", "rm"]))
 
     def test_what_follows_bridge_mac_runs_whatever_it_did(self):
         for code in (0, 1):
             with self.subTest(code):
-                self.assertEqual(self.step("tests 6 to 12 from the bundle, as the step runs them", code, 0, 0), (code, ["rm", "mac", "rm"]))
+                self.assertEqual(self.step("tests 6 to 12 from the bundle, as the step runs them", code, 0, 0), (code, ["rm", "facts", "mac", "rm"]))
+
+    def test_the_switch_file_left_behind_is_red(self):
+        self.write("etc-derm/test-bridge-walls-off", "")
+        self.assertEqual(self.step("tests 6 to 12 from the bundle, as the step runs them", 0, 0, 0), (1, ["rm", "facts", "mac", "rm"]))
+
+    def test_facts_that_fail_end_the_step_before_bridge_mac(self):
+        self.assertEqual(self.step("tests 6 to 12 from the bundle, as the step runs them", 0, 0, 0, facts=3), (3, ["rm", "facts"]))
 
 
 # The macOS programs, for Run. $R is the run's folder.
@@ -503,6 +522,8 @@ class Run(Folder):
 		# derm's own words (run/user/macos/mod.rs, uid_list_verdict).
 		pid) echo 1 >"$2.code"; echo "derm run: derm-cim15 (uid 602) still has 1 process(es) after the sweep (pids 4321); the chat is refused" >"$2" ;;
 		other-pid) echo 1 >"$2.code"; echo "derm run: derm-cim15 (uid 4321) still has 1 process(es) after the sweep (pids 43210); the chat is refused" >"$2" ;;
+		# The job's name, and no refusal: the chat ended by itself.
+		named) echo 1 >"$2.code"; echo "derm run: derm.m1.outside (pids 4321) is loaded; the chat ended" >"$2" ;;
 		vague) echo 1 >"$2.code"; echo "derm-macos-account: refused: launchctl bootout failed; /bin/sleep" >"$2" ;;
 		*) rm -f "$R/job"; echo "S user=derm-cim15 cwd=x" >"$2" ;;
 		esac ;;
@@ -867,7 +888,7 @@ class Run(Folder):
                 self.way_out()
 
     def test_a_refusal_that_does_not_name_the_job_fails(self):
-        for how in ("vague", "other-pid"):
+        for how in ("vague", "other-pid", "named"):
             with self.subTest(how):
                 shutil.rmtree(self.d / "home/Library", ignore_errors=True)
                 self.write("on-job", how)

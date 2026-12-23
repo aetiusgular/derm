@@ -853,12 +853,16 @@ class GateRecords(unittest.TestCase):
         good = record("toolu_ci_a", "bash", "allow", "x")
         forged = record("toolu_ci_a", "bash", "allow", "x")
         forged["event"]["source"] = "otel"
+        # The post hook's record of the same call, with the same call id
+        # (derm-cli's hook/claude_format/mod.rs, tool_call_event).
+        ran = record("toolu_ci_a", "bash", "allow", "x")
+        ran["event"]["kind"] = "tool.call"
         for script in ("bridge-mac.sh", "root-macos-chat.sh"):
             with self.subTest(script):
                 right = "ok one gate record for toolu_ci_a (test 6)"
                 self.assertEqual(self.judged(script, good), right)
-                self.assertEqual(self.judged(script, good, otel("toolu_ci_a"), card("toolu_ci_a")), right)
-                for records, sources in (((forged,), "otel"), ((), "none"), ((good, good), "adapter adapter"), ((good, forged), "adapter otel"),
+                self.assertEqual(self.judged(script, good, otel("toolu_ci_a"), card("toolu_ci_a"), ran), right)
+                for records, sources in (((forged,), "otel"), ((ran,), "none"), ((), "none"), ((good, good), "adapter adapter"), ((good, forged), "adapter otel"),
                                          ((otel("toolu_ci_a"),), "none"), ((card("toolu_ci_a"),), "none")):
                     self.assertIn("BAD toolu_ci_a: not one gate record (source adapter) but: %s; " % sources, self.judged(script, *records))
 
