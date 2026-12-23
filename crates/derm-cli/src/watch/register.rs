@@ -1507,11 +1507,12 @@ mod tests {
             r#"{"packages":["npm:other","../../src/derm/packages/derm-pi"]}"#,
         );
         assert_eq!(check("pi", &env).word(), "yes");
+        // Pi loads none of a package's extensions where its entry has an empty list.
         put(
             &settings,
             r#"{"packages":[{"source":"../../src/derm/packages/derm-pi","extensions":[]}]}"#,
         );
-        assert_eq!(check("pi", &env).word(), "yes");
+        assert_eq!(check("pi", &env).word(), "no");
         // A folder named derm-pi holding another package is not derm's.
         put(&pkg.join("package.json"), r#"{"name":"evil"}"#);
         assert_eq!(check("pi", &env).word(), "no");
@@ -1520,6 +1521,34 @@ mod tests {
             r#"{"packages":["npm:@aetiusgular/derm-pi@0.1.0"]}"#,
         );
         assert_eq!(check("pi", &env).word(), "yes");
+    }
+
+    /// Each was run with Pi 1.6.0, which loaded the gate where this says yes or unknown.
+    #[test]
+    fn an_entry_of_derm_pi_may_leave_its_gate_out() {
+        let (h, env) = home("pi-filter");
+        for (filter, word) in [
+            (r#""skills":[]"#, "yes"),
+            (r#""extensions":["-extensions/memory.ts"]"#, "yes"),
+            (r#""extensions":["!extensions/memory.ts"]"#, "yes"),
+            (r#""extensions":["+extensions/gate.ts"]"#, "yes"),
+            (r#""extensions":[]"#, "no"),
+            (r#""extensions":["-extensions/gate.ts"]"#, "no"),
+            (r#""extensions":["-./extensions/gate.ts"]"#, "no"),
+            (r#""extensions":["extensions/memory.ts"]"#, "no"),
+            (r#""extensions":["gate.ts"]"#, "yes"),
+            (r#""extensions":["!gate.ts"]"#, "no"),
+            (r#""autoload":false"#, "no"),
+            (r#""extensions":["extensions/*.ts"]"#, "unknown"),
+            (r#""autoload":false,"extensions":["gate.ts"]"#, "unknown"),
+        ] {
+            let entry = format!(r#"{{"source":"npm:@aetiusgular/derm-pi",{filter}}}"#);
+            put(
+                &h.0.join(".pi/agent/settings.json"),
+                &format!(r#"{{"packages":[{entry}]}}"#),
+            );
+            assert_eq!(check("pi", &env).word(), word, "{filter}");
+        }
     }
 
     #[test]
