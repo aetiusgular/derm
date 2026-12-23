@@ -30,6 +30,7 @@ mod crush;
 mod droid;
 mod gemini;
 mod goose;
+mod mistral_vibe;
 mod oh_my_pi;
 mod openclaude;
 pub(crate) mod pi;
@@ -267,6 +268,8 @@ pub fn here(id: &str, env: &Env) -> Option<Registered> {
         }
         "gemini" => gemini::here(env),
         "goose" => stops(goose::taken(env)),
+        // derm run has no such agent.
+        "mistral-vibe" => mistral_vibe::taken(env).map(|taken| said(taken, "")),
         "oh-my-pi" => oh_my_pi::here(env),
         "openclaude" => openclaude::here(env),
         "pi" => pi::here(env),

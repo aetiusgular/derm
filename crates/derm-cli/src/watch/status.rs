@@ -207,6 +207,7 @@ impl Env {
             "XDG_DATA_HOME",
             "NODE_ENV",
             "CRUSH_GLOBAL_CONFIG",
+            "VIBE_HOME",
         ];
         Env {
             home: derm_core::runtime::home_dir(),
