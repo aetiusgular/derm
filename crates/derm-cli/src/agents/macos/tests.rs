@@ -763,7 +763,13 @@ fn derm_agents(host: &mut Rec, terminal: bool, daemon: bool, args: &[&str]) -> (
 
 const LOGOUT: [&str; 4] = ["logout", "claude-code", "--account", "work"];
 
-/// An account with a sign-in, whose harness reaches its vendor as it signs out.
+/// The last line of a logout that asked for a revoke.
+const ASKED: &str = "a revoke was asked for, and derm cannot see Anthropic's answer: Claude Code's logout asks Anthropic to revoke the sign-in (POST platform.claude.com/v1/oauth/token/revoke), then deletes it, and does not report a failed revoke; look in claude.ai's settings (https://claude.ai/settings/account, \"Where you're logged in\") and log the sign-in out there if it is still listed";
+const CODEX_ASKED: &str = "a revoke was asked for, and derm cannot see OpenAI's answer: Codex's logout asks OpenAI to revoke the sign-in (POST auth.openai.com/oauth/revoke), then deletes auth.json, and does not report a failed revoke; look in ChatGPT's own settings (Security and login, Active sessions; OpenAI's list may not show a Codex sign-in) and log the sign-in out there if it is still listed";
+
+/// An account with a sign-in, whose harness reaches its vendor as it signs
+/// out. The stand-in vendor answers no revoke, only a stray byte, and the
+/// logout exits 0 all the same, as both harnesses' do.
 fn signed_in(vendor: &'static str) -> Rec {
     Rec {
         accounts: vec![account("work")],
@@ -778,9 +784,10 @@ fn signed_in(vendor: &'static str) -> Rec {
 /// contracts/events.md 7.7: `signin.logout` is "posted by `derm agents
 /// logout`", with no exception for macOS. Its four conditions hold here ("the
 /// logout exited 0, a file was there, the tunnel admitted the sign-in host and
-/// nothing failed"): the record scripts/auto/ci/g2b/judge_g2b.py's J5 needs.
+/// nothing failed"), so the record says that a revoke was asked for, and not
+/// that the sign-in was revoked, which nothing here showed.
 #[test]
-fn handwritten_logout_posts_the_record_of_a_revoked_sign_in() {
+fn handwritten_logout_posts_the_record_of_a_revoke_it_asked_for() {
     let mut h = signed_in("platform.claude.com");
     let (o, kept) = derm_agents(&mut h, false, true, &LOGOUT);
     assert_eq!(o.code, 0, "{}{}", o.out, o.err);
@@ -797,13 +804,14 @@ fn handwritten_logout_posts_the_record_of_a_revoked_sign_in() {
             "exitCode": 0,
             "hadFile": true,
             "fileAfter": "no",
-            "revoked": true,
+            "revoked": null,
             "revokeAsked": true,
             "admitted": ["platform.claude.com:443"],
             "failed": [],
         })
     );
-    assert_eq!(o.out.lines().last(), Some(claude().revoke), "{}", o.out);
+    assert_eq!(o.out.lines().last(), Some(ASKED), "{}", o.out);
+    assert!(!o.out.contains("revoked at the vendor"), "{}", o.out);
     assert!(!o.out.contains("no record of this logout"), "{}", o.out);
     // The tunnel's credential is in neither.
     let proxy = &h.plans[0]
@@ -824,12 +832,12 @@ fn no_revoke(mut h: Rec, want: serde_json::Value, why: &str) {
     assert_eq!(kept.len(), 1, "{why}: {kept:?}\n{}", o.out);
     assert_eq!(kept[0].detail, want, "{why}");
     assert!(!o.out.contains(claude().revoke), "{why}: {}", o.out);
-    let last = format!("no revoke was shown to reach Anthropic ({why}), so sign the claude-code sign-in out in claude.ai's settings too");
+    let last = format!("no revoke was shown to reach Anthropic ({why}), so sign the claude-code sign-in out in claude.ai's settings (https://claude.ai/settings/account, \"Where you're logged in\") too");
     assert_eq!(o.out.lines().last(), Some(last.as_str()), "{}", o.out);
 }
 
 /// The same words: with any one of the four conditions not met, the record
-/// says neither `revoked` nor `revokeAsked`, and the last line says which.
+/// does not say `revokeAsked`, and the last line says which.
 #[test]
 fn handwritten_logout_claims_no_revoke_that_was_not_shown() {
     use serde_json::json;
@@ -840,7 +848,7 @@ fn handwritten_logout_claims_no_revoke_that_was_not_shown() {
             ..host()
         },
         json!({"account": "derm-work", "exitCode": 0, "hadFile": true, "fileAfter": "no",
-            "revoked": false, "revokeAsked": false, "admitted": [], "failed": []}),
+            "revoked": null, "revokeAsked": false, "admitted": [], "failed": []}),
         "no connection reached platform.claude.com",
     );
     no_revoke(
@@ -849,7 +857,7 @@ fn handwritten_logout_claims_no_revoke_that_was_not_shown() {
             ..host()
         },
         json!({"account": "derm-work", "exitCode": 0, "hadFile": false, "fileAfter": "no",
-            "revoked": false, "revokeAsked": false, "admitted": ["platform.claude.com:443"], "failed": []}),
+            "revoked": null, "revokeAsked": false, "admitted": ["platform.claude.com:443"], "failed": []}),
         "there was no sign-in file to revoke",
     );
     // The logout failed, or a signal ended it: the file stays.
@@ -860,7 +868,7 @@ fn handwritten_logout_claims_no_revoke_that_was_not_shown() {
                 ..host()
             },
             json!({"account": "derm-work", "exitCode": 1, "hadFile": true, "fileAfter": "yes",
-                "revoked": false, "revokeAsked": false, "admitted": ["platform.claude.com:443"], "failed": []}),
+                "revoked": null, "revokeAsked": false, "admitted": ["platform.claude.com:443"], "failed": []}),
             "the logout did not end well",
         );
     }
@@ -875,7 +883,7 @@ fn handwritten_logout_claims_no_revoke_that_was_not_shown() {
             ..host()
         },
         json!({"account": "derm-work", "exitCode": 0, "hadFile": true, "fileAfter": "no",
-            "revoked": false, "revokeAsked": false, "admitted": [], "failed": [refused]}),
+            "revoked": null, "revokeAsked": false, "admitted": [], "failed": [refused]}),
         &format!("the tunnel could not reach {refused}"),
     );
     // The root helper cannot say whether the file is there.
@@ -886,13 +894,13 @@ fn handwritten_logout_claims_no_revoke_that_was_not_shown() {
             ..host()
         },
         json!({"account": "derm-work", "exitCode": 0, "hadFile": false, "fileAfter": "unknown",
-            "revoked": false, "revokeAsked": false, "admitted": ["platform.claude.com:443"], "failed": []}),
+            "revoked": null, "revokeAsked": false, "admitted": ["platform.claude.com:443"], "failed": []}),
         "there was no sign-in file to revoke",
     );
 }
 
-/// `revoked` "is Claude Code's alone": Codex exits 0 on a revoke that failed,
-/// so its record says only that one was asked.
+/// Codex the same: its logout exits 0 on a revoke that failed, so its record
+/// says only that one was asked for.
 #[test]
 fn handwritten_a_codex_logout_says_a_revoke_was_asked_and_not_that_it_went_through() {
     let mut h = signed_in("auth.openai.com");
@@ -907,13 +915,13 @@ fn handwritten_a_codex_logout_says_a_revoke_was_asked_and_not_that_it_went_throu
     assert_eq!(kept[0].harness, "codex");
     let d = &kept[0].detail;
     assert_eq!(d["revokeAsked"], true, "{d}");
-    assert_eq!(d["revoked"], false, "{d}");
+    assert!(d["revoked"].is_null(), "{d}");
     assert_eq!(
         d["admitted"],
         serde_json::json!(["auth.openai.com:443"]),
         "{d}"
     );
-    assert_eq!(o.out.lines().last(), Some(codex().revoke), "{}", o.out);
+    assert_eq!(o.out.lines().last(), Some(CODEX_ASKED), "{}", o.out);
 }
 
 /// "With no daemon, none is posted and the logout says so."
@@ -930,7 +938,7 @@ fn handwritten_logout_says_when_no_daemon_took_its_record() {
         "{}",
         o.out
     );
-    assert_eq!(o.out.lines().last(), Some(claude().revoke), "{}", o.out);
+    assert_eq!(o.out.lines().last(), Some(ASKED), "{}", o.out);
 }
 
 /// Where sudo did not start, no logout ran: no record of one, as on Linux,

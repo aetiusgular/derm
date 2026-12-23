@@ -1993,9 +1993,8 @@ fn s6_the_last_renewal_comes_from_admitted_signin_connect_records() {
 
 /// Step S7: `derm agents logout` runs the harness's own logout as the
 /// account, through a tunnel (its revoke needs the vendor) whose URL goes
-/// in the environment only, and says what the logout does at the vendor:
-/// Claude Code's revokes (box test 2's S-B3, V), and Codex's (S box test
-/// step 9, V).
+/// in the environment only, and says whether that asked the vendor for a
+/// revoke.
 #[cfg(target_os = "linux")]
 #[test]
 fn s7_logout_runs_the_harnesss_own_logout_as_the_account_and_says_what_it_revokes() {
@@ -2067,8 +2066,8 @@ fn s7_logout_runs_the_harnesss_own_logout_as_the_account_and_says_what_it_revoke
 /// S box test Look out for 17: `derm agents logout` left no record in the
 /// activity log. It posts one `signin.logout` (source `run`, which no chat
 /// token may post) naming the account, the harness, the logout's exit,
-/// whether a sign-in file was there before and after, and whether derm says
-/// it was revoked; with no daemon it says no record was kept.
+/// whether a sign-in file was there before and after, and whether a revoke
+/// was asked for; with no daemon it says no record was kept.
 #[cfg(target_os = "linux")]
 #[test]
 fn sbt_17_a_logout_is_recorded_in_the_activity_log() {
@@ -2105,7 +2104,7 @@ fn sbt_17_a_logout_is_recorded_in_the_activity_log() {
     assert_eq!(e.detail["exitCode"], 0);
     assert_eq!(e.detail["hadFile"], true);
     assert_eq!(e.detail["fileAfter"], "no");
-    assert_eq!(e.detail["revoked"], false, "the stand-in reached no vendor");
+    assert!(e.detail["revoked"].is_null(), "derm sees no answer");
     assert_eq!(
         e.detail["revokeAsked"], false,
         "the stand-in reached no vendor"
@@ -2119,7 +2118,7 @@ fn sbt_17_a_logout_is_recorded_in_the_activity_log() {
             "exitCode": 0,
             "hadFile": true,
             "fileAfter": "no",
-            "revoked": false,
+            "revoked": null,
             "revokeAsked": false,
             "admitted": [],
             "failed": [],
@@ -2136,69 +2135,78 @@ fn sbt_17_a_logout_is_recorded_in_the_activity_log() {
     );
 }
 
-/// Review SR-2: the revoke line says what was shown. Claude Code's V line
-/// only after a logout that exited 0, with a sign-in file there before, a
-/// connection admitted to its sign-in host and none that failed; Codex's
-/// the same, since S box test's step 9 read OpenAI's answer.
+/// Review SR-2: the line on the revoke says what was shown. That one was
+/// asked for, only after a logout that exited 0, with a sign-in file there
+/// before, a connection admitted to its sign-in host and none that failed.
+/// Never that the sign-in was revoked: the tunnel passes the vendor's answer
+/// unread, and both logouts go on when the revoke fails, delete the file and
+/// exit 0 (Claude Code 2.1.322, "OAuth token revoke failed ... continuing
+/// with local logout"; Codex 0.167.2, `manager.rs:1079-1081`, review P2R-6;
+/// V by read). So it names the vendor's own list, where the person can look.
 #[test]
 fn sr_2_the_logout_claims_a_revoke_only_when_one_was_shown() {
-    let cc = harness::find("claude-code").unwrap();
+    // What the person reads, and the record's `revokeAsked`.
+    let logout = |h, ok, had, admitted: &[String], failed: &[String]| {
+        let line = super::revoke_line(h, ok, had, admitted, failed);
+        let asked = super::revoke_asked(h, &line);
+        (line, asked)
+    };
+    for (id, host, vendor, asks, look) in [
+        (
+            "claude-code",
+            "platform.claude.com",
+            "Anthropic",
+            "Claude Code's logout asks Anthropic to revoke the sign-in",
+            "https://claude.ai/settings/account",
+        ),
+        (
+            "codex",
+            "auth.openai.com",
+            "OpenAI",
+            "Codex's logout asks OpenAI to revoke the sign-in",
+            "ChatGPT's own settings",
+        ),
+    ] {
+        let h = harness::find(id).unwrap();
+        let admitted = vec![format!("{host}:443")];
+        let (l, asked) = logout(h, true, true, &admitted, &[]);
+        assert!(asked, "{l}");
+        assert!(!l.contains("revoked at the vendor"), "{l}");
+        for says in [
+            "a revoke was asked for",
+            &format!("derm cannot see {vendor}'s answer"),
+            asks,
+            "does not report a failed revoke",
+            look,
+        ] {
+            assert!(l.contains(says), "{says:?} in {l}");
+        }
+        for (ok, had, adm, failed) in [
+            (false, true, admitted.clone(), vec![]),
+            (true, false, admitted.clone(), vec![]),
+            (true, true, vec![], vec![]),
+            (
+                true,
+                true,
+                admitted.clone(),
+                vec![format!("{host}:443: refused")],
+            ),
+        ] {
+            let (l, asked) = logout(h, ok, had, &adm, &failed);
+            assert!(!asked, "{l}");
+            assert!(!l.contains("revoked at the vendor"), "{l}");
+            assert!(!l.contains("was asked for"), "{l}");
+            assert!(
+                l.contains(&format!("no revoke was shown to reach {vendor}")),
+                "{l}"
+            );
+            assert!(l.contains(look), "{l}");
+        }
+    }
+    // OpenAI's own list may leave a Codex sign-in out, and the line says so.
     let cx = harness::find("codex").unwrap();
-    let admitted = vec!["platform.claude.com:443".to_string()];
-    let good = super::revoke_line(cc, true, true, &admitted, &[]);
-    assert!(good.contains("revoked at the vendor"), "{good}");
-    for (ok, had, adm, failed) in [
-        (false, true, admitted.clone(), vec![]),
-        (true, false, admitted.clone(), vec![]),
-        (true, true, vec![], vec![]),
-        (
-            true,
-            true,
-            admitted.clone(),
-            vec!["platform.claude.com:443: refused".to_string()],
-        ),
-    ] {
-        let l = super::revoke_line(cc, ok, had, &adm, &failed);
-        assert!(!l.contains("revoked at the vendor"), "{l}");
-        assert!(l.contains("no revoke was shown to reach Anthropic"), "{l}");
-        assert!(l.contains("claude.ai"), "{l}");
-    }
-    // S box test step 9 (V by run): after `derm agents logout codex`, OpenAI
-    // refused the kept refresh token as revoked; Codex 0.167.2's logout posts
-    // it to auth.openai.com/oauth/revoke first (`cli/src/login.rs:566-620`,
-    // `login/src/auth/manager.rs:1062-1086`, `revoke.rs:55-131`). Codex's
-    // line said a revoke on the same four conditions as Claude Code's.
-    // Review P2R-6: Codex logs a failed revoke and still deletes the file
-    // and exits 0 (`manager.rs:1079-1081`), so none of the four shows this
-    // revoke went through: the line says it was asked, and to sign out in
-    // ChatGPT's settings to be sure.
-    let cx_admitted = vec!["auth.openai.com:443".to_string()];
-    let x = super::revoke_line(cx, true, true, &cx_admitted, &[]);
-    assert!(!x.contains("revoked at the vendor"), "{x}");
-    assert!(
-        x.contains("asks OpenAI to revoke")
-            && x.contains("does not report a failed revoke")
-            && x.contains("ChatGPT's own settings"),
-        "{x}"
-    );
-    assert!(super::revoke_asked(cx, &x));
-    assert!(super::revoke_asked(cc, &good));
-    for (ok, had, adm, failed) in [
-        (false, true, cx_admitted.clone(), vec![]),
-        (true, false, cx_admitted.clone(), vec![]),
-        (true, true, vec![], vec![]),
-        (
-            true,
-            true,
-            cx_admitted.clone(),
-            vec!["auth.openai.com:443: refused".to_string()],
-        ),
-    ] {
-        let l = super::revoke_line(cx, ok, had, &adm, &failed);
-        assert!(!l.contains("revoked at the vendor"), "{l}");
-        assert!(l.contains("no revoke was shown to reach OpenAI"), "{l}");
-        assert!(l.contains("ChatGPT's own settings"), "{l}");
-    }
+    let (l, _) = logout(cx, true, true, &["auth.openai.com:443".to_string()], &[]);
+    assert!(l.contains("may not show a Codex sign-in"), "{l}");
 }
 
 /// Step S7: refused inside a chat (case 147's rule); Pi and any harness
