@@ -95,7 +95,8 @@ pub(crate) fn pf_anchor(uids: &[u32], gid: u32) -> Result<String, String> {
     ))
 }
 
-/// What the start check's probes saw, run as the account (contract C4).
+/// What the probes of `derm agents check` saw, run as the account (contract
+/// C4). No chat's start runs them.
 /// `true` means the probe got an answer.
 #[derive(Clone, Copy, Debug, Default)]
 pub(crate) struct Probes {
@@ -111,25 +112,25 @@ pub(crate) struct Probes {
     pub dns_tcp: bool,
 }
 
-/// What the start does with the probes.
+/// What the check makes of the probes.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Verdict {
-    /// The chat starts; each note goes on the start line and in
-    /// `run.start`'s `agentUser`.
+    /// Nothing answered that pf must block; the check prints each note. No
+    /// start line and no record holds one.
     Start { notes: Vec<String> },
-    /// The chat does not start; the reason names the probe.
+    /// The account's network is open; the reason names the probe.
     Refuse(String),
 }
 
-/// The note every account chat's start carries (contract C4): pf ties only
+/// The note that ends every such verdict (contract C4): pf ties only
 /// TCP and UDP to a user or group, so ICMP passes (V by run, B0 step 13),
 /// and the system resolver answers for the account (V by run, M2).
 pub(crate) const NOT_COVERED_NOTE: &str =
     "not covered by pf: ICMP, and DNS through the system resolver";
 
 /// Tony's answer to CHK-3 (3 Dec 2026): (b). An answered DNS probe is
-/// named as an open route and does not refuse the chat; any other answered
-/// probe refuses it, naming each probe that got an answer.
+/// named as an open route and does not refuse; any other answered probe
+/// does, naming each probe that got an answer.
 pub(crate) fn probe_verdict(p: &Probes) -> Verdict {
     let mut open = Vec::new();
     if p.tcp4 {

@@ -91,7 +91,7 @@ pub(crate) const SWEEP_NOT_ASKED: &str =
 /// The macOS fields of `run.start`'s `agentUser` (C11): `os`, the
 /// profile's hash (C7), `projectLock`, `sharedInProject`, `notCovered` and
 /// `sweep` ([`SWEEP_ASKED`] when `idle`, else [`SWEEP_NOT_ASKED`]).
-/// Integration's `run/mod.rs` merges these with C4's probe notes (R-4).
+/// Nothing of C4's probes, which no start runs.
 pub(crate) fn agent_user_fields(profile_sha256: &str, idle: bool) -> Map<String, Value> {
     let mut m = Map::new();
     m.insert("os".into(), json!("macos"));
