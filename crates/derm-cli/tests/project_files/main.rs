@@ -11,6 +11,7 @@ mod exec;
 
 mod claude_code;
 mod codex;
+mod droid;
 mod gemini;
 mod openclaude;
 mod pi;
@@ -158,6 +159,16 @@ impl Case {
             .current_dir(self.root.join("project"))
             .stdin(Stdio::null());
         String::from_utf8(derm.output().unwrap().stdout).unwrap()
+    }
+
+    /// `derm doctor` and `derm status` say `why` of the agent here: its gate is `on` (yes,
+    /// no or unknown).
+    fn is_said(&self, on: &str, why: &str) {
+        let doctor = self.says(&format!("doctor {}", self.agent));
+        let registered = format!("registered: {on} ({why}");
+        assert!(doctor.contains(&registered), "{registered}\n{doctor}");
+        let status = self.says("status");
+        assert!(status.contains(why), "{why}\n{status}");
     }
 
     fn call_by(&self, derm: &mut Command) -> Result<String, String> {
