@@ -10,8 +10,8 @@ field named like a token that holds anything) or "unread" (a link, no plain file
 JSON object, or a token with no expiry time that is a number). Of the sign-in itself it prints
 the expiry time and nothing else; the tokens pass through its memory while it
 runs. The file's shape is derm's own tests' (crates/derm-cli/tests/
-signin_modes_red.rs: claudeAiOauth.expiresAt, in ms). turns.sh calls it only
-past E1's stop, which waits for Tony's answer (T3).
+signin_modes_red.rs: claudeAiOauth.expiresAt, in ms). turns.sh calls it around
+E1 and E2, and in a rehearsal on a made-up file alone.
 """
 
 import json

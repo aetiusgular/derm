@@ -405,7 +405,7 @@ jobs:
           cp "$ci/g2b-mac.sh" "$ci/g2b-exit.sh" "$st/$ci/"
           cp "$ci/g2b/checks.py" /private/tmp/derm-ci-checks/g2b-required "$st/$ci/g2b/"
           # B3 and B4: the turns and their judge.
-          cp "$ci"/g2b/{turns.sh,turn_facts.py,store_facts.py,approver.py,judge_g2b.py,limited.pl} "$st/$ci/g2b/"
+          cp "$ci"/g2b/{turns.sh,turn_facts.py,store_facts.py,store_expiry.py,approver.py,judge_g2b.py,limited.pl} "$st/$ci/g2b/"
           cp -R "$ci/g2b/policies" "$st/$ci/g2b/policies"
           "$ci/g2b/cut.sh" "$ci/root-macos-chat.sh" "$ci/root-macos.sh" "$st/$ci/g2b/blocks"
           for c in spawn lf_tfp lf_target lf_swap; do cc -O0 -o "$st/bin/g2b-$c" "$ci/g2b/$c.c"; done

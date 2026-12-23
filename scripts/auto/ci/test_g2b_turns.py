@@ -1804,8 +1804,6 @@ class Turns(test_g2b_mac.Run):
     def setUp(self):
         super().setUp()
         for f in ("turns.sh", "turn_facts.py", "store_facts.py", "store_expiry.py", "judge_g2b.py"):
-            if not (G2B / f).exists():
-                continue  # Red: store_expiry.py is not written yet.
             t = (G2B / f).read_text(encoding="utf-8")
             if f == "turns.sh":
                 t = self.moved(t).replace("/bin/zsh", str(self.d / "zsh")).replace("/usr/bin/security", str(self.d / "security"))
