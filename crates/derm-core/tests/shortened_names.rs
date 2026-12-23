@@ -407,3 +407,88 @@ fn a_rule_for_a_whole_server_is_read_as_it_is() {
         );
     }
 }
+
+/// An agent may cut a name within a date or an id, or behind one: names that Pi's and Qwen Code's
+/// own functions made.
+#[test]
+fn a_date_in_a_name_that_is_cut() {
+    for (rule, agent, tool) in [
+        (
+            "kb/delete_customer_records_of_all_the_teams_of_20261223_permanently",
+            "pi",
+            "mcp__kb__delete_customer_records_of_all_the_teams_of_20_2f2cc481",
+        ),
+        (
+            "my_kb/list_variables_variables_records_issue_20261223_records_attachments_customer",
+            "pi",
+            "mcp__my_kb__list_variables_variables_records_issue_2026_fb5496a1",
+        ),
+        (
+            "kb/list_customer_v2_20261223_attachments_all_all_mail_everything_v2_variables_customer",
+            "qwen-code",
+            "mcp__kb__list-customer-v2-20261223-attachments-all-all-_0st5u9q",
+        ),
+        (
+            "kb/delete_20261223_export_of_customer_records_and_attachments_for_good",
+            "pi",
+            "mcp__kb__delete_20261223_export_of_customer_records_and_47896469",
+        ),
+    ] {
+        narrows_only(rule, agent, tool);
+    }
+}
+
+/// What `deny` and `ask` for `rule` say to `agent`'s `tool` where all else is allowed and the
+/// policy lists `servers`, and what an `allow` for it alone says.
+fn with_servers(servers: &[&str], rule: &str, agent: &str, tool: &str) -> [Action; 3] {
+    [("deny", true), ("ask", true), ("allow", false)].map(|(action, all)| {
+        let mut rules = vec![json!({"tool": rule, "action": action})];
+        if all {
+            rules.push(json!({"tool": "*", "action": "allow"}));
+        }
+        let file = json!({"version": 1, "servers": servers, "rules": rules});
+        let call = Call {
+            tool: tool.into(),
+            harness: agent.into(),
+            chat: None,
+            description: None,
+            input_text: String::new(),
+        };
+        evaluate(&parse(&file.to_string()).expect("a policy"), &call).action
+    })
+}
+
+/// OpenCode writes one `_` behind a server, which derm knows by your list of servers.
+#[test]
+fn a_rule_may_have_a_listed_servers_tool_as_opencode_writes_it() {
+    let narrows = [Deny, Ask, Ask];
+    let of = |rule, agent, tool| with_servers(&["kb"], rule, agent, tool);
+    assert_eq!(of("kb_drop_it", "opencode", "kb_drop_it"), narrows);
+    assert_eq!(of("kb_drop_it", "claude-code", "mcp__kb__drop-it"), narrows);
+    assert_eq!(of("kb_drop", "opencode", "kb_drop_it"), [Allow, Allow, Ask]);
+}
+
+/// `mcp__kb` is a whole server in Claude Code's own rules.
+#[test]
+fn a_rule_may_have_a_whole_server_as_claude_code_writes_it() {
+    let narrows = [Deny, Ask, Ask];
+    for (rule, tool) in [
+        ("mcp__kb", "mcp__kb__drop_it"),
+        ("mcp__kb/*", "mcp__kb__drop_it"),
+        ("mcp__kb/drop_it", "mcp__kb__drop_it"),
+        ("mcp__my_kb", "mcp__my-kb__drop_it"),
+        ("mcp__my_kb/*", "mcp__my-kb__drop_it"),
+        ("mcp__plugin_team_kb", "mcp__plugin_team_kb__drop_it"),
+    ] {
+        assert_eq!(
+            with_servers(&[], rule, "claude-code", tool),
+            narrows,
+            "{rule}"
+        );
+    }
+    let of = |rule, tool| with_servers(&[], rule, "claude-code", tool);
+    let none = [Allow, Allow, Ask];
+    assert_eq!(of("mcp__kb", "mcp__kb_two__drop_it"), none);
+    // It names no tool of the agent's own.
+    assert_eq!(of("mcp__bash", "Bash"), none);
+}
