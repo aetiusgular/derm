@@ -3657,3 +3657,42 @@ fn a_program_the_agent_starts_by_name_runs_without_the_store() {
         assert_eq!(words, (0, "a b||c\nd|".into()), "{harness}");
     }
 }
+
+/// The agent's own `PATH` holds none of root's folders, so a program derm
+/// did not put there is not found, whenever it was installed. What runs
+/// without the store, a command or a program started by name, has root's
+/// folders and nothing of derm's.
+#[test]
+fn only_what_runs_without_the_store_finds_programs_in_roots_folders() {
+    use crate::run::user::project::PATH;
+    let Some(derm) = ready() else { return };
+    for harness in TOOL_SHELL_HARNESSES {
+        let t = Tree::new();
+        let chat = route_chat(&t, harness);
+        let dir = format!("{}/{TOOL_DIR}", t.p("acct/projects"));
+        let run = |started: bool, w: &[&str]| run_route(&derm, &t, &chat, started, w);
+        let (_, own) = run(false, &["/usr/bin/printenv", "PATH"]);
+        let roots: Vec<&str> = own
+            .trim()
+            .split(':')
+            .filter(|d| PATH.split(':').any(|r| r == *d))
+            .collect();
+        assert!(
+            roots.is_empty(),
+            "{harness}: the agent's PATH holds {roots:?}"
+        );
+        let show = "printf '%s\\n' \"$PATH\"; command -v cat";
+        let want = format!("{PATH}\n/usr/bin/cat\n");
+        for w in [
+            vec!["printenv", "PATH"],
+            vec![&*format!("{dir}/bash"), "-c", show],
+            vec!["bash", "-c", show],
+            vec!["sh", "-c", show],
+        ] {
+            let (code, out) = run(true, &w);
+            assert_eq!(code, 0, "{harness}: {w:?}");
+            assert!(want.starts_with(&out), "{harness}: {w:?}: {out:?}");
+        }
+        assert_eq!(run(true, &["no-such-program-dpa"]).0, 127, "{harness}");
+    }
+}
