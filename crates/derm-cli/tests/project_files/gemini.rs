@@ -62,7 +62,7 @@ const EXTENSION: &str = ".gemini/extensions/derm/gemini-extension.json";
 const HOOKS: &str = include_str!("../../../../packages/derm-gemini-extension/hooks/hooks.json");
 
 /// Your own home has derm's extension.
-fn gemini(name: &str) -> Case {
+pub fn gemini(name: &str) -> Case {
     let c = Case::new(name, "gemini", "gemini", GEMINI, CALL);
     c.yours(EXTENSION, r#"{"name":"derm"}"#);
     c.yours(".gemini/extensions/derm/hooks/hooks.json", HOOKS);

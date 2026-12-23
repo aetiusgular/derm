@@ -34,7 +34,7 @@ fn own() -> String {
     format!(r#"{{"hooks":{{"PreToolUse":[{hook}]}}}}"#)
 }
 
-fn crush(name: &str) -> Case {
+pub fn crush(name: &str) -> Case {
     let c = Case::new(name, "crush", "crush", CRUSH, CALL);
     c.yours(".config/crush/crush.json", &own());
     c

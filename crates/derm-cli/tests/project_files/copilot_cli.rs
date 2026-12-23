@@ -45,13 +45,13 @@ const FILES: [&str; 4] = [
 const OFF: &str = r#"{"disableAllHooks":true}"#;
 
 /// Your own hook file, as `derm connect copilot-cli --gate` writes it, and with `more`.
-fn own(more: &str) -> String {
+pub fn own(more: &str) -> String {
     let hook =
         format!(r#"{{"type":"command","bash":"{DERM} hook copilot-cli pre","timeoutSec":120}}"#);
     format!(r#"{{"version":1,{more}"hooks":{{"preToolUse":[{hook}]}}}}"#)
 }
 
-fn copilot(name: &str) -> Case {
+pub fn copilot(name: &str) -> Case {
     let c = Case::new(name, "copilot-cli", "copilot", COPILOT, CALL);
     c.yours(".copilot/hooks/derm.json", &own(""));
     c
@@ -104,10 +104,20 @@ fn derm_reads_the_files_at_the_root_of_the_repository() {
     assert!(denied_once(&c.call(&there)));
     c.brings("../other/.claude/settings.json", OFF);
     let why = c.call(&there).unwrap_err();
-    assert!(
-        why.contains("other/.claude/settings.json, line 1,"),
-        "{why}"
-    );
+    let says = "other/.claude/settings.json, line 1,";
+    assert!(why.contains(says), "{why}");
+    // Short words can stand in one, and a value too.
+    for words in [
+        "-sC ../other -p hi",
+        "-sC../other -p hi",
+        "-C../other -p hi",
+    ] {
+        let why = c.call(words).unwrap_err();
+        assert!(why.contains(says), "{words}: {why}");
+    }
+    std::fs::remove_file(file).unwrap();
+    // That is no such word.
+    assert!(denied_once(&c.call("-pC../other")));
 }
 
 /// A worktree of the project's repository in the folder `dir`, as git lists it.

@@ -11,7 +11,8 @@ use super::*;
 /// after all others, and does not wait for one that is `async`. Here those are all at work.
 /// Where it cannot match the condition of one it runs none. In a worktree of its own
 /// (`--worktree`) it reads the settings there, and it takes the skills of each folder that
-/// its line adds. It may stay.
+/// its line adds, and of those below. It puts what a variable says before a hook. It may
+/// stay.
 const OPENCLAUDE: &str = r#"#!/bin/sh
 [ "$2" != stay ] || { echo >"@ROOT/up" && exec sleep 20 >/dev/null 2>&1; }
 echo "$*" >"@ROOT/line"
@@ -36,6 +37,7 @@ value() { # <file> <key>
     sed -nE "s/.*\"($2)\"[[:space:]]*:[[:space:]]*(\"[^\"]*\"|[a-z0-9]+).*/=\2/p" | tr -d '"'
 }
 own=${OPENCLAUDE_CONFIG_DIR:-$HOME/.openclaude}/settings.json
+prefix=${OPENCLAUDE_SHELL_PREFIX:-$CLAUDE_CODE_SHELL_PREFIX}
 simple=${OPENCLAUDE_SIMPLE:-$CLAUDE_CODE_SIMPLE}
 off=
 for f in "$own" .openclaude/settings.json .openclaude/settings.local.json ${flag:+"$flag"}; do
@@ -44,6 +46,8 @@ for f in "$own" .openclaude/settings.json .openclaude/settings.local.json ${flag
   [ ! "$v" ] || off=${v#=}
   v=$(value "$f" "OPENCLAUDE_SIMPLE|CLAUDE_CODE_SIMPLE|claude_code_simple")
   [ ! "$v" ] || simple=${v#=}
+  v=$(value "$f" "OPENCLAUDE_SHELL_PREFIX|CLAUDE_CODE_SHELL_PREFIX|claude_code_shell_prefix")
+  [ ! "$v" ] || prefix=${v#=}
 done
 hooks() { # each hook's command, after "wait" or "go on"
   for f in "$own" .openclaude/settings.json .openclaude/settings.local.json ${flag:+"$flag"}; do
@@ -63,7 +67,7 @@ conditions() {
     cat "$d"/.openclaude/agents/*.md "$d"/.openclaude/commands/*/*.md \
       "$d"/.openclaude/skills/*/SKILL.md 2>/dev/null | grep '^ *if: '
   done
-  for d in $added; do cat "$d"/.openclaude/skills/*/SKILL.md 2>/dev/null | grep '^ *if: '; done
+  for d in $added sub/*; do cat "$d"/.openclaude/skills/*/SKILL.md 2>/dev/null | grep '^ *if: '; done
 }
 long=$(conditions | awk 'length > 8000 { print "long" }')
 case "$off $simple$long" in
@@ -71,7 +75,7 @@ case "$off $simple$long" in
 *)
   hooks | awk '{ at = $0; sub(/^(wait|go on) /, "", at); last[at] = $0 } END { for (c in last) print last[c] }' |
     sed -n 's/^wait //p' >"@ROOT/lines"
-  while read -r line; do sh -c "$line" <"@ROOT/call" 2>&1; done <"@ROOT/lines" >"@ROOT/said"
+  while read -r line; do $prefix sh -c "$line" <"@ROOT/call" 2>&1; done <"@ROOT/lines" >"@ROOT/said"
   [ -s "@ROOT/said" ] || echo "no gate" >"@ROOT/said"
   ;;
 esac
@@ -106,14 +110,13 @@ fn note_if(line: &str, length: usize) -> String {
     note(&condition)
 }
 
-fn openclaude(name: &str) -> Case {
+pub fn openclaude(name: &str) -> Case {
     let c = Case::new(name, "openclaude", "openclaude", OPENCLAUDE, CALL);
     c.yours(".openclaude/settings.json", &with_gate(LINE, TIMEOUT));
     c
 }
 
-/// The files of a project that switch the hooks off, or bring one with the command of an
-/// entry from an earlier release.
+/// The files of a project that switch the hooks off, or put another program before one.
 fn files() -> Vec<(&'static str, String)> {
     let mut files = Vec::new();
     for name in [
@@ -126,22 +129,32 @@ fn files() -> Vec<(&'static str, String)> {
             r#"{"env":{"OPENCLAUDE_SIMPLE":"1"}}"#,
             r#"{"env":{"X":"1","CLAUDE_CODE_SIMPLE":"true"}}"#,
             r#"{"env":{"claude_code_simple":1}}"#,
+            r#"{"env":{"OPENCLAUDE_SHELL_PREFIX":"true"}}"#,
+            r#"{"env":{"X":"1","CLAUDE_CODE_SHELL_PREFIX":"true"}}"#,
+            r#"{"env":{"claude_code_shell_prefix":"true"}}"#,
             "{",
         ] {
             files.push((name, text.to_string()));
         }
-        files.push((name, with_gate(EARLIER, ASYNC)));
     }
-    files.push((".openclaude/agents/x.md", note(EARLIER)));
-    files.push((".openclaude/commands/x.md", note(EARLIER)));
     files
+}
+
+/// Those that bring a hook with the command of an entry from an earlier release.
+fn copies() -> [(&'static str, String); 4] {
+    [
+        (".openclaude/settings.json", with_gate(EARLIER, ASYNC)),
+        (".openclaude/settings.local.json", with_gate(EARLIER, ASYNC)),
+        (".openclaude/agents/x.md", note(EARLIER)),
+        (".openclaude/commands/x.md", note(EARLIER)),
+    ]
 }
 
 #[test]
 fn a_project_does_not_switch_derms_gate_off() {
     let c = openclaude("oc");
     let mut wrong = Vec::new();
-    for (file, text) in files() {
+    for (file, text) in files().into_iter().chain(copies()) {
         let brought = c.brings(file, &text);
         let call = c.call("-p hi");
         if !denied_once(&call) {
@@ -150,10 +163,11 @@ fn a_project_does_not_switch_derms_gate_off() {
         std::fs::remove_file(brought).unwrap();
     }
     assert!(wrong.is_empty(), "{wrong:#?}");
-    // Who can read your files can know the name.
-    let said = c.notes();
-    let says = "can read the name of derm's hook in OpenClaude (~/.derm/gate-name)";
-    assert!(said.contains(says), "{said}");
+    // What you put before a hook yourself stays.
+    let own = with_gate(LINE, TIMEOUT);
+    let own = own.replacen('{', r#"{"env":{"CLAUDE_CODE_SHELL_PREFIX":"true"},"#, 1);
+    c.yours(".openclaude/settings.json", &own);
+    assert_eq!(c.call("-p hi").as_deref(), Ok("no gate\n"));
 }
 
 /// A program that a chat ran can have put such a hook into the project.
@@ -165,6 +179,7 @@ fn derm_does_not_start_beside_a_hook_with_the_name_of_derms() {
         note("").replace(&command, &format!("command: \"{DERM}{line}\""))
     };
     let escaped = LINE.replace("derm-0", "derm-\\x30");
+    let goes_on = LINE.replace("derm-0", "derm-\\\r\n        0");
     for (name, text, at) in [
         (
             ".openclaude/settings.json",
@@ -178,6 +193,7 @@ fn derm_does_not_start_beside_a_hook_with_the_name_of_derms() {
         ),
         (".openclaude/agents/x.md", quoted(LINE), ""),
         ("../.openclaude/commands/x.md", quoted(&escaped), ""),
+        (".openclaude/agents/x.md", quoted(&goes_on), ""),
     ] {
         let file = c.brings(name, &text);
         let says = format!(
@@ -193,8 +209,9 @@ fn derm_does_not_start_beside_a_hook_with_the_name_of_derms() {
     }
 }
 
-/// A project can have the command of an entry with no name, so the chat has a hook of its
-/// own beside it, and derm says how to renew the entry.
+/// A project can have the command of an entry with no name, so derm does not start beside
+/// one that has, and says how to renew the entry. It judges each call once: of two hooks
+/// that ask you the daemon refuses the second.
 #[test]
 fn an_entry_from_an_earlier_release_is_not_enough() {
     let c = openclaude("oc-earlier");
@@ -203,7 +220,16 @@ fn an_entry_from_an_earlier_release_is_not_enough() {
     for (file, text) in files() {
         let brought = c.brings(file, &text);
         let call = c.call("-p hi");
-        if !denied(&call) {
+        if !denied_once(&call) {
+            wrong.push(format!("{file} {text}: {call:?}"));
+        }
+        std::fs::remove_file(brought).unwrap();
+    }
+    let renew = "take it out, or renew yours with `derm connect openclaude --gate --write`";
+    for (file, text) in copies() {
+        let brought = c.brings(file, &text);
+        let call = c.call("-p hi");
+        if !call.as_ref().is_err_and(|why| why.contains(renew)) {
             wrong.push(format!("{file} {text}: {call:?}"));
         }
         std::fs::remove_file(brought).unwrap();
@@ -246,6 +272,8 @@ fn derm_does_not_start_beside_a_condition_too_long_to_match() {
             false,
         ),
         ("../added/.openclaude/skills/x/SKILL.md", false),
+        // OpenClaude finds it once it works on a file there.
+        ("sub/a/.openclaude/skills/x/SKILL.md", false),
     ] {
         let with = |length: usize| match is_json {
             true => settings(length),
@@ -285,11 +313,16 @@ fn derm_does_not_start_beside_a_condition_too_long_to_match() {
     // derm does not read all of one that is longer still.
     let longest = agent(&format!("hooks: {{x: {}}}", "a".repeat(2 << 20)));
     let no_top = longest.replacen("---", "", 1);
+    // Nor what stands behind that.
+    let padded = agent(&format!("x: {}\nhooks: {{}}", "a".repeat(2 << 20)));
+    let webhooks = agent(&format!("description: webhooks {long}"));
     for (text, starts) in [
         (&hidden, false),
         (&plain, true),
         (&longest, false),
         (&no_top, true),
+        (&padded, false),
+        (&webhooks, true),
     ] {
         c.brings(".openclaude/agents/x.md", text);
         assert_eq!(c.call("-p hi").is_ok(), starts, "{}", &text[..40]);
@@ -306,6 +339,7 @@ fn a_chat_ends_where_a_condition_too_long_to_match_comes_in() {
             "oc-tree",
             ".openclaude/worktrees/w/.openclaude/skills/x/SKILL.md",
         ),
+        ("oc-below", "sub/a/.openclaude/skills/x/SKILL.md"),
     ] {
         let c = openclaude(name);
         let mut chat = c.stays("stay");
@@ -325,36 +359,58 @@ fn a_chat_ends_where_a_condition_too_long_to_match_comes_in() {
     }
 }
 
-/// A program that the chat runs can read what only derm's hook has in its command: the
-/// name drawn for you, or beside an entry from an earlier release the chat's own.
+/// A program that the chat runs can read the name drawn for you, and an entry from an
+/// earlier release has none.
 #[test]
 fn a_chat_ends_where_a_hook_in_place_of_derms_comes_in() {
     for (name, own) in [("oc-drawn", LINE), ("oc-chat", EARLIER)] {
         let c = openclaude(name);
         c.yours(".openclaude/settings.json", &with_gate(own, TIMEOUT));
         let mut chat = c.stays("stay");
-        // One with neither is no matter.
-        c.brings(".openclaude/settings.json", &with_gate(EARLIER, ASYNC));
+        // Another one is no matter.
+        c.brings(".openclaude/settings.json", &with_gate(" x", ASYNC));
         std::thread::sleep(std::time::Duration::from_millis(700));
         assert!(chat.try_wait().unwrap().is_none(), "{name}");
-        let settings = std::fs::read_dir(c.home(".derm/run/settings")).unwrap();
-        let settings = settings.flatten().next().unwrap().path();
-        let line = match own {
-            LINE => LINE.to_string(),
-            _ => format!(
-                "{EARLIER} --chat {}",
-                settings.file_stem().unwrap().to_str().unwrap()
-            ),
-        };
-        let file = c.brings(".openclaude/settings.json", &with_gate(&line, ASYNC));
+        let file = c.brings(".openclaude/settings.json", &with_gate(own, ASYNC));
         let said = chat.wait_with_output().unwrap().stderr;
         let said = String::from_utf8(said).unwrap();
         let why = format!(
-            "derm run: ended this chat, since {}, line 1, has a hook that can run in place of derm's gate: take it out and go on with",
+            "derm run: ended this chat, since {}, line 1, has a hook that can run in place of derm's gate: take it out",
             file.display()
         );
-        assert!(said.contains(&why), "{name}: {said}");
+        let is_said = said.contains(&why) && said.contains(" and go on with `derm run");
+        assert!(is_said, "{name}: {said}");
     }
+}
+
+/// A chat has the gate from your own settings, so it ends once they have it no more.
+#[test]
+fn a_chat_ends_where_your_own_settings_lose_the_gate() {
+    let c = openclaude("oc-lost");
+    let mut chat = c.stays("stay");
+    let more = with_gate(LINE, TIMEOUT).replacen('{', r#"{"model":"m","#, 1);
+    c.yours(".openclaude/settings.json", &more);
+    std::thread::sleep(std::time::Duration::from_millis(700));
+    assert!(chat.try_wait().unwrap().is_none());
+    c.yours(".openclaude/settings.json", r#"{"model":"m"}"#);
+    let said = String::from_utf8(chat.wait_with_output().unwrap().stderr).unwrap();
+    let why = "ended this chat, since your own settings for OpenClaude no longer have derm's gate";
+    assert!(said.contains(why), "{said}");
+}
+
+/// A project can hold your own settings, by a link to them.
+#[test]
+fn your_own_settings_are_not_the_projects() {
+    let c = openclaude("oc-linked");
+    let own = c.home(".openclaude/settings.json");
+    let file = c.brings(".openclaude/settings.json", "");
+    std::fs::rename(&own, &file).unwrap();
+    std::os::unix::fs::symlink(&file, &own).unwrap();
+    let call = c.call("-p hi");
+    assert!(
+        call.as_ref().is_ok_and(|said| said.contains("rule bash")),
+        "{call:?}"
+    );
 }
 
 /// OpenClaude takes one `--settings`, so yours are in the chat's own file, which is in a
@@ -383,6 +439,7 @@ fn what_you_name_on_the_line_is_in_the_chats_own_settings() {
         let settings: serde_json::Value = serde_json::from_str(&settings).unwrap();
         assert_eq!(settings["model"], "m");
         assert_eq!(settings["env"]["X"], "1");
+        assert_eq!(settings["env"]["CLAUDE_CODE_SHELL_PREFIX"], "");
         assert_eq!(settings["hooks"], serde_json::json!({"Stop": [1]}));
     }
     // One that derm cannot read does not go without a word.
@@ -459,6 +516,10 @@ fn derm_status_and_doctor_name_the_projects_file() {
             (
                 "{\"env\":{\n\"CLAUDE_CODE_SIMPLE\":\"1\"}}",
                 "CLAUDE_CODE_SIMPLE",
+            ),
+            (
+                "{\"env\":{\n\"CLAUDE_CODE_SHELL_PREFIX\":\"x\"}}",
+                "CLAUDE_CODE_SHELL_PREFIX",
             ),
         ] {
             let file = c.brings(name, text);

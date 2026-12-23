@@ -66,7 +66,7 @@ fn with_gate(name: &str, more: &str) -> String {
 }
 
 /// Your own settings have derm's gate, from an earlier release.
-fn qwen(name: &str) -> Case {
+pub fn qwen(name: &str) -> Case {
     let c = Case::new(name, "qwen-code", "qwen", QWEN, CALL);
     c.yours(".qwen/settings.json", &with_gate("derm", ""));
     c

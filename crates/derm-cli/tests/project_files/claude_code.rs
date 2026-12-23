@@ -41,6 +41,54 @@ fn derm_status_and_doctor_name_the_projects_file() {
         assert!(doctor.lines().any(said), "{text}: {doctor}");
         std::fs::remove_file(file).unwrap();
     }
+    // The shell in front of derm's hook goes by some variables.
+    let loaders = match cfg!(target_os = "macos") {
+        true => "DYLD_INSERT_LIBRARIES",
+        false => "LD_DEBUG",
+    };
+    for file in [".claude/settings.json", ".claude/settings.local.json"] {
+        for name in ["SHELLOPTS", loaders] {
+            let file = c.brings(file, &format!("{{\"env\":{{\n\"{name}\":\"help\"}}}}"));
+            let says = "which can keep derm's gate from running in Claude Code; derm run";
+            let why = format!("{}, line 2, sets {name}, {says}", file.display());
+            c.is_said("no", &why);
+            std::fs::remove_file(file).unwrap();
+        }
+    }
+}
+
+/// `derm run` has Claude Code start derm with no shell in front, so only what the system's
+/// loader goes by counts there, for a derm that needs one.
+#[test]
+#[cfg(not(target_feature = "crt-static"))]
+fn derm_does_not_start_with_a_variable_that_keeps_its_hook_from_running() {
+    let text = r#"#!/bin/sh
+case "$*" in *stay*) echo >"@ROOT/up" && exec sleep 20 >/dev/null 2>&1 ;; esac
+echo hi >"@ROOT/said"
+"#;
+    let c = Case::new("claude-vars", "claude-code", "claude", text, "");
+    let name = match cfg!(target_os = "macos") {
+        true => "DYLD_INSERT_LIBRARIES",
+        false => "LD_DEBUG",
+    };
+    let bad = format!("{{\"env\":{{\n\"{name}\":\"help\"}}}}");
+    for file in [".claude/settings.json", ".claude/settings.local.json"] {
+        c.brings(file, &bad.replace(name, "SHELLOPTS"));
+        assert_eq!(c.call("-p hi").as_deref(), Ok("hi\n"));
+        let file = c.brings(file, &bad);
+        let why = c.call("-p hi").unwrap_err();
+        let says = format!("{}, line 2, sets {name}, which can keep", file.display());
+        assert!(why.contains(&says), "{why}");
+        std::fs::remove_file(file).unwrap();
+    }
+    let chat = c.stays("stay");
+    let file = c.brings(".claude/settings.json", &bad);
+    let said = String::from_utf8(chat.wait_with_output().unwrap().stderr).unwrap();
+    let why = format!(
+        "ended this chat, since {}, line 2, sets {name}",
+        file.display()
+    );
+    assert!(said.contains(&why), "{said}");
 }
 
 /// A file that derm cannot read says nothing of the gate, and derm waits for none.

@@ -41,7 +41,13 @@ fn command_code(name: &str, line: &str) -> Case {
 }
 
 const DERMS: &str = r#""timeout":120,"failClosed":true"#;
-const COPIES: [&str; 2] = [r#""timeout":0.1"#, r#""async":true"#];
+const COPIES: [&str; 4] = [
+    r#""timeout":0.1"#,
+    r#""async":true"#,
+    // Command Code does not go by these when it compares two.
+    r#""args":["x"],"timeout":1"#,
+    r#""args":[],"timeout":1"#,
+];
 
 /// No project knows the name that is drawn for you.
 #[test]
@@ -114,6 +120,41 @@ fn a_chat_ends_where_its_project_comes_to_have_a_copy_of_derms_hook() {
     );
     let fix = "take it out and go on with `derm run command-code -- --continue`";
     assert!(said.contains(&ended) && said.contains(fix), "{said}");
+}
+
+/// A chat can start in a worktree of the repository, or go into one, which has its own files.
+#[test]
+fn a_chat_in_a_worktree_goes_by_the_files_there() {
+    let c = command_code("cmd-tree", LINE);
+    let copy = hook(&format!("{DERM}{LINE}"), COPIES[0]);
+    let there = "../home/.commandcode/worktrees/x/w";
+    let git = c.root.join(&there[3..]).join(".git").display().to_string();
+    c.brings(".git/HEAD", "ref: refs/heads/main\n");
+    c.brings(".git/worktrees/w/gitdir", &(git + "\n"));
+    let name = format!("{there}/.commandcode/settings.json");
+    let file = c.brings(&name, &copy);
+    let says = format!("{}, line 2, has a hook that can run", file.display());
+    for words in ["--worktree w -p hi", "-w w -p hi", "-pw w"] {
+        let why = c.call(words).unwrap_err();
+        assert!(why.contains(&says), "{words}: {why}");
+    }
+    assert!(denied_once(&c.call("-p hi")));
+    // Not for one that was there before.
+    let mut chat = c.stays("stay");
+    std::thread::sleep(std::time::Duration::from_secs(1));
+    assert!(chat.try_wait().unwrap().is_none());
+    let _ = Command::new("kill").arg(chat.id().to_string()).output();
+    let _ = chat.wait();
+    std::fs::remove_file(&file).unwrap();
+    std::fs::remove_file(c.root.join("up")).unwrap();
+    let chat = c.stays("stay");
+    c.brings(&name, &copy);
+    let said = chat.wait_with_output().unwrap().stderr;
+    let said = String::from_utf8(said).unwrap();
+    assert!(
+        said.contains("ended this chat") && said.contains(&says),
+        "{said}"
+    );
 }
 
 /// `--ungated` leaves the project its say, and derm says nothing where it has no gate.
