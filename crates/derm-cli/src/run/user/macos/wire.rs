@@ -746,6 +746,13 @@ pub(crate) fn agent_user_record(
     record.insert("account".into(), json!(account.slug()));
     record.insert("harnessExe".into(), json!(harness));
     record.insert("idle".into(), json!(idle));
+    // Request PA-2, Linux's words (`project::harness_gate`): Claude Code's
+    // gate is derm run's own `--settings` block, whose registration gives
+    // `run.start`'s `gate.expected` (`run::account_gate_record`). Codex's is
+    // [`codex_gate`]'s, which [`wrap`] puts here.
+    if launch::harness_entry(harness).is_ok_and(|(id, _)| id == "claude-code") {
+        record.insert("gate".into(), json!({"expected": false, "how": "settings"}));
+    }
     Value::Object(record)
 }
 
