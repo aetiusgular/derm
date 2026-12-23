@@ -105,7 +105,7 @@ Source: rules section 4, cases 27, 31 and 32, and the session 6 findings that na
 
       Where no agent put a hash, step 1 alone decides: a rule cannot hold `-` or a capital letter, so `kb/drop_it` is how each of `drop-it`, `Drop_It` and `drop_it` is written, for every action, and where an agent shows two such tools as they are, one rule is for both. derm sees one name at a time and does not know what else a server offers; and it is the server that says what each of its tools does, which `descriptionSha256` pins (step 6).
 
-      A tool whose own name ends in `_` and eight or more hex digits, such as `export_20261223`, reads as shortened, so a `deny` or an `ask` for `export` on its server reaches it.
+      Eight or more hex digits between two `_` or at the end of a tool's own name, as in `export_20261223`, read as a hash too, so a `deny` or an `ask` for `export` on its server reaches that tool, and one for it reaches `export`.
 4. None: the answer is `ask`, reason `no rule`.
 5. Rank the matches by, in order: `chat` set beats unset; then `harness` set beats unset; then the tool pattern, exact beats `server/*` beats `*`. The top rank wins. Among rules of equal rank the most restrictive action wins: `deny`, then `ask`, then `allow`. So a rule scoped to a chat overrides everything else for that chat, which is how a chat is locked down.
 6. If the answer is `allow` and any `allow` rule of the top rank has `descriptionSha256`: when the call carries no description, or `sha256(description)` differs from any of those pins, the answer is `ask`, reason `description changed`. Every tied pin must hold (derm-core's rule; the TypeScript matchers took the first rule of a tie until integration w1's security finding S10).
