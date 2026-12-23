@@ -378,6 +378,44 @@ mod tests {
         }
     }
 
+    /// A panic in the gate ended derm with exit 101, which several agents take
+    /// for "go on". Each agent gets the exit code and the words it reads as a
+    /// no.
+    #[test]
+    fn a_panic_in_the_gate_of_any_agent_is_its_own_no() {
+        let bad: Vec<String> = super::AGENTS
+            .iter()
+            .filter_map(|(agent, _, events)| {
+                super::PANIC_FOR_TEST.with(|p| p.set(true));
+                let r =
+                    std::panic::catch_unwind(|| super::answer(agent, events[0], &mut &b"{}"[..]));
+                super::PANIC_FOR_TEST.with(|p| p.set(false));
+                let Ok(r) = r else {
+                    return Some(format!("{agent}: not caught"));
+                };
+                let said: serde_json::Value = serde_json::from_str(&r.stdout).unwrap_or_default();
+                let no = match *agent {
+                    "gemini" => r.exit == 2 && said["decision"] == "deny",
+                    "goose" => r.exit == 2 && said["decision"] == "block",
+                    "cursor" => r.exit == 0 && said["permission"] == "deny",
+                    "antigravity" | "mistral-vibe" | "hermes" => {
+                        r.exit == 0 && said["decision"] == "deny"
+                    }
+                    "claude-code" | "codex" | "openclaude" | "qwen-code" | "droid"
+                    | "command-code" | "kimi" | "auggie" | "copilot-cli" | "grok" | "crush"
+                    | "kiro" => {
+                        r.exit == 2 && r.stdout.is_empty() && r.stderr.starts_with("derm: ")
+                    }
+                    other => panic!("what does {other} read as a no?"),
+                };
+                let why = format!("{}{}", r.stdout, r.stderr);
+                let named = why.contains("panicked") && !why.contains("forced by a test");
+                (!no || !named).then(|| format!("{agent}: {r:?}"))
+            })
+            .collect();
+        assert!(bad.is_empty(), "{bad:#?}");
+    }
+
     /// Fix pass 9 (note BG section 1): a leading UTF-8 BOM, as Windows
     /// PowerShell 5.1 can put on a hook's stdin, is not a reason to deny.
     #[test]
