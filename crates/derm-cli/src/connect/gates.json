@@ -104,7 +104,7 @@
             "codex plugin marketplace add aetiusgular/derm --ref v{version}",
             "codex plugin add derm@derm"
           ],
-          "note": "Then trust both hooks in /hooks: Codex skips an untrusted plugin hook without a word (case 70). Codex lets a call through when its hook process dies.",
+          "note": "Then trust both hooks in /hooks: Codex skips an untrusted plugin hook without a word (case 70). Codex 0.173.0 and later block a call when the hook process dies (onFailure: block); earlier versions let it through.",
           "fromFolder": {
             "marketplaceFile": ".agents/plugins/marketplace.json",
             "commands": [

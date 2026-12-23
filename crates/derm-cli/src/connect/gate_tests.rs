@@ -1498,7 +1498,10 @@ fn codexs_plugin_hooks_run_the_launcher() {
             format!("/bin/sh \"$PLUGIN_ROOT/hooks/derm-gate.sh\" codex {arg}")
         );
     }
-    assert_eq!(h["hooks"]["PreToolUse"][0]["hooks"][0]["timeout"], 120);
+    let pre = &h["hooks"]["PreToolUse"][0]["hooks"][0];
+    assert_eq!(pre["timeout"], 120);
+    // Codex 0.173.0 and later block the call when this hook fails.
+    assert_eq!(pre["onFailure"], "block");
 }
 
 #[cfg(unix)]

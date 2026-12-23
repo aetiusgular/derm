@@ -25,7 +25,7 @@ GitHub makes the source archive from the tag on request: it is not in `SHA256SUM
 | Agent | Install | Fails open? |
 |---|---|---|
 | Claude Code | `claude plugin marketplace add 'aetiusgular/derm#v<version>'`, then `claude plugin install derm@derm` (from a folder: `claude plugin marketplace add "$PWD"`) | No: `onFailure: "block"` |
-| Codex | `codex plugin marketplace add aetiusgular/derm --ref v<version>`, then `codex plugin add derm@derm`, then trust both hooks in `/hooks` (from a folder: `codex plugin marketplace add "$PWD"`) | Yes: Codex lets a call through when its hook process dies |
+| Codex | `codex plugin marketplace add aetiusgular/derm --ref v<version>`, then `codex plugin add derm@derm`, then trust both hooks in `/hooks` (from a folder: `codex plugin marketplace add "$PWD"`). After every update of the plugin start `codex` once and choose "Trust all and continue" | From Codex 0.173.0 no: `onFailure: "block"`. Before that yes: Codex lets a call through when its hook process dies |
 | Pi | `pi install "$PWD/packages/derm-pi"` (Pi cannot install a subfolder of a git source) | No: Pi blocks on a handler error |
 | oh-my-pi | `omp install "$PWD/packages/derm-pi"` | No |
 | OpenCode | add `"file://$PWD/packages/derm-opencode-plugin"` to `plugin` in `~/.config/opencode/opencode.json` (see `opencode.fragment.json`) | No |

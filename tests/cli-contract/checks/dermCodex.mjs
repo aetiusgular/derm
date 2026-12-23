@@ -15,11 +15,11 @@
 import { createHash } from "node:crypto";
 import { spawn, execFileSync } from "node:child_process";
 import { spawnGroup, stopGroup } from "../lib/procs.mjs";
-import { cpSync, mkdirSync, readFileSync, writeFileSync, existsSync } from "node:fs";
+import { cpSync, mkdirSync, readFileSync, rmSync, writeFileSync, existsSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { startFakeResponses, call, text, callOutputs } from "../lib/fakeResponses.mjs";
-import { codexHomeConfig, makeTempDirs, isolatedEnv } from "../lib/codexDriver.mjs";
+import { codexHomeConfig, makeTempDirs, isolatedEnv, runsDir } from "../lib/codexDriver.mjs";
 import { startFakeDaemon } from "../../../packages/derm-claude-plugin/src/testing/fakeDaemon.ts";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
@@ -34,8 +34,18 @@ function sortKeys(v) {
   return v;
 }
 
+/**
+ * Whether this Codex reads a handler's `onFailure`: from 0.173.0 on. It then
+ * counts in the hash the hook is trusted by (0.172.0 and 0.173.0, run).
+ */
+export function readsOnFailure(codexPath) {
+  const said = execFileSync(codexPath, ["--version"], { encoding: "utf8", timeout: 20000, env: { PATH: process.env.PATH, HOME: runsDir() } });
+  const [major, minor] = (said.match(/(\d+)\.(\d+)/) ?? []).slice(1).map(Number);
+  return major > 0 || minor >= 173;
+}
+
 /** The trust entries for every handler in the plugin's hooks.json. */
-export function trustToml(hooksJson, keySource) {
+export function trustToml(hooksJson, keySource, { onFailure = true } = {}) {
   const labels = { PreToolUse: "pre_tool_use", PostToolUse: "post_tool_use" };
   const lines = [];
   for (const [event, groups] of Object.entries(hooksJson.hooks)) {
@@ -43,6 +53,7 @@ export function trustToml(hooksJson, keySource) {
       group.hooks.forEach((h, hi) => {
         const handler = { type: h.type, command: h.command, timeout: h.timeout ?? 600, async: h.async ?? false };
         if (h.statusMessage !== undefined) handler.statusMessage = h.statusMessage;
+        if (onFailure && h.onFailure !== undefined) handler.onFailure = h.onFailure;
         const identity = { event_name: labels[event], hooks: [handler] };
         if (group.matcher !== undefined) identity.matcher = group.matcher;
         const hash = createHash("sha256").update(JSON.stringify(sortKeys(identity))).digest("hex");
@@ -100,7 +111,7 @@ async function execWithPlugin({ codexPath, rules, first, approve = "none", mcp =
     seen.mktAdd = execFileSync(codexPath, ["plugin", "marketplace", "add", mkt, "--json"], { env, encoding: "utf8", timeout: 60000 }).trim().slice(0, 200);
     seen.pluginAdd = execFileSync(codexPath, ["plugin", "add", "derm@derm", "--json"], { env, encoding: "utf8", timeout: 60000 }).trim().slice(0, 200);
     const hooksJson = JSON.parse(readFileSync(path.join(PLUGIN, "hooks", "hooks.json"), "utf8"));
-    writeFileSync(path.join(dirs.codexHome, "config.toml"), `${readFileSync(path.join(dirs.codexHome, "config.toml"), "utf8")}\n${trustToml(hooksJson, "derm@derm")}`);
+    writeFileSync(path.join(dirs.codexHome, "config.toml"), `${readFileSync(path.join(dirs.codexHome, "config.toml"), "utf8")}\n${trustToml(hooksJson, "derm@derm", { onFailure: readsOnFailure(codexPath) })}`);
     const r = await run(codexPath, ["exec", "--skip-git-repo-check", "--json", "-s", "workspace-write", "-c", 'approval_policy="never"', "go"], { cwd: dirs.work, env });
     seen.exit = r.code;
     seen.stderrTail = r.err.slice(-300);
@@ -174,4 +185,116 @@ async function checkGate({ codexPath }) {
   };
 }
 
-export const dermCodexChecks = [{ id: "derm-codex-gate", title: "derm Codex plugin: installed, trusted, deny, ask through the daemon, redaction", flag: "lane F T2.2", run: checkGate }];
+/**
+ * The plugin in a marketplace of its own, installed and trusted the way
+ * Codex's interface writes it (both hashes, from Codex's own list), and one
+ * `codex exec` turn at a time that asks for a command. `change(derm)` edits
+ * the plugin's copy.
+ */
+async function installed(codexPath) {
+  const dirs = makeTempDirs("tkx-");
+  const fake = await startFakeResponses({
+    script: (body) => (Object.keys(callOutputs(body)).length ? [text("done")] : [call("exec_command", { cmd: "echo ran > ran.txt" }, "c1")]),
+  });
+  const mkt = path.join(dirs.root, "mkt");
+  const derm = path.join(mkt, "derm");
+  mkdirSync(path.join(mkt, ".agents", "plugins"), { recursive: true });
+  writeFileSync(path.join(mkt, ".agents", "plugins", "marketplace.json"), JSON.stringify({ name: "derm", plugins: [{ name: "derm", source: { source: "local", path: "./derm" } }] }));
+  for (const part of [".codex-plugin", "hooks"]) cpSync(path.join(PLUGIN, part), path.join(derm, part), { recursive: true });
+  // Stands in for the launcher: no derm is installed in this home.
+  writeFileSync(path.join(derm, "hooks", "derm-gate.sh"), "exit 0\n");
+  const config = path.join(dirs.codexHome, "config.toml");
+  writeFileSync(config, codexHomeConfig({ baseUrl: `${fake.baseUrl}/v1`, extra: `[projects.${JSON.stringify(dirs.work)}]\ntrust_level = "trusted"\n` }));
+  const env = isolatedEnv({ home: dirs.home, extra: { CODEX_HOME: dirs.codexHome } });
+  const codex = (...a) => execFileSync(codexPath, a, { env, encoding: "utf8", timeout: 60000 });
+  const add = () => {
+    codex("plugin", "marketplace", "add", mkt, "--json");
+    codex("plugin", "add", "derm@derm", "--json");
+  };
+  const trust = async () => {
+    const listed = await hooksList(codexPath, env, dirs.work);
+    const lines = listed.map((h) => {
+      const [hook, content] = h.currentHash.split("/");
+      return `[hooks.state."${h.key}"]\ntrusted_hash = "${hook}"\n${content ? `trusted_content_hash = "${content}"\n` : ""}`;
+    });
+    writeFileSync(config, `${readFileSync(config, "utf8")}\n${lines.join("\n")}`);
+  };
+  const turn = async () => {
+    rmSync(path.join(dirs.work, "ran.txt"), { force: true });
+    const r = await run(codexPath, ["exec", "--skip-git-repo-check", "-s", "danger-full-access", "-c", 'approval_policy="never"', "go"], { cwd: dirs.work, env });
+    return { ran: existsSync(path.join(dirs.work, "ran.txt")), exit: r.code, said: `${r.out}${r.err}`.split("\n").filter((l) => /hook/i.test(l)).slice(0, 4) };
+  };
+  const change = (edit) => {
+    edit(derm);
+    codex("plugin", "marketplace", "remove", "derm");
+    add();
+  };
+  add();
+  return { trust, turn, change, close: () => fake.close() };
+}
+
+/** Codex's own list of the hooks it found, each with its hash and its trust. */
+async function hooksList(codexPath, env, cwd) {
+  const ch = spawnGroup(codexPath, ["app-server"], { cwd, env, stdio: ["pipe", "pipe", "ignore"] });
+  let out = "";
+  ch.stdout.on("data", (d) => (out += d));
+  const say = (v) => ch.stdin.write(`${JSON.stringify(v)}\n`);
+  const answer = async (id) => {
+    for (let i = 0; i < 300; i++) {
+      const line = out.split("\n").find((l) => l.includes(`"id":${id}`) && l.trimEnd().endsWith("}"));
+      if (line) return JSON.parse(line).result;
+      await new Promise((r) => setTimeout(r, 100));
+    }
+    throw new Error("codex app-server gave no answer");
+  };
+  try {
+    say({ id: 1, method: "initialize", params: { clientInfo: { name: "derm", title: "derm", version: "0" } } });
+    await answer(1);
+    say({ method: "initialized" });
+    say({ id: 2, method: "hooks/list", params: { cwds: [cwd] } });
+    return (await answer(2)).data.flatMap((d) => d.hooks);
+  } finally {
+    await stopGroup(ch, 0);
+  }
+}
+
+/** What Codex does with a call when derm's PreToolUse hook fails, or belongs to a plugin that changed since it was trusted. */
+async function checkFailure({ codexPath }) {
+  const blocks = readsOnFailure(codexPath);
+  const launcher = (body) => (derm) => writeFileSync(path.join(derm, "hooks", "derm-gate.sh"), body);
+  const rewrite = (derm, rel, from, to) => writeFileSync(path.join(derm, rel), readFileSync(path.join(derm, rel), "utf8").replace(from, to));
+  const seen = {};
+  for (const [name, edit] of Object.entries({
+    killed: launcher("kill -9 $$\n"),
+    "exits 1": launcher("exit 1\n"),
+    "cannot start": (derm) => rewrite(derm, "hooks/hooks.json", '"command": "/bin/sh ', '"command": "/nonexistent/sh '),
+    "out of time": (derm) => {
+      launcher("sleep 8\n")(derm);
+      rewrite(derm, "hooks/hooks.json", '"timeout": 120', '"timeout": 1');
+    },
+    "a new version, not trusted yet": (derm) => rewrite(derm, ".codex-plugin/plugin.json", /"version": "[^"]*"/, '"version": "99.0.0"'),
+  })) {
+    const p = await installed(codexPath);
+    try {
+      const update = name.startsWith("a new version");
+      if (update) await p.trust();
+      const before = update ? await p.turn() : undefined;
+      p.change(edit);
+      if (!update) await p.trust();
+      seen[name] = { before, ...(await p.turn()) };
+    } finally {
+      await p.close();
+    }
+  }
+  const wrong = Object.entries(seen).filter(([, s]) => s.ran === blocks || (s.before && !s.before.ran)).map(([n]) => n);
+  return {
+    status: wrong.length ? "fail" : "pass",
+    finding: `this Codex ${blocks ? "reads" : "does not read"} onFailure; the call ran: ${Object.entries(seen).map(([n, s]) => `${n} ${s.ran}`).join(", ")}${wrong.length ? `; not as expected: ${wrong.join(", ")}` : ""}`,
+    seen,
+  };
+}
+
+export const dermCodexChecks = [
+  { id: "derm-codex-gate", title: "derm Codex plugin: installed, trusted, deny, ask through the daemon, redaction", flag: "lane F T2.2", run: checkGate },
+  { id: "derm-codex-failure", title: "derm Codex plugin: a hook that fails, or changed since it was trusted, blocks from Codex 0.173.0 on", flag: "case 70", run: checkFailure },
+];

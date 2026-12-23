@@ -1832,7 +1832,13 @@ pub fn render(r: &Value) -> String {
                 .and_then(Value::as_str)
                 .unwrap_or("its switch")
         ),
-        "open" => "FAILS OPEN: a crashed or slow gate lets the call through".into(),
+        "open" => {
+            let open = "FAILS OPEN: a crashed or slow gate lets the call through";
+            match r.get("failSwitch").and_then(Value::as_str) {
+                Some(switch) => format!("blocks, with {switch}; before that it {open}"),
+                None => open.into(),
+            }
+        }
         "open-on-timeout" => "FAILS OPEN on a timeout".into(),
         _ => "unknown".into(),
     };
