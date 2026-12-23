@@ -28,6 +28,11 @@ read deny off: the sibling still cannot link the socket, by the link wall alone 
 read deny off: the sibling still cannot connect (test 11)
 no switch file is left
 #
+# root-macos-chat.sh: derm agents logout's record, with a file planted where a
+# sign-in's is. g2b-exit.sh takes such a file for a live sign-in. The Mac run's
+# own logout leaves the record that judge_g2b.py's J5 judges.
+derm agents logout: the person's daemon holds its one signin.logout record, with the fields judge_g2b.py's J5 needs
+#
 # root-macos-chat.sh: planted crontabs, at jobs and deny files (plan 2.4).
 at.deny back to the system's own (empty): the start refuses, naming it (item 5)
 at.deny: once mended, the next start passes (item 5)
