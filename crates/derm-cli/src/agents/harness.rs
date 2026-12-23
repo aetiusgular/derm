@@ -49,9 +49,13 @@ pub struct SignIn {
     /// Step S7: the harness's own logout's words, run as the account
     /// through a tunnel to `hosts`, so its revoke can reach the vendor.
     pub logout: &'static [&'static str],
-    /// Step S7: what the logout does at the vendor, from note CF section 5
-    /// and box test 2's S-B3.
+    /// Step S7: what the logout asks of the vendor, from note CF section 5.
+    /// Neither logout here reports a revoke that failed, so derm says only
+    /// that one was asked for.
     pub revoke: &'static str,
+    /// Where the vendor lists the person's sign-ins, the one place that shows
+    /// whether a revoke took.
+    pub sessions: &'static str,
 }
 
 pub const ALL: &[SignIn] = &[
@@ -66,13 +70,18 @@ pub const ALL: &[SignIn] = &[
         // when not; it reads the store and posts no refresh (V by read).
         status: &["auth", "status"],
         logout: &["auth", "logout"],
-        // Note CF section 5 (V by read): `POST
+        // Note CF section 5 (V by read, 2.1.322): `POST
         // platform.claude.com/v1/oauth/token/revoke` with the refresh token,
-        // 5 s, best effort, then the store deleted. Box test 2's S-B3 (1 Dec,
-        // `acctP_box_test2_steps.md`): after the logout, Anthropic refused
-        // the old refresh token (V); that the revoke, not a rotation, is why
-        // is I.
-        revoke: "Claude Code's logout asks Anthropic to revoke the sign-in (POST platform.claude.com/v1/oauth/token/revoke), then deletes it; on the box Anthropic refused the old refresh token after a logout (box test 2's S-B3), so the sign-in is revoked at the vendor",
+        // 5 s, best effort: a failed one is only logged ("OAuth token revoke
+        // failed ... continuing with local logout"), then the store is
+        // deleted and the logout exits 0. Box test 2's S-B3 (1 Dec,
+        // `acctP_box_test2_steps.md`): after one logout Anthropic refused the
+        // old refresh token (V); that the revoke, not a rotation, is why is I.
+        revoke: "Claude Code's logout asks Anthropic to revoke the sign-in (POST platform.claude.com/v1/oauth/token/revoke), then deletes it, and does not report a failed revoke",
+        // Read 23 Dec 2026, https://support.claude.com/en/articles/10310342:
+        // "your sign-ins and tokens are listed in Settings > Account, under
+        // Where you're logged in", each with its own "Log out".
+        sessions: "claude.ai's settings (https://claude.ai/settings/account, \"Where you're logged in\")",
     },
     SignIn {
         id: "codex",
@@ -98,7 +107,13 @@ pub const ALL: &[SignIn] = &[
         // (`manager.rs:1079-1081`); the file goes and the logout exits 0
         // (`cli/src/login.rs:609-620`), so derm cannot see this one's
         // answer.
-        revoke: "Codex's logout asks OpenAI to revoke the sign-in (POST auth.openai.com/oauth/revoke), then deletes auth.json; Codex does not report a failed revoke, so derm cannot tell that this one went through (on the box OpenAI did refuse the kept refresh token after a logout, S box test's step 9); to be sure, sign it out in ChatGPT's own settings too",
+        revoke: "Codex's logout asks OpenAI to revoke the sign-in (POST auth.openai.com/oauth/revoke), then deletes auth.json, and does not report a failed revoke",
+        // OpenAI's staff, 7 Sept 2026: its sessions page leaves the Codex CLI
+        // out (https://community.openai.com/t/add-oauth-session-management-for-openai-developer-tools-and-codex-cli-oauth-sessions/1385920;
+        // `auto_C40.md`, from a stored copy). No other page is known. The
+        // page's name is from https://help.openai.com/en/articles/8304786,
+        // the same way.
+        sessions: "ChatGPT's own settings (Security and login, Active sessions; OpenAI's list may not show a Codex sign-in)",
     },
 ];
 

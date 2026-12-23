@@ -605,7 +605,7 @@ for l in sys.stdin:
     try: e=json.loads(l).get("event") or {}
     except ValueError: continue
     if e.get("kind")=="signin.logout": print(e.get("source"), json.dumps(e.get("detail"), sort_keys=True))')"
-want="run {\"account\": \"$A\", \"admitted\": [\"platform.claude.com:443\"], \"exitCode\": 0, \"failed\": [], \"fileAfter\": \"no\", \"hadFile\": true, \"revokeAsked\": true, \"revoked\": true}"
+want="run {\"account\": \"$A\", \"admitted\": [\"platform.claude.com:443\"], \"exitCode\": 0, \"failed\": [], \"fileAfter\": \"no\", \"hadFile\": true, \"revokeAsked\": true, \"revoked\": null}"
 if [ "$code" = 0 ] && [ "$LO" = "$want" ]; then ok "derm agents logout: the person's daemon holds its one signin.logout record, with the fields judge_g2b.py's J5 needs"; else
 	bad "derm agents logout: exit $code, its signin.logout records: '$LO'"
 	tail -8 "$S/log/logout" | cut -c1-600 | sed 's/^/    /'

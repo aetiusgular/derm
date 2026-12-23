@@ -2146,10 +2146,24 @@ fn sbt_17_a_logout_is_recorded_in_the_activity_log() {
 #[test]
 fn sr_2_the_logout_claims_a_revoke_only_when_one_was_shown() {
     // What the person reads, and the record's `revokeAsked`.
-    let logout = |h, ok, had, admitted: &[String], failed: &[String]| {
-        let line = super::revoke_line(h, ok, had, admitted, failed);
-        let asked = super::revoke_asked(h, &line);
-        (line, asked)
+    let account = registry::Account {
+        slug: "max".into(),
+        name: "derm-max".into(),
+        uid: 61_001,
+        subscription: "Claude Max".into(),
+        home: "/var/lib/derm/agents/max".into(),
+    };
+    let logout = |harness, ok: bool, had_file, admitted: &[String], failed: &[String]| {
+        let done = super::Logout {
+            account: &account,
+            harness,
+            code: u8::from(!ok),
+            had_file,
+            after: super::Presence::No,
+            admitted: admitted.to_vec(),
+            failed: failed.to_vec(),
+        };
+        (done.line(), done.asked().is_ok())
     };
     for (id, host, vendor, asks, look) in [
         (

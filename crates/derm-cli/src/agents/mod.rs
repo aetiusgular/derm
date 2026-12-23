@@ -30,8 +30,8 @@
 //!   the account (signed in or not, and how; never its other fields).
 //! - `logout` (step S7) runs the harness's own logout as the account,
 //!   through a tunnel to its sign-in hosts so its revoke can reach the
-//!   vendor, and says whether that revokes the sign-in at the vendor or
-//!   only deletes the file (`harness::SignIn::revoke`).
+//!   vendor, and says whether one was asked for (`harness::SignIn::revoke`),
+//!   never that the sign-in was revoked: derm sees no vendor's answer.
 //!
 //! Linux here; on macOS `run` hands the five verbs to lane B3's
 //! `macos::cli` on [`mac_host::MacHost`] (integration B3-R1, R2); Windows
@@ -1765,15 +1765,44 @@ pub(crate) struct Logout<'a> {
 }
 
 impl Logout<'_> {
-    /// What this logout did at the vendor ([`revoke_line`]).
+    /// The contract's `revokeAsked` (events.md 7.7; review SR-2): `Ok` where
+    /// the logout exited 0, a sign-in file was there to revoke, the tunnel
+    /// admitted a connection to the sign-in host and none failed; else the
+    /// one that is missing.
+    pub(crate) fn asked(&self) -> Result<(), String> {
+        let host = self.harness.hosts.first().copied().unwrap_or("");
+        if self.code != 0 {
+            Err("the logout did not end well".into())
+        } else if !self.had_file {
+            Err("there was no sign-in file to revoke".into())
+        } else if !self.failed.is_empty() {
+            Err(format!(
+                "the tunnel could not reach {}",
+                self.failed.join(", ")
+            ))
+        } else if !self.admitted.contains(&format!("{host}:443")) {
+            Err(format!("no connection reached {host}"))
+        } else {
+            Ok(())
+        }
+    }
+
+    /// Step S7's line on the revoke: that one was asked for, or why none was
+    /// shown, and where the vendor lists the person's sign-ins. Never that the
+    /// sign-in was revoked: the tunnel passes the vendor's answer unread, and
+    /// neither harness's logout reports a revoke that failed.
     pub(crate) fn line(&self) -> String {
-        revoke_line(
-            self.harness,
-            self.code == 0,
-            self.had_file,
-            &self.admitted,
-            &self.failed,
-        )
+        let h = self.harness;
+        match self.asked() {
+            Ok(()) => format!(
+                "a revoke was asked for, and derm cannot see {}'s answer: {}; look in {} and log the sign-in out there if it is still listed",
+                h.vendor, h.revoke, h.sessions
+            ),
+            Err(why) => format!(
+                "no revoke was shown to reach {} ({why}), so sign the {} sign-in out in {} too",
+                h.vendor, h.id, h.sessions
+            ),
+        }
     }
 
     /// S box test Look out for 17: posts the logout's record to the daemon by
@@ -1791,7 +1820,6 @@ impl Logout<'_> {
     /// token may post, under the account's own id, not a chat's.
     fn event(&self) -> derm_core::event::Event {
         let (a, h) = (self.account, self.harness);
-        let line = self.line();
         derm_core::event::Event {
             project: String::new(),
             id: format!("logout-{}", uuid::Uuid::new_v4().simple()),
@@ -1812,11 +1840,10 @@ impl Logout<'_> {
                     Presence::No => "no",
                     Presence::Unknown => "unknown",
                 },
-                // Review P2R-6: `revoked` only where the harness's logout
-                // fails when the revoke does (Claude Code's line); Codex's
-                // says the revoke was asked, which `revokeAsked` records.
-                "revoked": line.contains("revoked at the vendor"),
-                "revokeAsked": revoke_asked(h, &line),
+                // Kept for readers, and always null: derm sees no vendor's
+                // answer, and `false` would read as a revoke that failed.
+                "revoked": null,
+                "revokeAsked": self.asked().is_ok(),
                 "admitted": self.admitted,
                 "failed": self.failed,
             }),
@@ -2074,47 +2101,4 @@ fn login(ctx: &mut Ctx<'_>, args: &[String]) -> u8 {
         let _ = writeln!(ctx.out, "note: {}", harness::INDIVIDUAL_USE);
     }
     code
-}
-
-/// Step S7's line on what the logout did at the vendor (review SR-2): the
-/// harness's own line (V for Claude Code by box test 2, and for Codex by S
-/// box test step 9) only when the
-/// logout exited 0, a sign-in file was there to revoke, the tunnel admitted
-/// a connection to the sign-in host and none failed; else that no revoke
-/// was shown, and where to sign it out by hand.
-/// Review P2R-6: whether the logout's line is the harness's own revoke line
-/// (the four conditions held), whatever it claims.
-pub(crate) fn revoke_asked(h: &harness::SignIn, line: &str) -> bool {
-    line == h.revoke
-}
-
-pub(crate) fn revoke_line(
-    h: &harness::SignIn,
-    logout_ok: bool,
-    had_file: bool,
-    admitted: &[String],
-    failed: &[String],
-) -> String {
-    let host = h.hosts.first().copied().unwrap_or("");
-    let target = format!("{host}:443");
-    let why = if !logout_ok {
-        "the logout did not end well".to_string()
-    } else if !had_file {
-        "there was no sign-in file to revoke".to_string()
-    } else if !failed.is_empty() {
-        format!("the tunnel could not reach {}", failed.join(", "))
-    } else if !admitted.contains(&target) {
-        format!("no connection reached {host}")
-    } else {
-        return h.revoke.to_string();
-    };
-    let by_hand = match h.id {
-        "claude-code" => "claude.ai's settings",
-        "codex" => "ChatGPT's own settings",
-        _ => "the vendor's own settings",
-    };
-    format!(
-        "no revoke was shown to reach {} ({why}), so sign the {} sign-in out in {by_hand} too",
-        h.vendor, h.id
-    )
 }
