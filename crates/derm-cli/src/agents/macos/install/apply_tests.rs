@@ -1868,6 +1868,37 @@ fn the_uninstaller_removes_the_ssh_file_only_after_the_last_account() {
     assert!(out.contains("only when that was the last account"), "{out}");
 }
 
+/// Removing an account signs nothing out at the vendor, so the undo says how to
+/// do that first, before it asks to go ahead, in the words of Linux's undo.
+#[test]
+fn the_uninstaller_says_that_the_sign_ins_stay_live_as_linuxs_does() {
+    let linux = include_str!("../../../../../../packaging/linux/agent-user/uninstall-account.sh")
+        .lines()
+        .find_map(|l| {
+            l.strip_prefix("echo \"")
+                .filter(|l| l.contains("stay live"))
+        })
+        .and_then(|l| l.strip_suffix('"'))
+        .unwrap()
+        .replace("\\\"", "\"")
+        .replace("$SLUG", "max");
+    assert!(linux.contains("derm agents logout claude-code --account max"));
+    let (code, out, err) = script("uninstall.sh", &["--dry-run", "--account", "max"]);
+    assert_eq!(code, 0, "{err}");
+    let at = |words: &str| {
+        out.lines()
+            .position(|l| l.contains(words))
+            .unwrap_or_else(|| panic!("no {words:?} in {out}"))
+    };
+    let said = at("Its sign-ins stay live at the vendor");
+    assert_eq!(out.lines().nth(said), Some(linux.as_str()));
+    assert!(
+        at("This removes the agent account derm-max") < said,
+        "{out}"
+    );
+    assert!(said < at("agents macos-uninstall"), "{out}");
+}
+
 #[cfg(unix)]
 mod system_host {
     use super::super::*;
