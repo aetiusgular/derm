@@ -189,6 +189,11 @@ impl Env {
             "PI_CODING_AGENT_DIR",
             "OPENCODE_CONFIG",
             "OPENCODE_CONFIG_DIR",
+            "QWEN_HOME",
+            "QWEN_CODE_SYSTEM_SETTINGS_PATH",
+            "QWEN_CODE_SYSTEM_DEFAULTS_PATH",
+            "QWEN_CODE_SAFE_MODE",
+            "QWEN_CODE_SIMPLE",
         ];
         Env {
             home: derm_core::runtime::home_dir(),

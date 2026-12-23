@@ -2052,8 +2052,18 @@ fn run_io(argv: &[String], env: &RunEnv, filter: Option<StdioFilter>) -> Result<
         ..inputs
     };
     let mut p = plan::build(&inputs).map_err(|e| (2, e))?;
+    // Settings of the chat's own, for an agent that takes derm's gate from them.
+    let mut own_settings = None;
     if gate_is_yours {
-        project_files::hold(&mut p, &a, Path::new(&home), Path::new(&cwd));
+        // As in Claude Code's block, below.
+        let held = token.is_some() || (a.dry_run && !a.no_daemon);
+        let chat = project_files::Chat {
+            home: Path::new(&home),
+            cwd: Path::new(&cwd),
+            id: &chat,
+            flag: if held { "--run-chat" } else { "--chat" },
+        };
+        own_settings = project_files::hold(&mut p, &a, &chat).map_err(|e| (1, e))?;
     }
     // The re-review's FP13RR-5: srt 0.0.81 holds a missing `denyWrite` path by
     // mounting over its first missing part on the host for the chat's life
@@ -2560,6 +2570,10 @@ fn run_io(argv: &[String], env: &RunEnv, filter: Option<StdioFilter>) -> Result<
         write_private(&settings_path, text)
             .map_err(|e| (1, format!("{}: {e}", settings_path.display())))?;
         cleanup.files.push(settings_path.clone());
+    }
+    if let Some((file, text)) = own_settings {
+        write_private(&file, &text).map_err(|e| (1, format!("{}: {e}", file.display())))?;
+        cleanup.files.push(file);
     }
     // R7, option 1 (case 270): the gate's route out of srt on Linux, which
     // the plan re-opened read-only inside the hidden `~/.derm`.

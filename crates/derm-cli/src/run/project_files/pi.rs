@@ -124,7 +124,7 @@ pub(super) fn here(env: &Env) -> Option<Registered> {
         Err(unread) => return Some(Registered::Unknown(format!("{} {and}", unread.why))),
     };
     let unknown = |word: &str, what: &str| {
-        let at = project.at(word);
+        let at = project.at(&[word]);
         Some(Registered::Unknown(format!(
             "{at} {what}, and derm cannot tell if that leaves derm's gate out {and}"
         )))
@@ -153,7 +153,7 @@ pub(super) fn here(env: &Env) -> Option<Registered> {
             Some(false) => {
                 return Some(Registered::No(format!(
                     "{} names derm-pi without its gate, and Pi goes by that entry and not by yours: derm's gate does not run {and}",
-                    project.at(source)
+                    project.at(&[source])
                 )))
             }
             Some(true) if !derms.npm => {}
