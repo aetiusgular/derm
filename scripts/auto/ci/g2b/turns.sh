@@ -53,6 +53,8 @@ MAX_TURNS=10 MAX_SPARES=3 TURN_LIMIT=300
 # would end it before g2b-exit.sh. Ten real turns of 300 s fit in an hour.
 PART_LIMIT=900 REAL_PART_LIMIT=3600
 OURS="" MADE_WORK="" ENDED="" MADE_UP="" ASKED="" LOST=""
+# store_expiry.py's words for a chat that may be there. Then come the programs.
+BUSY="a program of the account is running, and that may be a chat: "
 
 note() { echo "  note: $*"; }
 as() { # as g2b-mac.sh's
@@ -95,20 +97,21 @@ time_now() {
 # made-up file, and never the other way round. Sets OLD and NEW (ms), or says
 # why E1 is not made, in that program's own words.
 expire() {
-	local said code now="" busy="is running, and that may be a chat: " numbers='^0 [0-9]{13} [0-9]{13}$'
+	local said code now="" numbers='^0 [0-9]{13} [0-9]{13}$'
 	OLD="" NEW=""
 	case "$MODE:$MADE_UP" in real: | rehearsal:?*) ;; *) e_stop E1 "a run of this kind ($MODE) has no such file"; return 1 ;; esac
-	# For own_end: a stop from here on says what the time reads.
-	ASKED=1
 	# What a chat leaves may take a moment to end. That answer comes before the
 	# program opens anything, so it can be asked again.
 	for _ in 1 2 3 4 5 6 7 8 9 10; do
-		said="$(account_py "$S/ci/store_expiry.py" "$SLUG" "$SIGNIN")"
+		# For own_end, if a stop comes: no answer yet, and then which it was.
+		ASKED="?"
+		ASKED="=$(account_py "$S/ci/store_expiry.py" "$SLUG" "$SIGNIN")"
 		code=$?
-		case "$said" in *"$busy"*) sleep 1 ;; *) break ;; esac
+		case "$ASKED" in *"$BUSY"*) sleep 1 ;; *) break ;; esac
 	done
+	said="${ASKED#=}"
 	if ! [[ "$code $said" =~ $numbers ]]; then
-		case "$said" in *"$busy"*) ;; *) now="; $(time_now)" ;; esac
+		case "$said" in *"$BUSY"*) ;; *) now="; $(time_now)" ;; esac
 		e_stop E1 "store_expiry.py: ${said:-no answer} (exit $code)$now"
 		ASKED=""
 		return 1
@@ -148,9 +151,10 @@ rehearse_e1() {
 	return 0
 }
 # Takes away what has the made-up file's mark, and nothing else. Whether there
-# is no file then.
+# is no file then. Without a whole mark it looks for nothing: an empty one is in
+# every file for grep, in a real sign-in too.
 unmake() {
-	as "$A" /usr/bin/grep -qsF "$MADE_UP" "$SIGNIN" && as "$A" /bin/rm -f "$SIGNIN"
+	case "$MADE_UP" in made-up-[0-9]*-[0-9]*) as "$A" /usr/bin/grep -qsF "$MADE_UP" "$SIGNIN" && as "$A" /bin/rm -f "$SIGNIN" ;; esac
 	there "$SIGNIN" && return 1
 	MADE_UP=""
 }
@@ -370,7 +374,12 @@ own_end() { # its own things only, never an uninstall and never a sign-out
 	[ -z "$OURS" ] && return 0
 	why="$(stop_person "$P")" || echo "  LEFT: still running as $P: pids $why"
 	why="$(unplant "$P")" || echo "  LEFT: $why"
-	[ -z "$ASKED" ] || e_stop E1 "this script was stopped while store_expiry.py ran; $(time_now)"
+	case "$ASKED" in
+	"") ;;
+	# It had opened nothing, so the time is as it was and nobody reads it.
+	*"$BUSY"*) e_stop E1 "this script was stopped while it waited: ${ASKED#=not judged: }" ;;
+	*) e_stop E1 "this script was stopped while store_expiry.py ran; $(time_now)" ;;
+	esac
 	[ -z "$MADE_UP" ] || unmake || echo "  LEFT: a file at $SIGNIN; only one with the made-up file's mark is taken away"
 	[ -n "$MADE_WORK" ] && rm -rf "$WORK"
 	[ -n "$ENDED" ] || echo "g2b-turns: stopped before its end: FAIL"
