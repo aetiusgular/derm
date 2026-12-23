@@ -357,12 +357,26 @@ pub(crate) fn store_gates(store: &str, reader: &str) -> String {
     // store gate above, and could clone or rename a store file out (PR-4b);
     // PR-15 tried every route a tool command has (direct, `exec -a rg`, a
     // link, `sandbox-exec -p`, `posix_spawn`) and this line refused each.
-    let _ = writeln!(
-        t,
-        "(deny process-exec (require-all (literal {0}) (require-not (process-path \"/usr/bin/sandbox-exec\")) (require-not (process-path {0}))))",
-        q(reader)
-    );
+    let _ = writeln!(t, "{}", reader_exec_rule(reader, false));
     t
+}
+
+/// PA-16's exec rule for `reader` (see [`store_gates`]): only
+/// `sandbox-exec`, or with `strict` false the program itself too, may run
+/// it. G2b P-A (Pi design 3.3 (a), decision 26): `strict` is Pi's form,
+/// with no self-exemption, so Pi's own node cannot start a child node that
+/// passes the store gate; the macOS helper writes it for a Pi chat
+/// (`run::user::macos::launch::helper_profile`).
+pub(crate) fn reader_exec_rule(reader: &str, strict: bool) -> String {
+    let own = if strict {
+        String::new()
+    } else {
+        format!(" (require-not (process-path {}))", q(reader))
+    };
+    format!(
+        "(deny process-exec (require-all (literal {}) (require-not (process-path \"/usr/bin/sandbox-exec\")){own}))",
+        q(reader)
+    )
 }
 
 /// G2b decisions 39 and 49 (design `g2b_settings_port_design.md` 2.8): the

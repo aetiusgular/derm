@@ -102,4 +102,4 @@ pub(crate) fn chat_profile(spec: &ProfileSpec<'_>) -> Result<String, String> {
 }
 
 mod profile;
-pub(crate) use profile::{AFTER_EVERY_ALLOW, TASK_PORT_DENIES};
+pub(crate) use profile::{reader_exec_rule, AFTER_EVERY_ALLOW, TASK_PORT_DENIES};

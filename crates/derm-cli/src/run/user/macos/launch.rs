@@ -576,6 +576,19 @@ pub(crate) fn helper_profile(
         .find(crate::run::seatbelt::AFTER_EVERY_ALLOW)
         .ok_or("derm-macos-account: refused: internal: the profile has no tail")?;
     text.insert_str(tail, &mid);
+    // G2b P-A (PA-16 strict for Pi; Pi design 3.2 and 3.3 (a), decision
+    // 26): in a Pi chat only `sandbox-exec` may run Pi's store reader, with
+    // no self-exemption: with it, Pi's own node may start a child node that
+    // passes the store gate (the probe's "L-A's line" row). The one rule
+    // `chat_profile` wrote is replaced where it stands, after every allow.
+    if id == "pi" {
+        use crate::run::seatbelt::reader_exec_rule;
+        let exempt = format!("{}\n", reader_exec_rule(reader, false));
+        if text.matches(&exempt).count() != 1 {
+            return refuse("internal: the profile's PA-16 line is not there once".into());
+        }
+        text = text.replacen(&exempt, &format!("{}\n", reader_exec_rule(reader, true)), 1);
+    }
     // The chat's project: the folder of its working folder (G2b decision
     // 40 (b)); its `HOME` is `<project>/home`.
     let project = roots

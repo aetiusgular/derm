@@ -79,6 +79,11 @@ mod le_tests;
 #[cfg(test)]
 #[path = "lf_tests.rs"]
 mod lf_tests;
+/// G2b stage 3 lane P-A's tests (Pi's refusals; Pi design sections 2.2,
+/// 2.3 and 3.3 (a)), on every system.
+#[cfg(test)]
+#[path = "pa_tests.rs"]
+mod pa_tests;
 
 /// What a chat's launch is built from. Every program is a root-owned copy
 /// named by its absolute path (contract C6; rules cases 37 and 227).

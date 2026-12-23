@@ -93,8 +93,11 @@ pub(crate) mod landlock;
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 pub(crate) mod macos;
 /// The high finding of the lane 4 review (G3): a caller's own Pi extension.
-#[cfg(target_os = "linux")]
-mod pi_words;
+/// G2b P-A (Pi design 2.2 (1)): OS-free, so on every Unix; macOS's account
+/// Pi chat reads the same words (`macos::wire`).
+#[cfg(unix)]
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+pub(crate) mod pi_words;
 /// Step P (lane PA): a chat inside its project (`contracts/projects.md`
 /// section 2), the chat route's folders, variables and gateway entry.
 #[cfg(target_os = "linux")]

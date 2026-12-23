@@ -22,13 +22,46 @@
 /// `--preserve-env`, `chat::rewrite`), so `PI_CODING_AGENT_DIR` and
 /// `PI_PACKAGE_DIR` (`config.js:336, 495-511`) are not the caller's.
 pub(crate) fn gate_off(words: &[String]) -> Option<String> {
-    let w = words
+    extension_word(words).map(|w| format!("{}, or with --ungated on purpose", extension_refusal(w)))
+}
+
+/// G2b P-A (Pi design 2.2 (2)): [`gate_off`] for a macOS account chat,
+/// which has no `--ungated` (`macos::wire`), so the same words without it.
+pub(crate) fn gate_off_no_ungated(words: &[String]) -> Option<String> {
+    extension_word(words).map(extension_refusal)
+}
+
+/// The first word of `words` that loads a Pi extension, read as
+/// [`gate_off`] says.
+fn extension_word(words: &[String]) -> Option<&str> {
+    words
         .iter()
-        .find(|w| *w == "-e" || *w == "--extension" || w.starts_with("--extension="))?;
+        .find(|w| *w == "-e" || *w == "--extension" || w.starts_with("--extension="))
+        .map(String::as_str)
+}
+
+fn extension_refusal(w: &str) -> String {
     let flag = w.split('=').next().unwrap_or(w);
-    Some(format!(
-        "{w} loads another Pi extension after derm's, which could answer for derm's gate in this chat: start the Pi chat without {flag}, or with --ungated on purpose"
-    ))
+    format!(
+        "{w} loads another Pi extension after derm's, which could answer for derm's gate in this chat: start the Pi chat without {flag}"
+    )
+}
+
+/// Review P2R-4: a Pi account chat gets `--no-approve`, so Pi reads none of
+/// the project's own files (its `.pi/settings.json` could name another
+/// `shellPath`, its `.pi/extensions` run code); `-a` or `--approve` on its
+/// line is refused. Pi 1.6.0 reads the flag's override before the trust
+/// store (`main.js:653-658`), so a trust.json written later does not undo
+/// it. 0.2.1, review round 4, L-8: with or without the tool shell; with no
+/// mount layer Pi would otherwise ask the person to trust what a chat
+/// planted, and run it in its own domain (`core/project-trust.js:50-56`).
+pub(crate) fn pi_trust_args(args: &[String]) -> Result<Option<&'static str>, String> {
+    if let Some(a) = args.iter().find(|a| *a == "-a" || *a == "--approve") {
+        return Err(format!(
+            "{a} would have Pi read this project's own .pi/settings.json, whose shellPath could run Pi's commands outside derm's tool shell, where its sign-in store is in reach; derm runs Pi account chats with --no-approve, so leave {a} out"
+        ));
+    }
+    Ok(Some("--no-approve"))
 }
 
 #[cfg(test)]

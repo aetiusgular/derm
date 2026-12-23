@@ -204,3 +204,86 @@ fn g2b_a_the_harness_program_may_run_itself_as_rg() {
         "a tool command's exec: {out}"
     );
 }
+
+/// G2b stage 3, lane P-A: PA-16 strict for Pi (PI-4 (i), decision 26; Pi
+/// design 3.2 and 3.3 (a)), under the profile derm's helper builds for a Pi
+/// chat. The CI reader sits at Pi's store reader (`launch::HARNESSES`: node)
+/// and names that path (`G2B_SELF`); started by `sandbox-exec` as the
+/// account, it runs, but neither its own self-run (Pi's node starting a
+/// child node, the probe's "L-A's line" route) nor `/bin/sh`'s exec of it
+/// (a tool command's shape) runs, and nothing reads Pi's store. On the base
+/// (L-A's self-exempt line) the self-run reads the store: red.
+#[test]
+#[ignore = "root-macos only: root, a throwaway account and the CI reader"]
+fn g2b_pa_pis_node_may_not_run_itself_in_a_pi_chat() {
+    use std::os::unix::fs::{chown, PermissionsExt as _};
+    const PI: &str = "/usr/local/lib/derm/bin/pi";
+    // Pi's store reader, whichever path the table names (node today; P-B
+    // moves it to Pi's own node copy).
+    let (_, at) = super::launch::harness_entry(PI).unwrap();
+    let (_, uid, gid, home) = ci_account();
+    let reader = std::env::var("DERM_CI_READER").expect("DERM_CI_READER");
+    let chat = "g2b-pa";
+    let chat_dir = format!("{home}/chats/{chat}");
+    let store = format!("{home}/signin/pi");
+    let kept = std::path::Path::new(at)
+        .exists()
+        .then(|| std::path::PathBuf::from(format!("{at}.g2b-pa-kept")));
+    if let Some(k) = &kept {
+        std::fs::rename(at, k).unwrap();
+    }
+    let _placed = Placed {
+        at,
+        kept,
+        dirs: vec![chat_dir.clone(), store.clone()],
+    };
+    for d in [
+        format!("{home}/chats"),
+        chat_dir.clone(),
+        format!("{home}/signin"),
+        store.clone(),
+    ] {
+        let _ = std::fs::create_dir(&d);
+        chown(&d, Some(uid), Some(gid)).unwrap();
+        std::fs::set_permissions(&d, std::fs::Permissions::from_mode(0o700)).unwrap();
+    }
+    let file = format!("{store}/g2b-x");
+    std::fs::write(&file, "store").unwrap();
+    chown(&file, Some(uid), Some(gid)).unwrap();
+    std::fs::copy(&reader, at).unwrap();
+    chown(at, Some(0), Some(0)).unwrap();
+    std::fs::set_permissions(at, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let profile =
+        helper_profile(chat, &chat_dir, &home, &store, PI, &ProfileArgs::default()).unwrap();
+    let o = Command::new("/usr/bin/sandbox-exec")
+        .args(["-p", &profile, at])
+        .env_clear()
+        .env("HOME", &chat_dir)
+        .env("PATH", "/usr/bin:/bin")
+        .env("G2B_STORE", &file)
+        .env("G2B_SELF", at)
+        .current_dir(&chat_dir)
+        .gid(gid)
+        .uid(uid)
+        .output()
+        .unwrap();
+    let out = format!(
+        "{}{}",
+        String::from_utf8_lossy(&o.stdout),
+        String::from_utf8_lossy(&o.stderr)
+    );
+    // sandbox-exec may run it: Pi's node starts.
+    assert!(out.contains(&format!("S reader uid={uid}")), "{out}");
+    // Not by itself, and not by a tool command: no child ran at all.
+    assert!(!out.contains("S inner"), "a child of the reader ran: {out}");
+    assert!(!out.contains("store=store"), "the store was read: {out}");
+    assert!(
+        out.contains("S self-rg: ") && !out.contains("S self-rg: exit=0"),
+        "Pi's node's own child: {out}"
+    );
+    assert!(
+        out.contains("S via-sh: exit=") && !out.contains("S via-sh: exit=0"),
+        "a tool command's exec: {out}"
+    );
+    assert!(out.contains("Operation not permitted"), "{out}");
+}
