@@ -995,8 +995,8 @@ fn without_dot_dot(p: &Path) -> PathBuf {
     out
 }
 
-#[cfg(unix)]
-fn percent_decoded(s: &str) -> String {
+/// `%2D` in `s` as the character it stands for.
+pub(crate) fn percent_decoded(s: &str) -> String {
     let b = s.as_bytes();
     let hex = |i: usize| b.get(i).and_then(|c| (*c as char).to_digit(16));
     let (mut out, mut i) = (Vec::new(), 0);

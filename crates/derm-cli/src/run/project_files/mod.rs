@@ -3,21 +3,60 @@
 //!
 //! An agent reads settings from the project too, and takes some of them over yours: in
 //! some agents, one that switches off its hooks or its plugins, and derm's gate with
-//! them. A repository can bring such a file along. `derm run` holds the gate on there.
-//! What you have switched off in your own settings, or on this line, stays off, and
-//! `--ungated` leaves the project its say. An agent that you start yourself goes by the
-//! project: `derm status` and `derm doctor` say so there.
+//! them. A repository can bring such a file along. `derm run` holds the gate on there, or
+//! does not start the agent and names the file and the line. What you have switched off
+//! in your own settings, or on this line, stays off, and `--ungated` leaves the project
+//! its say. An agent that you start yourself goes by the project: `derm status` and
+//! `derm doctor` say so there.
 //!
 //! An agent account's chat goes by the line that derm gives it, and under sbx the kit
 //! registers the gate in the VM.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
-use super::args::Args;
+use serde_json::Value;
+
+use super::args::{Args, Boundary};
 use super::plan::Plan;
+use crate::watch::register::{read, strip_jsonc};
 use crate::watch::status::Env;
 
 pub(crate) mod codex;
+pub(crate) mod pi;
+
+/// What takes derm's gate away: a line of a project's file, and what to do about it.
+pub struct Taken {
+    why: String,
+    fix: &'static str,
+}
+
+/// What the project in `env`'s folder brings that takes derm's gate out of the agent
+/// `id`, where your own settings have it on.
+fn taken(id: &str, env: &Env) -> Option<Taken> {
+    match id {
+        "pi" => pi::taken(env),
+        _ => None,
+    }
+}
+
+/// Why derm does not start the agent of `a` in `cwd`: the project takes derm's gate away,
+/// and nothing on the agent's line holds it on. `derm acp` (`acp`) takes no `--ungated`.
+pub fn refusal(a: &Args, cwd: &Path, acp: bool) -> Result<(), String> {
+    let mut env = Env::real();
+    env.cwd = Some(cwd.to_path_buf());
+    let Some(Taken { why, fix }) = taken(a.harness.id, &env) else {
+        return Ok(());
+    };
+    if a.ungated {
+        eprintln!("derm run: --ungated: {why}");
+        return Ok(());
+    }
+    let ungated = match a.boundary {
+        Boundary::None if !acp => ", or start with --ungated",
+        _ => "",
+    };
+    Err(format!("{why}: {fix}{ungated}"))
+}
 
 /// Puts what holds derm's gate on in the chat that `a` starts into its plan.
 pub fn hold(plan: &mut Plan, a: &Args, home: &Path) {
@@ -41,6 +80,48 @@ pub fn here(id: &str, env: &Env) -> Option<String> {
             let codex_home = super::own_driven::codex_home(env.var("CODEX_HOME"), home);
             codex::off_in_project(cwd, &codex_home)
         }
-        _ => None,
+        _ => taken(id, env).map(|t| format!("{}: {}", t.why, t.fix)),
+    }
+}
+
+/// A settings file of JSON, and its text.
+struct Settings {
+    file: PathBuf,
+    text: String,
+    json: Value,
+}
+
+impl Settings {
+    /// Read as the most lenient of the agents reads one: with a mark before it,
+    /// comments in it, and a comma after the last item. `None` where there is none, or
+    /// nothing in it.
+    fn read(file: PathBuf) -> Result<Option<Settings>, Taken> {
+        let unread = |why: String| Taken {
+            why: format!("{why}, so derm cannot tell if it takes derm's gate away"),
+            fix: "fix it or move it",
+        };
+        let Some(text) = read(&file).map_err(unread)? else {
+            return Ok(None);
+        };
+        if text.trim().is_empty() {
+            return Ok(None);
+        }
+        match serde_json::from_str(&strip_jsonc(text.trim_start_matches('\u{feff}'))) {
+            Ok(json) => Ok(Some(Settings { file, text, json })),
+            Err(_) => Err(unread(format!(
+                "{} is not JSON that derm can read",
+                file.display()
+            ))),
+        }
+    }
+
+    /// The file, and its last line that holds `word`: of two members with one name the
+    /// last counts.
+    fn at(&self, word: &str) -> String {
+        let file = self.file.display();
+        match self.text.lines().rev().position(|l| l.contains(word)) {
+            Some(n) => format!("{file}, line {},", self.text.lines().count() - n),
+            None => file.to_string(),
+        }
     }
 }

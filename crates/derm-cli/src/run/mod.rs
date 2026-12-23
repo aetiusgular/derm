@@ -1837,6 +1837,9 @@ fn run_io(argv: &[String], env: &RunEnv, filter: Option<StdioFilter>) -> Result<
         let on_account = false;
         !on_account && a.boundary != Boundary::Sbx
     };
+    if gate_is_yours {
+        project_files::refusal(&a, Path::new(&cwd), filter.is_some()).map_err(|e| (2, e))?;
+    }
 
     // Step P (request PA-6 and the base's; contracts/projects.md 1.4,
     // events.md 7.1): the chat's project, by the registry's nearest-folder

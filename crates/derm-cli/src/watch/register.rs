@@ -94,7 +94,7 @@ pub fn check_here(id: &str, env: &Env) -> Registered {
 
 /// Reads a regular file of at most `MAX_FILE` bytes. `Ok(None)` when it
 /// does not exist.
-fn read(path: &Path) -> Result<Option<String>, String> {
+pub(crate) fn read(path: &Path) -> Result<Option<String>, String> {
     let meta = match std::fs::metadata(path) {
         Ok(m) => m,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
@@ -121,7 +121,7 @@ fn read_json(path: &Path, jsonc: bool) -> Result<Option<Value>, String> {
         .map_err(|e| format!("{} does not parse: {e}", path.display()))
 }
 
-fn tilde(p: &str, home: &Path) -> PathBuf {
+pub(crate) fn tilde(p: &str, home: &Path) -> PathBuf {
     match p.strip_prefix("~/") {
         Some(rest) => home.join(rest),
         None if p == "~" => home.to_path_buf(),
@@ -890,40 +890,8 @@ fn pi(env: &Env, home: &Path) -> Registered {
         }
         Err(e) => return Registered::Unknown(e),
     };
-    let entries = v
-        .get("packages")
-        .and_then(Value::as_array)
-        .cloned()
-        .unwrap_or_default();
-    for e in &entries {
-        let source = match e {
-            Value::String(s) => s.as_str(),
-            Value::Object(o) => o.get("source").and_then(Value::as_str).unwrap_or(""),
-            _ => "",
-        };
-        if source == "npm:@aetiusgular/derm-pi" || source.starts_with("npm:@aetiusgular/derm-pi@") {
-            return Registered::Yes(format!("{source} in {}", settings.display()));
-        }
-        if source.contains(':') && !source.starts_with('/') {
-            continue; // git:, npm: of another package, a URL
-        }
-        let path = if Path::new(source).is_absolute() {
-            PathBuf::from(source)
-        } else {
-            agent.join(tilde(source, home))
-        };
-        let name = read_json(&path.join("package.json"), false)
-            .ok()
-            .flatten()
-            .and_then(|p| p.get("name").and_then(Value::as_str).map(str::to_string));
-        if name.as_deref() == Some("@aetiusgular/derm-pi") {
-            return Registered::Yes(format!(
-                "{} (from {}) in {}",
-                path.display(),
-                source,
-                settings.display()
-            ));
-        }
+    if let Some((_, shown)) = crate::run::project_files::pi::entry(&v, &agent, home) {
+        return Registered::Yes(format!("{shown} in {}", settings.display()));
     }
     Registered::No(format!(
         "no derm-pi in packages of {}: pi install <folder>/packages/derm-pi, from the release's source archive or a clone (docs/install/agents.md)",
