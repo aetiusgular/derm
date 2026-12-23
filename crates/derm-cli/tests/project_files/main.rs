@@ -11,6 +11,7 @@ mod exec;
 
 mod claude_code;
 mod codex;
+mod crush;
 mod droid;
 mod gemini;
 mod oh_my_pi;
