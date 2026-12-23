@@ -189,6 +189,7 @@ impl Env {
             "PI_CODING_AGENT_DIR",
             "OPENCODE_CONFIG",
             "OPENCODE_CONFIG_DIR",
+            "GEMINI_CLI_HOME",
             "OPENCLAUDE_CONFIG_DIR",
             "OPENCLAUDE_SIMPLE",
             "CLAUDE_CODE_SIMPLE",

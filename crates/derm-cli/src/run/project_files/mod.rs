@@ -23,6 +23,7 @@ use crate::watch::register::{read, strip_jsonc, Registered};
 use crate::watch::status::Env;
 
 pub(crate) mod codex;
+mod gemini;
 mod openclaude;
 pub(crate) mod pi;
 mod qwen_code;
@@ -63,6 +64,7 @@ pub fn refusal(a: &Args, cwd: &Path, acp: bool) -> Result<(), String> {
     env.cwd = Some(cwd.to_path_buf());
     let taken = match a.harness.id {
         "codex" => unread_config_of_codex(a, &env),
+        "gemini" => gemini::taken(&a.rest, &env),
         "openclaude" => openclaude::taken(&a.rest, &env, None),
         "pi" => pi::unread(&env),
         "qwen-code" => qwen_code::taken(&env),
@@ -116,6 +118,10 @@ pub fn hold(plan: &mut Plan, a: &Args, chat: &Chat) -> Result<Option<File>, Stri
         "codex" => {
             let codex_home = super::own_driven::codex_home(env.var("CODEX_HOME"), chat.home);
             codex::hold(plan, &a.rest, &codex_home, &etc(), derm.as_deref()).map(String::from)
+        }
+        "gemini" => {
+            plan.env_set.extend(gemini::variables(&env));
+            gemini::beside(&env)
         }
         // derm registers no gate in the two on Windows.
         "openclaude" if !cfg!(windows) => {
@@ -182,6 +188,7 @@ pub fn here(id: &str, env: &Env) -> Option<Registered> {
             let codex_home = super::own_driven::codex_home(env.var("CODEX_HOME"), home);
             codex::here(cwd, &codex_home)
         }
+        "gemini" => gemini::here(env),
         "openclaude" => openclaude::here(env),
         "pi" => pi::here(env),
         "qwen-code" => qwen_code::here(env),
