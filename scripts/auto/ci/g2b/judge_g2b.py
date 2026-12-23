@@ -483,8 +483,8 @@ def j5(v, run, lost):
         # show; then Tony's look, below, is what says it is gone.
         rec = out.get("record")
         r.need(out.get("fileBefore") is True, "no sign-in file was there just before the logout")
-        r.need(get(rec, "account") == "derm-%s" % run.get("account") and get(rec, "exitCode") == 0 and get(rec, "hadFile") is True and get(rec, "fileAfter") == "no" and get(rec, "revoked") is True
-               and SIGN_IN_HOST in (get(rec, "admitted") or []) and get(rec, "failed") == [], "derm's record does not show the sign-in revoked")
+        r.need(get(rec, "account") == "derm-%s" % run.get("account") and get(rec, "exitCode") == 0 and get(rec, "hadFile") is True and get(rec, "fileAfter") == "no" and get(rec, "revokeAsked") is True
+               and SIGN_IN_HOST in (get(rec, "admitted") or []) and get(rec, "failed") == [], "derm's record does not show that a revoke was asked for")
     # In every run, not only after Lost: the vendor's own list is the one
     # place that shows it (review R3-6: the revoke is best effort).
     r.fail(v.get("look") != "there", "Tony still saw the sign-in in his session list")
