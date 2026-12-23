@@ -41,6 +41,9 @@
 //!   read-only bind of data the helper wrote (`--ro-bind-data`); the tool
 //!   `bash` also covers bash's own file ([`BASH`]), in a Codex chat the tool
 //!   `sh` `/bin/sh`'s;
+//! - with the tool shell, a folder of links ([`NAMES_DIR`]), one for each of
+//!   root's programs, each to the tool folder's `program` entry: with the
+//!   tool folder, the agent's whole `PATH`;
 //! - with the tool shell, the account's home and its `projects/` read-only,
 //!   but for what the chat writes: Landlock covers no change of a mode, an
 //!   owner or a time, and the tool shell's folder stands on these;
@@ -101,6 +104,13 @@ pub(crate) const SHELL_ENTRY: &str = "bash";
 pub(crate) const BASH: &str = "/bin/bash";
 /// Where the tool folder holds bash's own file, which the entries start.
 pub(crate) const REAL_BASH: &str = "real/bash";
+/// The tool folder's entry for every program the agent starts by its name
+/// ([`Role::Program`]).
+pub(crate) const PROGRAM: &str = "program";
+/// The folder of links to [`PROGRAM`], beside the tool folder: a private
+/// tmpfs the stage inside the layer fills before the chat's domain
+/// ([`link_programs`]), which gives it no write right.
+pub(crate) const NAMES_DIR: &str = ".derm-names";
 /// P2B-2: Claude Code's `CLAUDE_CODE_SHELL_PREFIX`, one program that takes
 /// one command string. Claude Code 2.1.322 runs a stdio MCP server as the
 /// whole prefix with the server's quoted command line as its one argument
@@ -233,7 +243,11 @@ impl Layer {
     /// The program names the tool folder holds as entries (each derm, by
     /// its shebang), with their roles.
     pub(crate) fn entry_names(&self) -> Vec<(&'static str, Role)> {
-        let mut v = vec![("bash", Role::Shell), (PREFIX, Role::Prefix)];
+        let mut v = vec![
+            ("bash", Role::Shell),
+            (PREFIX, Role::Prefix),
+            (PROGRAM, Role::Program),
+        ];
         if self.codex_shells {
             v.extend([("sh", Role::Sh), ("zsh", Role::Shell)]);
             v.extend(CODEX_REFUSED.iter().map(|n| (*n, Role::Refuse)));
@@ -243,6 +257,22 @@ impl Layer {
         }
         v
     }
+}
+
+/// [`NAMES_DIR`] beside the tool folder `dir`.
+pub(crate) fn names_beside(dir: &str) -> String {
+    let dir = std::path::Path::new(dir).with_file_name(NAMES_DIR);
+    dir.to_string_lossy().into_owned()
+}
+
+/// What the stage inside the layer links, before the chat's domain.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Links {
+    /// The links' folder.
+    pub names: String,
+    /// What each link names: the [`PROGRAM`] entry.
+    pub entry: String,
 }
 
 /// `p` made real, or as written when it is not there.
@@ -293,6 +323,9 @@ pub(crate) enum Role {
     /// start-up file, no `BASH_ENV` or `ENV` and no exported function, in the
     /// tool domain.
     Hook,
+    /// [`PROGRAM`]: the tool domain, then root's program of the name the
+    /// entry was started by (a link's, [`link_programs`]).
+    Program,
 }
 
 impl Role {
@@ -303,6 +336,7 @@ impl Role {
             Role::Prefix => "prefix",
             Role::Refuse => "refuse",
             Role::Hook => "hook",
+            Role::Program => "program",
         }
     }
     fn from_word(w: &str) -> Option<Role> {
@@ -312,6 +346,7 @@ impl Role {
             Role::Prefix,
             Role::Refuse,
             Role::Hook,
+            Role::Program,
         ]
         .into_iter()
         .find(|r| r.word() == w)
@@ -409,6 +444,13 @@ pub(crate) fn stages(spec: &Spec, layer: &Layer) -> Result<Stages, String> {
         inner.write.retain(|w| w != "/dev/ptmx");
     }
     if let Some(dir) = layer.tool_dir() {
+        inner.links = Some(Links {
+            names: names_beside(&dir),
+            entry: format!("{dir}/{PROGRAM}"),
+        });
+        // The agent runs each link in the names folder, which stands beside
+        // the tool folder; both are read and run in its domain.
+        inner.exec.push(names_beside(&dir));
         inner.exec.push(dir);
     }
     inner.read = resolve(&inner.read)?;
@@ -422,6 +464,7 @@ pub(crate) fn stages(spec: &Spec, layer: &Layer) -> Result<Stages, String> {
             let mut t = inner.clone();
             // F-1: the listing is the chat's, never a tool command's.
             t.codex_mcp = None;
+            t.links = None;
             let keep = |v: &mut Vec<String>| v.retain(|p| !hides.contains(p) && *p != dir);
             keep(&mut t.read);
             keep(&mut t.exec);
@@ -472,6 +515,7 @@ pub(crate) fn entry_fits(derm: &str, dir: &str) -> Result<(), String> {
         Role::Prefix,
         Role::Refuse,
         Role::Hook,
+        Role::Program,
     ]
     .into_iter()
     .map(|r| entry_script(derm, dir, r).len())
@@ -1001,6 +1045,8 @@ pub(crate) fn argv(layer: &Layer, data: &[(i32, String)], info: Option<i32>) -> 
             // back in it is a mount of its own and stays writable.
             let bash = format!("{dir}/{REAL_BASH}");
             a.extend(["--ro-bind".into(), real(BASH), bash]);
+            let names = names_beside(&dir);
+            a.extend(["--perms".into(), "0755".into(), "--tmpfs".into(), names]);
             a.extend(["--remount-ro".into(), all.clone()]);
         }
     }
@@ -1528,11 +1574,11 @@ pub(crate) fn tool_main(file: &str, argv: &[String]) -> u8 {
 fn into_tool_domain_and_exec(
     path: &std::path::Path,
     prog: &std::ffi::OsStr,
-    arg0: Option<&str>,
+    arg0: Option<&std::ffi::OsStr>,
     args: &[std::ffi::OsString],
 ) -> u8 {
     use std::os::unix::process::CommandExt;
-    let shown = arg0.map_or_else(|| prog.to_string_lossy(), std::borrow::Cow::from);
+    let shown = arg0.unwrap_or(prog).to_string_lossy();
     let stop = |why: String| {
         eprintln!(
             "derm {} --tool: {why}; not starting {shown}",
@@ -1567,12 +1613,67 @@ fn into_tool_domain_and_exec(
         }
     }
     let mut cmd = std::process::Command::new(prog);
+    if let Some(path) = std::env::var_os("PATH") {
+        cmd.env("PATH", roots_path(at, &path));
+    }
     if let Some(a) = arg0 {
         cmd.arg0(a);
     }
     let err = cmd.args(args).exec();
     eprintln!("derm {} --tool: {shown}: {err}", landlock::SUBCOMMAND);
     127
+}
+
+/// `path`, an agent's `PATH`, for what runs in the tool domain: root's
+/// folders where the tool folder `dir` and the links' folder stand
+/// (`project::tool_shell_env`), so a command finds each of root's programs
+/// at its own path, one installed since the start too, and writes no path of
+/// derm's into a project. Any other folder stays.
+fn roots_path(dir: &std::path::Path, path: &std::ffi::OsStr) -> std::ffi::OsString {
+    use std::os::unix::ffi::{OsStrExt, OsStringExt};
+    let names = dir.with_file_name(NAMES_DIR);
+    let ours = [dir.as_os_str().as_bytes(), names.as_os_str().as_bytes()];
+    let mut roots = Some(crate::run::user::project::PATH.as_bytes());
+    let kept: Vec<&[u8]> = path
+        .as_bytes()
+        .split(|b| *b == b':')
+        .filter_map(|d| {
+            if ours.contains(&d) {
+                roots.take()
+            } else {
+                Some(d)
+            }
+        })
+        .collect();
+    std::ffi::OsString::from_vec(kept.join(&b':'))
+}
+
+/// A link in `l.names` to `l.entry` for each program the folders of `path`
+/// (root's own) hold, by its name. The stage inside the layer makes them,
+/// before the chat's domain: no name of theirs goes on a command line, and
+/// none is left when the chat ends.
+pub(crate) fn link_programs(l: &Links, path: &str) -> Result<(), String> {
+    for dir in path.split(':') {
+        let at = |e: std::io::Error| format!("{dir}: {e}");
+        let held = match std::fs::read_dir(dir) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+            r => r.map_err(at)?,
+        };
+        for e in held {
+            let name = e.map_err(at)?.file_name();
+            if program_real(&name, path).is_none() {
+                continue;
+            }
+            let link = std::path::Path::new(&l.names).join(&name);
+            match std::os::unix::fs::symlink(&l.entry, &link) {
+                Err(e) if e.kind() != std::io::ErrorKind::AlreadyExists => {
+                    return Err(format!("{}: {e}", link.display()))
+                }
+                _ => {}
+            }
+        }
+    }
+    Ok(())
 }
 
 /// F-2, condition C2-1: derm run as a tool entry's interpreter
@@ -1599,10 +1700,17 @@ pub(crate) fn entry_main(args: &[std::ffi::OsString]) -> u8 {
     let spec = std::path::Path::new(dir).join("tool.json");
     let own = std::path::Path::new(dir).join(REAL_BASH);
     let bash = |name: &str, args: &[std::ffi::OsString]| {
-        into_tool_domain_and_exec(&spec, own.as_ref(), Some(name), args)
+        into_tool_domain_and_exec(&spec, own.as_ref(), Some(name.as_ref()), args)
     };
+    let name = args
+        .get(1)
+        .and_then(|a| std::path::Path::new(a).file_name());
     if is_the_agent() {
-        eprintln!("derm: this chat's agent starts as a shell script, by {entry}, and in an account chat a shell runs where the account's sign-in cannot be read; install the agent as its own program, not behind a script; not starting it");
+        let how = match role {
+            Role::Program => "looks its own program up by name",
+            _ => "starts as a shell script",
+        };
+        eprintln!("derm: this chat's agent {how}, by {entry}, and in an account chat that runs where the account's sign-in cannot be read; install the agent as its own program, not behind a script; not starting it");
         return 126;
     }
     match role {
@@ -1642,6 +1750,15 @@ pub(crate) fn entry_main(args: &[std::ffi::OsString]) -> u8 {
         Role::Shell if entry.ends_with("/sh") => bash("sh", caller),
         Role::Shell => bash(BASH, caller),
         Role::Sh => bash("sh", caller),
+        Role::Program => {
+            let path = crate::run::user::project::PATH;
+            let found = name.and_then(|n| Some((n, program_real(n, path)?)));
+            let Some((name, real)) = found else {
+                eprintln!("derm: {entry}: no such program in {path}");
+                return 127;
+            };
+            into_tool_domain_and_exec(&spec, real.as_ref(), Some(name), caller)
+        }
     }
 }
 

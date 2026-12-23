@@ -850,42 +850,42 @@ pub(crate) fn tool_shell_route(harness: &str) -> bool {
 /// program that takes one command string: Claude Code 2.1.322 spawns a
 /// stdio MCP server as the prefix whole, P2B-2, and runs a Bash command or
 /// hook as `'<prefix>' '<command>'` when the prefix has no " -", `Gwe`),
-/// Codex's `PATH` with `dir` first. Applied over [`project_env`]'s.
+/// Codex's `bash` first on `PATH`. For each of them `PATH` is `dir` and the
+/// links to root's programs beside it (`mount::link_programs`), and none of
+/// root's folders: what the harness itself starts by name goes through
+/// derm's entry too, and a name with no link is not found. An entry gives
+/// what it starts root's folders back (`mount::roots_path`). Applied over
+/// [`project_env`]'s.
 pub(crate) fn tool_shell_env(harness: &str, dir: &str, env: &mut Vec<(String, String)>) {
-    match harness {
-        "claude-code" => {
-            // 0.2.1, review round 1, H-1 (research section 11, fix (iii)):
-            // Claude Code 2.1.322 runs its shell snapshot (`bash -c -l`,
-            // which sources `HOME/.bashrc` and the login profile), its env
-            // probe (`bash -c env`) and each command's outer shell as its own
-            // children, outside the prefix, with `CLAUDE_CODE_SHELL`, else
-            // `SHELL`, as the shell (offsets 296558667, 296560574,
-            // 291100714). Both name the tool shell's `bash` entry
-            // (`mount::Role::Shell`: the tool domain, then `/bin/bash` with
-            // the same words; run with strace), so a start-up file the chat
-            // wrote runs where the store is hidden.
-            let shell = format!("{dir}/bash");
-            env.retain(|(k, _)| {
-                !matches!(
-                    k.as_str(),
-                    "CLAUDE_CODE_SHELL_PREFIX" | "SHELL" | "CLAUDE_CODE_SHELL"
-                )
-            });
-            env.push((
-                "CLAUDE_CODE_SHELL_PREFIX".into(),
-                format!("{dir}/{}", crate::run::mount::PREFIX),
-            ));
-            env.push(("SHELL".into(), shell.clone()));
-            env.push(("CLAUDE_CODE_SHELL".into(), shell));
-        }
-        "codex" => {
-            for (k, v) in env.iter_mut() {
-                if k == "PATH" {
-                    *v = format!("{dir}:{v}");
-                }
-            }
-        }
-        _ => {}
+    if tool_shell_route(harness) {
+        env.retain(|(k, _)| k != "PATH");
+        let names = crate::run::mount::names_beside(dir);
+        env.push(("PATH".into(), format!("{dir}:{names}")));
+    }
+    if harness == "claude-code" {
+        // 0.2.1, review round 1, H-1 (research section 11, fix (iii)):
+        // Claude Code 2.1.322 runs its shell snapshot (`bash -c -l`,
+        // which sources `HOME/.bashrc` and the login profile), its env
+        // probe (`bash -c env`) and each command's outer shell as its own
+        // children, outside the prefix, with `CLAUDE_CODE_SHELL`, else
+        // `SHELL`, as the shell (offsets 296558667, 296560574,
+        // 291100714). Both name the tool shell's `bash` entry
+        // (`mount::Role::Shell`: the tool domain, then `/bin/bash` with
+        // the same words; run with strace), so a start-up file the chat
+        // wrote runs where the store is hidden.
+        let shell = format!("{dir}/bash");
+        env.retain(|(k, _)| {
+            !matches!(
+                k.as_str(),
+                "CLAUDE_CODE_SHELL_PREFIX" | "SHELL" | "CLAUDE_CODE_SHELL"
+            )
+        });
+        env.push((
+            "CLAUDE_CODE_SHELL_PREFIX".into(),
+            format!("{dir}/{}", crate::run::mount::PREFIX),
+        ));
+        env.push(("SHELL".into(), shell.clone()));
+        env.push(("CLAUDE_CODE_SHELL".into(), shell));
     }
 }
 
@@ -1954,16 +1954,27 @@ mod tests {
             cc.contains(&("CLAUDE_CODE_SHELL_PREFIX".into(), format!("{dir}/prefix"))),
             "{cc:?}"
         );
-        let mut cx = project_env(&chat(&id, &f, "codex"));
-        tool_shell_env("codex", dir, &mut cx);
-        assert!(
-            cx.contains(&("PATH".into(), format!("{dir}:{PATH}"))),
-            "{cx:?}"
-        );
+        // Each one's `PATH` is derm's two folders, `bash` first, and none of
+        // root's: what a harness starts by name goes through derm too.
+        let names = "/var/lib/derm/agents/max/projects/.derm-names";
+        for h in ["claude-code", "codex", "pi"] {
+            let mut e = project_env(&chat(&id, &f, h));
+            tool_shell_env(h, dir, &mut e);
+            let paths: Vec<_> = e.iter().filter(|(k, _)| k == "PATH").collect();
+            assert_eq!(paths, [&("PATH".into(), format!("{dir}:{names}"))], "{h}");
+        }
         let before = project_env(&chat(&id, &f, "pi"));
         let mut pi = before.clone();
         tool_shell_env("pi", dir, &mut pi);
-        assert_eq!(pi, before);
+        let rest = |e: &[(String, String)]| {
+            let e = e.iter().filter(|(k, _)| k != "PATH");
+            e.cloned().collect::<Vec<_>>()
+        };
+        assert_eq!(rest(&pi), rest(&before));
+        // One with no tool shell keeps root's folders.
+        let mut other = before.clone();
+        tool_shell_env("gemini", dir, &mut other);
+        assert_eq!(other, before);
         assert!(
             tool_shell_route("claude-code") && tool_shell_route("codex") && tool_shell_route("pi")
         );

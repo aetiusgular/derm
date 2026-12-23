@@ -1298,6 +1298,9 @@ fn rr4_1_a_link_on_the_accounts_path_keeps_the_project_codex_read_only() {
     let id = derm_core::project::ProjectId::parse("aaaaaaaaaaaaaaaa").unwrap();
     std::os::unix::fs::symlink("acct", t.base.join("al")).unwrap();
     std::fs::create_dir(t.base.join("acct/projects").join(TOOL_DIR)).unwrap();
+    // As with the tool folder: the layer's folders stand for `resolve` to
+    // reach through the `al` link, since the links' folder is bound inside.
+    std::fs::create_dir(t.base.join("acct/projects").join(NAMES_DIR)).unwrap();
     let acct = t.p("al");
     let home = t.p("al/projects/aaaaaaaaaaaaaaaa/home");
     let real = std::fs::canonicalize(&home).unwrap();
@@ -1498,7 +1501,7 @@ fn p2r_2_a_codex_layer_covers_bin_sh_with_the_tool_shell() {
             );
         }
     }
-    // Claude Code's and Pi's layers: the two entries, no cover.
+    // Claude Code's and Pi's layers: the three entries, no cover of `sh`.
     let other = layer(true);
     assert!(other.shell_over.is_empty() && !other.codex_shells);
     assert_eq!(
@@ -1507,7 +1510,7 @@ fn p2r_2_a_codex_layer_covers_bin_sh_with_the_tool_shell() {
             .iter()
             .map(|(n, _)| *n)
             .collect::<Vec<_>>(),
-        vec!["bash", PREFIX]
+        vec!["bash", PREFIX, PROGRAM]
     );
     // No tool shell, no Codex names.
     assert!(layer(false).for_codex().shell_over.is_empty());
@@ -3695,4 +3698,167 @@ fn only_what_runs_without_the_store_finds_programs_in_roots_folders() {
         }
         assert_eq!(run(true, &["no-such-program-dpa"]).0, 127, "{harness}");
     }
+}
+
+/// The links the stage makes: one for each program root's folders hold,
+/// whatever its name, and none for a folder or for a file nobody can run.
+/// Each names the one entry, which finds root's program by that name and by
+/// nothing that is a path.
+#[test]
+fn a_link_for_each_of_roots_programs_whatever_its_name() {
+    use std::ffi::OsStr;
+    use std::os::unix::ffi::OsStrExt;
+    let d = std::env::temp_dir().join(format!("derm-links-{}", uuid::Uuid::new_v4().simple()));
+    let (a, b, names) = (d.join("a"), d.join("b"), d.join("names"));
+    for f in [&a, &b, &names] {
+        std::fs::create_dir_all(f).unwrap();
+    }
+    let odd: [&[u8]; 5] = [b"plain", b"a b", b"a\nb", b"-x", b"\xff\xfe"];
+    for n in odd {
+        write_exec(&a.join(OsStr::from_bytes(n)), b"a", 0o755);
+    }
+    write_exec(&b.join("plain"), b"b", 0o755);
+    write_exec(&b.join("only-b"), b"b", 0o755);
+    write_exec(&a.join("not-run"), b"a", 0o644);
+    write_exec(&b.join("not-run"), b"b", 0o755);
+    write_exec(&a.join("data"), b"a", 0o644);
+    std::fs::create_dir(a.join("folder")).unwrap();
+    std::os::unix::fs::symlink("nowhere", a.join("dangling")).unwrap();
+    // A name that is there already stays, as on a second folder's turn.
+    std::os::unix::fs::symlink("/kept", names.join("only-b")).unwrap();
+    let path = format!("{}:/no-such-dpa:{}", a.display(), b.display());
+    let l = Links {
+        names: names.to_string_lossy().into_owned(),
+        entry: "/tools/program".into(),
+    };
+    link_programs(&l, &path).unwrap();
+    let mut made: Vec<_> = std::fs::read_dir(&names)
+        .unwrap()
+        .map(|e| e.unwrap().file_name())
+        .collect();
+    made.sort();
+    let mut want: Vec<_> = odd
+        .iter()
+        .map(|n| OsStr::from_bytes(n).to_owned())
+        .collect();
+    want.extend(["only-b".into(), "not-run".into()]);
+    want.sort();
+    assert_eq!(made, want);
+    for n in &made {
+        let to = std::fs::read_link(names.join(n)).unwrap();
+        let kept = n == "only-b";
+        assert_eq!(
+            to.to_str(),
+            Some(if kept { "/kept" } else { "/tools/program" }),
+            "{n:?}"
+        );
+        assert!(program_real(n, &path).is_some(), "{n:?}");
+    }
+    assert_eq!(program_real("plain".as_ref(), &path), Some(a.join("plain")));
+    assert_eq!(
+        program_real("not-run".as_ref(), &path),
+        Some(b.join("not-run"))
+    );
+    for n in [
+        "",
+        ".",
+        "..",
+        "/",
+        "a/plain",
+        "../a/plain",
+        "plain/",
+        "/bin/sh",
+        "folder",
+        "data",
+    ] {
+        assert_eq!(program_real(n.as_ref(), &path), None, "{n:?}");
+    }
+    // Nothing to write in: said, not passed over.
+    let gone = Links {
+        names: d.join("gone").to_string_lossy().into_owned(),
+        ..l
+    };
+    assert!(link_programs(&gone, &path).unwrap_err().contains("gone"));
+    std::fs::remove_dir_all(&d).unwrap();
+}
+
+/// Root's folders where derm's two stood, once; any other folder stays.
+#[test]
+fn what_runs_in_the_tool_domain_has_roots_folders_on_its_path() {
+    let roots = crate::run::user::project::PATH;
+    let dir = std::path::Path::new("/p/.derm-tool");
+    let got = |p: &str| roots_path(dir, p.as_ref()).into_string().unwrap();
+    for (from, to) in [
+        ("/p/.derm-tool:/p/.derm-names", roots.to_string()),
+        (
+            "/x:/p/.derm-tool:/y:/p/.derm-names:/z",
+            format!("/x:{roots}:/y:/z"),
+        ),
+        ("/p/.derm-names", roots.to_string()),
+        (
+            "/usr/bin:/p/.derm-toolx",
+            "/usr/bin:/p/.derm-toolx".to_string(),
+        ),
+        ("", String::new()),
+    ] {
+        assert_eq!(got(from), to, "{from:?}");
+    }
+}
+
+/// Once the agent runs, nobody changes what a name starts: neither a command
+/// nor the agent writes, renames, removes or replaces a link, the entry the
+/// links name, or their folder.
+#[test]
+fn nobody_changes_what_a_name_starts_while_the_chat_runs() {
+    let Some(derm) = ready() else { return };
+    let t = Tree::new();
+    let chat = route_chat(&t, "claude-code");
+    let projects = t.p("acct/projects");
+    let (dir, names) = (
+        format!("{projects}/{TOOL_DIR}"),
+        format!("{projects}/{NAMES_DIR}"),
+    );
+    let link = format!("{names}/cat");
+    let mut script = String::new();
+    let mut n = 0;
+    for (key, cmd) in [
+        ("write", format!("echo x > {link}")),
+        ("new", format!("ln -s /bin/true {names}/new-dpa")),
+        ("replace", format!("ln -sfn /bin/true {link}")),
+        ("remove", format!("rm -f {link}")),
+        ("rename", format!("mv {link} {names}/cat2")),
+        ("over", format!("mv {names}/head {link}")),
+        ("folder", format!("mv {names} {names}2")),
+        ("entry", format!("echo x > {dir}/{PROGRAM}")),
+        ("entryMode", format!("chmod 0700 {link}")),
+    ] {
+        for (who, line) in [
+            ("command", format!("{dir}/bash -c '{cmd}'")),
+            ("agent", format!("( PATH=/usr/bin; {cmd} )")),
+        ] {
+            script += &format!("{line} 2>/dev/null && echo {who}.{key}=1 || echo {who}.{key}=0\n");
+            n += 1;
+        }
+    }
+    script += &format!("readlink {link}; echo x | cat\nexit $?");
+    // The shell is the agent here: its `( )` run as the agent.
+    let (code, out) = run_route(&derm, &t, &chat, false, &["/bin/sh", "-c", &script]);
+    assert_eq!(code, 0, "{out}");
+    assert_eq!(out.matches("=0\n").count(), n, "changed: {out}");
+    assert!(out.ends_with(&format!("{dir}/{PROGRAM}\nx\n")), "{out}");
+}
+
+/// An agent whose own start looks its program up by name would run without
+/// its sign-in: it does not start, and says why.
+#[test]
+fn an_agent_that_looks_its_own_program_up_does_not_start() {
+    let Some(derm) = ready() else { return };
+    let t = Tree::new();
+    let script = t.base.join("chat/agent");
+    write_exec(&script, b"#!/usr/bin/env -S cat\n", 0o755);
+    let chat = route_chat(&t, "pi");
+    let argv = [chat.1.clone(), vec![script.to_string_lossy().into_owned()]].concat();
+    let (code, out, err) = run_helper(&derm, &chat.0, &argv, &[], &t.p("chat")).expect("ran");
+    assert_eq!((code, out.as_str()), (126, ""), "{err}");
+    assert!(err.contains("looks its own program up by name"), "{err}");
 }
