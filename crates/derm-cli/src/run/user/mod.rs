@@ -54,6 +54,10 @@ pub(crate) mod anchor;
 pub(crate) mod bridge;
 #[cfg(target_os = "linux")]
 pub(crate) mod chat;
+/// derm's gate words on Codex's line.
+#[cfg(unix)]
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+pub(crate) mod codex_gate;
 /// N-1 (d), review condition C-4: a project's own `.codex/config.toml`
 /// that reaches an account Codex chat's own domain stops its start.
 #[cfg(target_os = "linux")]
