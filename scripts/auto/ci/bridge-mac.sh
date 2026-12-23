@@ -100,6 +100,20 @@ undo_one() { # $1 slug, $2 label
 	echo "  LEFT: $2 failed"
 	notes_of "$2" "$o"
 }
+# G2a line 2 (M1-5): the last account's undo takes the accounts' cron and at
+# lines and the SSH file out while derm's own program is there to ask macOS for
+# them. Asked once both undos have ended. What may not be looked up is not gone.
+undo_took_all() {
+	local f left=""
+	gone() { /usr/bin/perl -e 'exit(lstat($ARGV[0]) || !$!{ENOENT})' "$1"; }
+	for f in "$CRON/cron.deny" "$CRON/at.deny"; do
+		gone "$f" && continue
+		grep -qxE "$A|${A}b" "$f" 2>/dev/null
+		case $? in 0) left="$left $f" ;; 1) ;; *) left="$left $f (not read)" ;; esac
+	done
+	gone "$SSHD" || left="$left $SSHD"
+	[ -z "$left" ] && ok "the undo took the accounts' cron and at lines and derm's SSH file out (line 2)" || bad "after the undo derm's own is left in or at:$left"
+}
 # Fix round 3 (review L1): each path is there, not a link, a folder or a
 # regular file, root's (uid 0), with no group or world write bit, as
 # install.sh's check_one (contract C1's rule). The first that is not is
@@ -253,9 +267,9 @@ echo "== one real account chat (M1-4)"
 TRIED_A=1
 sh "$PKG/install.sh" --account "$SLUG" --subscription CI --derm "$DERM_CI_DERM" ${HCARGS[@]+"${HCARGS[@]}"} --yes >"$S/install.out" 2>&1 || { bad "install.sh"; notes_of "install" "$S/install.out"; exit 1; }
 # Hangups ignored, and not by nohup: Apple's first leaves its console session, and
-# ends with 127 in the audit session of a run started by hand, which launchd does
-# not know. The daemon needs only the ignoring: it outlives this shell until the
-# clean-up ends it.
+# ends with 127 for a user whose session launchd does not know, as derm-runner is.
+# The daemon needs only the ignoring: it outlives this shell until the clean-up
+# ends it.
 as "$P" /bin/sh -c 'trap "" HUP; exec "$@"' _ "$DERM_CI_DAEMON" --foreground >"$S/log/daemon" 2>&1 </dev/null &
 DAEMON=1
 for _ in $(seq 1 50); do [ -S "$RUN/daemon.sock" ] && [ -f "$RUN/tap.endpoint" ] && break; sleep 0.2; done
@@ -439,12 +453,7 @@ n="$(netstat -f unix -n 2>/dev/null | grep -c '/private/var/lib/derm/bridges')"
 [ "$n" = 0 ] && ok "no bridge socket is bound after the undo (test 12)" || bad "$n bridge sockets still listed by netstat"
 pkill -u "$P" -x derm-daemon; DAEMON=""
 for d in "$LIB" /private/etc/derm /private/var/lib/derm; do [ -e "$d" ] && bad "$d is left after the undo" || ok "no $d after the undo"; done
-# G2a line 2 (M1-5): the last undo takes these out while derm's own program is
-# there to ask macOS for them.
-left=""
-for d in "$CRON/cron.deny" "$CRON/at.deny"; do grep -qxE "$A|${A}b" "$d" 2>/dev/null && left="$left $d"; done
-{ [ -e "$SSHD" ] || [ -L "$SSHD" ]; } && left="$left $SSHD"
-[ -z "$left" ] && ok "the undo took the accounts' cron and at lines and derm's SSH file out (line 2)" || bad "after the undo derm's own is left in or at:$left"
+undo_took_all
 
 counts
 [ "$FAILED" = 0 ]

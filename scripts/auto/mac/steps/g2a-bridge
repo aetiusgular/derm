@@ -465,10 +465,9 @@ if [ "$home_before" != "$home_after" ]; then
 fi
 after=$(derm_inventory)
 same=no
-printf '%s\n' "$before" >"$W/i.a"
-printf '%s\n' "$after" >"$W/i.b"
-same_lists "$W/i.a" "$W/i.b" >"$W/i.d" && same=yes
+printf '%s\n' "$before" >"$W/i.a" && printf '%s\n' "$after" >"$W/i.b" && same_lists "$W/i.a" "$W/i.b" >"$W/i.d" && same=yes
 head -n 80 "$W/i.d" >>"$OUT"
+[ "$same" = yes ] || [ -s "$W/i.d" ] || log "diff: the two lists could not be written down and compared"
 np=${counts% *} nf=${counts#* }
 # Review F1: the tests' verdict and the inventory, apart; PASS needs both.
 if [ "$trc" = 0 ] && [ "$nf" = 0 ] && [ "$np" -gt 0 ] 2>/dev/null; then

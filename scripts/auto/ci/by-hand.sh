@@ -2,12 +2,14 @@
 # The Mac runner's work as a person starts it by hand, whole, on a throwaway
 # macOS runner (goal G2a line 6; goal G2b stage 1).
 #
-# At the Mac it is started with sudo from a terminal, and its work runs in an
-# audit session that the step opens for derm-runner: a session of its own, with
-# no terminal, that launchd knows nothing of. CI ran the bundle in the job's own
-# session, as CI's own user, and the step by hand only as far as its fetch. So
+# At the Mac it is started with sudo from a terminal, and its work runs as
+# derm-runner, in an audit session that the step opens, with no terminal. CI ran
+# the bundle as its own user, and the step by hand only as far as its fetch. So
 # the first whole run by hand stopped at a line that no CI run had met there:
-# "nohup: can't detach from console: No such process".
+# "nohup: can't detach from console: No such process". nohup fails so for a user
+# whose session launchd does not know: for derm-runner in the step's session and
+# in the job's own (macOS 26.7.3, which gives another reason after the last colon,
+# and 27.0.1; run 51261296503), and not for CI's user.
 #
 #   sudo DERM_ROOT_MACOS_TEST=1 scripts/auto/ci/by-hand.sh bridge <bridge-mac.tar>
 #   sudo DERM_ROOT_MACOS_TEST=1 scripts/auto/ci/by-hand.sh g2b <bridge-mac.tar>
@@ -27,10 +29,17 @@
 #   open_session, read out of it and never written here again, each part with
 #   that environment, a time limit, no terminal and nothing on its stdin.
 #
-# What still differs from the Mac: SIP is off here, so macOS refuses root
-# nothing, with or without Full Disk Access; the fetch (the job bridge-artifact
-# makes the real one, the step's way); the terminal (there is none at this end
-# either); and no program here was started from an app that macOS keeps track of.
+# What still differs from the Mac, so that no pass here shows it:
+# - SIP is off and TCC with it: macOS refuses root nothing, with or without Full
+#   Disk Access, and the step's own check of SIP is overridden;
+# - the fetch: the job bridge-artifact makes the real one, the step's way;
+# - the start: no terminal at this end either, a sudo that asks for no password,
+#   this job's own launchd session, and no app that macOS keeps track of, so its
+#   attribute com.apple.provenance is on nothing;
+# - derm-runner: made minutes before, with a made-up key and address, and floor 0;
+# - the machine: its macOS version, no traces of earlier runs, no rules of other
+#   software in pf and no VPN;
+# - stage 1's own step, which is not here: what it does around these parts.
 #
 # Never run it on a person's Mac: it makes the user derm-runner and leaves it,
 # and it stops where SIP is on. Written for /bin/bash 3.2 and BSD tools. Exit 0
@@ -138,9 +147,10 @@ the_runner() {
 }
 audit_user() { id -A 2>/dev/null | sed -n 's/^auid=\([0-9][0-9]*\)$/\1/p'; }
 # The two deny files as they are now, for the reader: as macOS's ls has them, and
-# as the step's inventory does (never what an attribute holds). Neither of the
-# two things that the compare leaves out is ever on them here (run 51256675637),
-# so no run in CI shows a note.
+# as the step's inventory does (never what an attribute holds). Until something
+# writes to cron.deny it is compressed (so on macOS 26.7.3 and 27.0.1, run
+# 51261296503), and derm's write drops that: the record then has the compare's
+# note. The attribute com.apple.provenance never comes here.
 show_deny_files() {
 	set -- "$1" /private/var/at/cron.deny /private/var/at/at.deny
 	echo "    the two deny files $1:"
@@ -148,13 +158,15 @@ show_deny_files() {
 	deny_files "$2" "$3" | sed 's/^/      /'
 }
 
-# What is so in the step's session. nohup's word on it is a note: it is why
-# nothing in the bundle starts a program by it.
+# What is so in the step's session. nohup is asked because it stopped the Mac's
+# first run by hand: it fails where launchd does not know the user's session. If
+# it worked here, derm-runner would have what it has not at the Mac, and a pass
+# would say nothing of the run there.
 in_session() { # by a shell of lim's, as the step does: setsid(2) takes no leader of a process group
 	lim 20 /bin/sh -c '"$@"; exit $?' _ /bin/sh "$S/session.sh" "$@" </dev/null 2>&1
 }
 the_session() {
-	local out
+	local out code
 	session_of "$STEP" >"$S/session.sh"
 	out="$(cd "$START" && in_session /usr/bin/perl -e '$| = 1; print "HUP ", $SIG{HUP} // "DEFAULT", ", terminal ", (open(my $t, "<", "/dev/tty") ? "there" : "none"),
 		", process group ", (getpgrp(0) == $$ ? "new" : "not new"), ", "; exec "/usr/bin/id", "-A"' | tr '\n' ' ')"
@@ -165,7 +177,26 @@ the_session() {
 	out="$(lim 20 /usr/bin/sudo -n -u derm-runner /usr/bin/nohup /usr/bin/true </dev/null 2>&1)"
 	note "nohup, as derm-runner, in this job's session: exit $?${out:+, $out}"
 	out="$(in_session /usr/bin/sudo -n -u derm-runner /usr/bin/nohup /usr/bin/true)"
-	note "nohup, as derm-runner, in the step's session: exit $?${out:+, $out}"
+	code=$?
+	case "$code:$out" in
+	127:*"can't detach from console"*) ok "as at the Mac, nohup cannot detach in the step's session: $out" ;;
+	*) bad "nohup does not fail in the step's session as it does at the Mac: exit $code${out:+, $out}" ;;
+	esac
+}
+
+# That note is a check of its own wherever the flag was there before the run ($1 is
+# what stat said then) and is not after it.
+flag() { stat -f %Sf /private/var/at/cron.deny 2>/dev/null; }
+the_flags_note() {
+	local now
+	now="$(flag)"
+	if [ "$1" != compressed ] || [ "$now" = compressed ]; then
+		note "cron.deny's flags: ${1:-not read} before, ${now:-not read} now: no flag that went, so no note to look for"
+	elif grep -qxF "note: /private/var/at/cron.deny: flag compressed went (macOS's own, not compared)" "$RECORD" 2>/dev/null; then
+		ok "cron.deny came compressed, derm's write dropped that, and the record notes it"
+	else
+		bad "cron.deny came compressed and is not now, and the record has no note of it"
+	fi
 }
 
 nothing_left() { # $1 after what
@@ -179,7 +210,7 @@ nothing_left() { # $1 after what
 }
 
 bridge() {
-	local rc last out
+	local rc last out was
 	the_session
 	[ "$(basename "$BUNDLE")" = bridge-mac.tar ] && (cd "$(dirname "$BUNDLE")" && zip -q -X "$S/a.zip" bridge-mac.tar) || { bad "no zip of the bundle"; return; }
 	pin_of "$S/a.zip" "$BUNDLE" >"$ETC/g2a-bridge.pin"
@@ -190,6 +221,7 @@ bridge() {
 	diff "$STEP" "$S/step" | sed 's/^/      /'
 	[ "$(diff "$STEP" "$S/step" | grep -c '^[<>]')" = 4 ] && ok "the copy is the installed step but for two lines: SIP, and whose curl answers the fetch" || bad "the copy differs from the installed step in other than two lines"
 	show_deny_files "before"
+	was="$(flag)"
 	say "the step, started by hand by $WHO"
 	(cd "$START" && lim 1500 /usr/bin/sudo -n -u "$WHO" /usr/bin/sudo -n /bin/sh "$S/step") </dev/null >"$S/said" 2>&1
 	rc=$?
@@ -210,6 +242,7 @@ bridge() {
 	out="$(cd / && lim 60 /usr/bin/sudo -n -u derm-runner "$LIB/steps/g2a-bridge-result" </dev/null 2>&1)"
 	[ -n "$last" ] && [ "$out" = "$(cat "$RECORD")" ] && ok "g2a-bridge-result gives derm-runner the whole record" || bad "g2a-bridge-result: $(printf '%s' "$out" | tail -n 3 | tr '\n' ' ')"
 	show_deny_files "after"
+	the_flags_note "$was"
 	nothing_left "the step"
 }
 
@@ -240,9 +273,10 @@ g2b() {
 	echo
 	say "the parts have ended"
 	ended() { # $1 the part, $2 its last line, $3 what that shows
-		local code
+		local code own="${1%.sh}"
+		[ "$own" = turns ] && own="g2b-(turns|stage1)"
 		code="$(sed -n "s/^$1 //p" "$S/exits")"
-		if [ "$code" = 0 ] && grep -qE "$2" "$S/said"; then ok "$1, by hand: $3"; else bad "$1, by hand: exit ${code:-unread}: $(grep -E "^(${1%.sh}|g2b-stage1|g2b-turns): " "$S/said" | tail -n 1)"; fi
+		if [ "$code" = 0 ] && grep -qE "$2" "$S/said"; then ok "$1, by hand: $3"; else bad "$1, by hand: exit ${code:-unread}: $(grep -E "^$own: " "$S/said" | tail -n 1)"; fi
 	}
 	ended g2b-mac.sh '^g2b-mac: [1-9][0-9]* passed, 0 failed, 0 NF with SIP on: PASS$' "every required check passed, and no other ran"
 	ended turns.sh '^g2b-stage1: REHEARSAL OK$' "the turns were rehearsed"

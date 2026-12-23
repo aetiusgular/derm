@@ -296,12 +296,10 @@ way_out() {
 		left="$left $uid"
 	done
 	[ -z "$left" ] && right "no process of an account's uid is running" || wrong "processes run as uid$left"
-	sed -n 's/^was //p' "$STATE" >"$S/before"
-	places | sed 's/^was //' >"$S/after"
-	if same_lists "$S/before" "$S/after" >"$S/changed"; then
+	if sed -n 's/^was //p' "$STATE" >"$S/before" && places | sed 's/^was //' >"$S/after" && same_lists "$S/before" "$S/after" >"$S/changed"; then
 		right "users, groups, sudoers.d, sshd_config.d, LaunchDaemons, pf and the deny files are as before"
 	else
-		wrong "changed since before (< gone, > new): $(sed -n -e 's/^diff \([<>]\) /\1 was /p' -e '/^\/.* not read$/p' "$S/changed" | tr '\n' ';' | cut -c1-600)"
+		wrong "changed since before (< gone, > new): $(sed -e '/^note: /d' -e 's/^diff \([<>]\) /\1 was /' "$S/changed" | tr '\n' ';' | cut -c1-600)"
 	fi
 	sed -n 's/^note: /  note: /p' "$S/changed"
 	rm -rf "$S"

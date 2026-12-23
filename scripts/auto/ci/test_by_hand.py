@@ -2,8 +2,9 @@
 """Checks that need no Mac of the runs a person starts by hand: with sudo from a
 terminal, so that the work runs as derm-runner in an audit session the Mac
 runner's step opened, with no terminal (scripts/auto/mac/steps/g2a-bridge,
-open_session). launchd knows nothing of such a session, and Apple's nohup, which
-first leaves its console session, ends there with 127 (shell_cmds, nohup.c).
+open_session). Apple's nohup first leaves its console session, and ends with 127
+for a user whose session launchd does not know, as derm-runner is (shell_cmds,
+nohup.c).
 
 test_bridge_mac.py, which CI runs on Linux and on macOS (bash 3.2), loads these
 classes; the whole runs are for Linux alone. What only a Mac shows is in
@@ -29,7 +30,8 @@ HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[2]
 # The words of the Mac's first run by hand (macOS 27.2.1), and of CI's chats on
 # macOS 27.0.1 (run 51228546160).
-NOHUP = "#!/bin/sh\necho \"nohup: can't detach from console: No such process\" >&2\nexit 127\n"
+CANNOT = "nohup: can't detach from console: No such process\n"
+NOHUP = "#!/bin/sh\necho \"%s\" >&2\nexit 127\n" % CANNOT.strip()
 # In the daemon's place: says whether a hangup would end it, then stays.
 SAYS = """#!/usr/bin/perl
 open(my $f, ">", "$ENV{SAID}.new") or die;
@@ -62,7 +64,7 @@ class DaemonStart(unittest.TestCase):
         t = tempfile.TemporaryDirectory()
         self.addCleanup(t.cleanup)
         self.d = Path(os.path.realpath(t.name))
-        for n, text in (("built/derm-daemon", SAYS), ("nohup", NOHUP)):
+        for n, text in (("built/derm-daemon", SAYS), ("bin/nohup", NOHUP)):
             (self.d / n).parent.mkdir(exist_ok=True)
             (self.d / n).write_text(text)
             (self.d / n).chmod(0o755)
@@ -77,10 +79,10 @@ class DaemonStart(unittest.TestCase):
         for f in ("said", "log"):
             (self.d / f).unlink(missing_ok=True)
         # Its log is a file of root's; here one name for all four.
-        line = re.sub(r'(>+) ?"\$S/log/daemon"', r'\1"$S/log"', lines[0]).replace("/usr/bin/nohup", '"$S/nohup"')
+        line = re.sub(r'(>+) ?"\$S/log/daemon"', r'\1"$S/log"', lines[0]).replace("/usr/bin/nohup", "nohup")
         prog = '%s\nP=derm-runner S="$1" DERM_CI_DAEMON="$1/built/derm-daemon"\nas() { shift; "$@"; }\n%s\n%s\n' % (before, line, after)
         p = subprocess.Popen(["/bin/bash", "-c", prog, "_", str(self.d)], start_new_session=True, stdin=subprocess.DEVNULL,
-                             env={"PATH": "/usr/bin:/bin", "SAID": str(self.said)})
+                             env={"PATH": "%s/bin:/usr/bin:/bin" % self.d, "SAID": str(self.said)})
         self.addCleanup(p.wait)
         self.addCleanup(self.end, p.pid)
         for _ in range(200):
@@ -128,11 +130,23 @@ class DaemonStart(unittest.TestCase):
                     time.sleep(0.05)
                 self.assertFalse(self.runs(pid), "TERM did not end the daemon")
 
+    @staticmethod
+    def calls_nohup(code):
+        """The lines that run nohup: the word outside of quotes, or as the first
+        word of a quoted command."""
+        return [x for x in code.splitlines()
+                if re.search(r"(?<![\w.-])nohup(?![\w.-])", re.sub(r"\"[^\"]*\"|'[^']*'", '""', x)) or re.search(r"[\"'(;&|] *(exec +)?(/usr/bin/)?nohup +[\"$/]", x)]
+
     def test_nothing_the_mac_runs_outside_a_chat_calls_nohup(self):
         # Inside one, the stand-in harness asks what nohup does there (M1 step 8).
         for f in [*[HERE / x for x in (*self.SCRIPTS, "root-macos.sh", "macos-accounts-off.sh", "g2b-exit.sh")],
                   *(ROOT / "packaging/macos/agent-user").glob("*.sh"), *(ROOT / "scripts/auto/mac/steps").iterdir()]:
-            self.assertNotRegex(code_of(f), r"(?m)(/usr/bin/|^\s*|[;&|(]\s*)nohup\s", str(f))
+            self.assertEqual(self.calls_nohup(code_of(f)), [], str(f))
+        for line in ('as "$P" nohup "$D" &', 'as "$P" /usr/bin/nohup "$D" &', "nohup x", "\tnohup x", "a; nohup x", "a && exec nohup x", "x=$(nohup y)",
+                     "sh -c 'nohup \"$1\"' _ x", 'sh -c "exec /usr/bin/nohup $x"', 'env A=b nohup'):
+            self.assertEqual(self.calls_nohup(line), [line])
+        for line in ('ok "a job kept by nohup runs on"', "NOHUP_SAID=x", "nohup.out", '"m1-8-nohup=running$"'):
+            self.assertEqual(self.calls_nohup(line), [])
 
 
 class Session:
@@ -212,6 +226,239 @@ class TurnsByHand(Session, test_g2b_turns.Turns):
                 self.write("sip", sip + "\n")
                 self.assertIn("rehearsal is not for derm-runner", self.turns(code=64, SUDO_USER="derm-runner"))
                 self.assertEqual(self.ran(), [])
+
+
+# by-hand.sh's machine, made up. In the installed step's place, a program that
+# asks for its artifact, says and leaves what the test has it say, and has the
+# lines by-hand.sh reads or changes in the real one.
+STEP = """#!/bin/sh
+AUDIT_PERL=/usr/bin/perl
+PATH=/usr/bin:/bin:/usr/sbin:/sbin
+sip_on() {
+	false
+}
+open_session() {
+	exec "$AUDIT_PERL" -e 'use POSIX (); $ENV{AUID} = 1234; POSIX::setsid(); $SIG{HUP} = "IGNORE"; exec @ARGV' "$@"
+}
+rm -f "@R@/private/var/db/derm-g2a-bridge.txt"
+for u in $(cat "@R@/asks"); do curl --output "@R@/got" --header @"@R@/asks" "$u"; done >/dev/null
+cat "@R@/says"
+cat "@R@/flag-after" >"@R@/flag"
+[ ! -e "@R@/record" ] || cp "@R@/record" "@R@/private/var/db/derm-g2a-bridge.txt"
+exit "$(cat "@R@/exit")"
+"""
+ZIP_URL = "https://api.github.com/repos/opone111/derm/actions/artifacts/1/zip"
+END = "g2a-bridge: end: PASS (tests 6 to 12: PASS, 21 passed, 0 failed, exit 0; inventory: equal)"
+WENT = "note: @R@/private/var/at/cron.deny: flag compressed went (macOS's own, not compared)\n"
+MACHINE = {
+    "id": """case "$*" in
+-u) echo 0 ;;
+-A) echo "auid=${AUID:-501}"; echo mask.success=0x0 ;;
+"-u derm-runner") echo 1234 ;;
+derm-runner) echo "uid=1234(derm-runner)" ;;
+*) grep -qx "$1" "@R@/users" ;;
+esac""",
+    "uname": "echo Darwin",
+    "csrutil": "echo 'System Integrity Protection status: disabled.'",
+    "sudo": 'while :; do case "$1" in -n) shift ;; -u) shift 2 ;; *) break ;; esac; done; exec "$@"',
+    "nohup": """[ -z "${AUID:-}" ] || [ -e "@R@/nohup-works" ] || { cat "@R@/nohup-says" >&2; exit "$(cat "@R@/nohup-exit")"; }
+exec "$@\"""",
+    "pgrep": 'cat "@R@/programs" | grep .',
+    "zip": 'cat "$4" >"$3"',
+    "stat": '[ "$1 $2 $3" = "-f %Sf @R@/private/var/at/cron.deny" ] && cat "@R@/flag"',
+    "chown": "exit 0",
+    "dscl": "exit 0",
+    "ssh-keygen": "exit 1",
+    "install": test_g2b_mac.FAKES["install"],
+    "sleep": "exec /bin/sleep 0.02",
+}
+
+
+@unittest.skipUnless(sys.platform.startswith("linux"), "the by-hand job runs the script itself on macOS")
+class ByHandItself(test_g2b_mac.Folder):
+    """by-hand.sh, whole, on a made-up machine. It shows what the script calls a
+    pass and a fail, and nothing about macOS, the step or stage 1."""
+
+    BRIDGE = ["this script's audit user (501) is a person's", "the step's session: ", "as at the Mac, nohup cannot detach in the step's session: ", "the copy is the installed step but for two lines",
+              "the step by hand, from its first check to its last line: " + END, "runner started it, ", "it fetched once, ", "g2a-bridge-result gives ",
+              "cron.deny came compressed, derm's write dropped that, and the record notes it", "after the step nothing "]
+    G2B = [*BRIDGE[:3], "g2b-mac.sh, by hand: ", "turns.sh, by hand: ", "g2b-exit.sh, by hand: ", "after stage 1's parts nothing "]
+    PARTS = {"g2b-mac.sh": "g2b-mac: 210 passed, 0 failed, 0 NF with SIP on: PASS", "g2b/turns.sh": "g2b-stage1: REHEARSAL OK",
+             "g2b-exit.sh": "g2b-exit: PASS: everything this run installed is gone"}
+
+    def setUp(self):
+        super().setUp()
+        for d in ("private/var/root", "private/tmp", "private/var/db", "private/etc/ssh/sshd_config.d", "private/etc/sudoers.d", "Library/LaunchDaemons",
+                  "usr/local/etc/derm-auto", "usr/local/lib"):
+            (self.d / d).mkdir(parents=True)
+        for n, body in MACHINE.items():
+            self.write("fake/" + n, "#!/bin/bash\n%s\n" % body.replace("@R@", str(self.d))).chmod(0o755)
+        text = (HERE / "by-hand.sh").read_text(encoding="utf-8")
+        for a in ("/private/", "/Library/", "/usr/local/"):
+            text = re.sub(r"(?<![\w$/}])" + a, "%s%s" % (self.d, a), text)
+        for a in ("sudo", "nohup", "id"):
+            text = text.replace("/usr/bin/" + a, "%s/fake/%s" % (self.d, a))
+        self.sh = self.write("co/scripts/auto/ci/by-hand.sh", text.replace("PATH=/usr/bin:/bin:/usr/sbin:/sbin", "PATH=%s/fake:/usr/bin:/bin" % self.d))
+        self.write("co/scripts/auto/mac/lib/inventory.sh", (ROOT / "scripts/auto/mac/lib/inventory.sh").read_text(encoding="utf-8"))
+        self.steps = "usr/local/lib/derm-auto/steps/"
+        self.step()
+        self.write(self.steps + "g2a-bridge-result", "#!/bin/sh\ncat %s/private/var/db/derm-g2a-bridge.txt\ncat %s/result-more\n" % (self.d, self.d)).chmod(0o755)
+        for n, text in (("asks", ZIP_URL), ("says", "g2a-bridge: started by hand (audit user 501), 99 GB free (floor 0); the work runs\n"), ("exit", "0"),
+                        ("record", self.record(END)), ("flag-after", "-\n"), ("users", ""), ("programs", ""), ("result-more", ""), ("nohup-says", CANNOT), ("nohup-exit", "127")):
+            self.write(n, text)
+        self.write("bundle/MANIFEST", "commit %s\n" % ("1" * 40))
+        self.write("bundle/scripts/auto/ci/g2b/g2b-required", "required 1\nx\n")
+        self.write("bundle/scripts/auto/ci/g2b/limited.pl", (HERE / "g2b/limited.pl").read_text(encoding="utf-8"))
+        for n, last in self.PARTS.items():
+            self.part(n, last)
+        self.pack()
+
+    def record(self, last, auid=1234):
+        return "derm g2a-bridge\naudit user: %d (derm-runner is 1234)\n%s%s\n" % (auid, WENT.replace("@R@", str(self.d)), last)
+
+    def step(self, **change):
+        text = STEP.replace("@R@", str(self.d))
+        for a, b in change.values():
+            self.assertEqual(text.count(a), 1, a)
+            text = text.replace(a, b)
+        self.write(self.steps + "g2a-bridge", text).chmod(0o755)
+
+    def part(self, name, last, code=0, first=""):
+        self.write("bundle/scripts/auto/ci/" + name, "#!/bin/bash\n%s\necho 'some line'\necho '%s'\nexit %d\n" % (first, last, code))
+
+    def pack(self):
+        subprocess.run(["tar", "-cf", str(self.d / "bridge-mac.tar"), "-C", str(self.d / "bundle"), "."], check=True, timeout=60)
+
+    # What stat says of cron.deny's flags before a run; "flag-after" has the rest.
+    FLAG = "compressed\n"
+
+    def run_it(self, kind):
+        self.write("flag", self.FLAG)
+        p = subprocess.run(["/bin/bash", str(self.sh), kind, str(self.d / "bridge-mac.tar")], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, timeout=120,
+                           stdin=subprocess.DEVNULL, env={"PATH": "/usr/bin:/bin", "SUDO_USER": "runner", "DERM_ROOT_MACOS_TEST": "1"})
+        # Its own folders went with it, whatever it found.
+        self.assertEqual([x.name for x in (self.d / "private").glob("*/**/derm-by-hand.*")] + [x.name for x in (self.d / "private/tmp").glob("derm-by-hand.*")], [])
+        out = p.stdout
+        said = {w: [x[8:] for x in out.splitlines() if x.startswith("  %s: " % w)] for w in ("pass", "FAIL")}
+        self.assertEqual(out.splitlines()[-1], "by-hand (%s): %d passed, %d failed" % (kind, len(said["pass"]), len(said["FAIL"])), out)
+        return p.returncode, said["pass"], said["FAIL"], out
+
+    def right(self, kind, names):
+        code, passed, failed, out = self.run_it(kind)
+        self.assertEqual((code, failed), (0, []), out)
+        self.assertEqual(len(passed), len(names), passed)
+        for have, want in zip(passed, names):
+            self.assertTrue(have.startswith(want), "%s: not %s" % (have, want))
+
+    def wrong(self, kind, *words):
+        """These checks failed and no other, and with them the run."""
+        code, _, failed, out = self.run_it(kind)
+        self.assertEqual(code, 1, out)
+        self.assertEqual(len(failed), len(words), out)
+        for have, want in zip(failed, words):
+            self.assertIn(want, have)
+
+    def test_a_run_where_all_is_right_passes_every_check(self):
+        self.right("bridge", self.BRIDGE)
+        self.right("g2b", self.G2B)
+
+    def test_the_step_has_to_end_well_in_every_word(self):
+        self.write("exit", "1")
+        self.wrong("bridge", "the step by hand: exit 1: " + END)
+        self.write("exit", "0")
+        for a, b in (("end: PASS", "end: FAIL"), ("12: PASS", "12: FAIL"), ("21 passed", "0 passed"), ("0 failed", "1 failed"), ("exit 0", "exit 1"), ("inventory: equal", "inventory: NOT equal"),
+                     ("equal)", "equal) or not"), ("g2a-bridge:", "x g2a-bridge:")):
+            with self.subTest(b):
+                self.write("record", self.record(END.replace(a, b)))
+                self.wrong("bridge", "the step by hand: exit 0: " + END.replace(a, b))
+        (self.d / "record").unlink()
+        self.wrong("bridge", "the step by hand: exit 0: no record", "whose sessions these were: ", "g2a-bridge-result: ", "cron.deny came compressed")
+
+    def test_whose_sessions_what_it_fetched_and_what_the_result_step_gives(self):
+        for name, text, words in (("says", "g2a-bridge: started by hand (audit user 1234), 99 GB free\n", "whose sessions these were: "),
+                                  ("record", self.record(END, auid=501), "whose sessions these were: "),
+                                  ("asks", "", "what it asked of curl: "), ("asks", ZIP_URL + "\n" + ZIP_URL, "what it asked of curl: "),
+                                  ("asks", ZIP_URL.replace("/1/", "/2/"), "what it asked of curl: "), ("result-more", "x\n", "g2a-bridge-result: ")):
+            was = (self.d / name).read_text()
+            with self.subTest(name=name, text=text):
+                self.write(name, text)
+                self.wrong("bridge", words)
+            self.write(name, was)
+        self.step(sip=("sip_on() {\n", "sip_on() { # so\n"))
+        self.wrong("bridge", "the copy differs from the installed step in other than two lines")
+
+    def test_the_compares_note_on_a_flag_that_went(self):
+        # As a machine comes from Apple cron.deny is compressed (macOS 27.0.1, run 51261296503).
+        for was, now in (("went", "came"), ("note: ", "x note: "), ("compared)", "compared) or so")):
+            with self.subTest(now):
+                self.write("record", self.record(END).replace(was, now))
+                self.wrong("bridge", "cron.deny came compressed and is not now, and the record has no note of it")
+        # Where it was not, or still is, there is nothing to look for.
+        rest = [x for x in self.BRIDGE if not x.startswith("cron.deny")]
+        for self.FLAG in ("-\n", "compressed\n"):
+            self.write("flag-after", self.FLAG)
+            self.right("bridge", rest)
+
+    def test_a_session_that_is_not_as_at_the_mac_is_a_fail(self):
+        for change, words in ((("POSIX::setsid(); ", ""), "process group not new"), (('$SIG{HUP} = "IGNORE"; ', ""), "HUP DEFAULT"), (("AUID} = 1234", "AUID} = 502"), "auid=502")):
+            with self.subTest(change):
+                self.step(x=change)
+                self.wrong("bridge", words)
+        self.step()
+        # Review of the by-hand path, low 4: where nohup works, a green run
+        # would not show what stopped the Mac's.
+        no = "nohup does not fail in the step's session as it does at the Mac: exit "
+        for code, said in (("1", CANNOT), ("127", "nohup: /usr/bin/true: No such file or directory\n")):
+            with self.subTest(code=code, said=said):
+                self.write("nohup-exit", code)
+                self.write("nohup-says", said)
+                self.wrong("bridge", no + code + ", " + said.strip())
+        self.write("nohup-works", "")
+        for kind in ("bridge", "g2b"):
+            self.wrong(kind, no + "0")
+
+    def test_anything_left_is_a_fail_and_named(self):
+        left = ["usr/local/lib/derm", "private/etc/derm", "private/var/lib/derm", "private/var/db/derm", "private/etc/ssh/sshd_config.d/100-derm.conf", "private/etc/sudoers.d/derm-x",
+                "Library/LaunchDaemons/io.github.aetiusgular.derm.agents-pf.plist", "private/var/root/derm-g2a-bridge.x", "private/tmp/derm-g2a-bridge.x", "private/tmp/derm-m15", "private/tmp/derm-m15.x",
+                "private/var/db/derm-g2a-bridge.lock", "private/var/db/derm-g2b-stage1.state"]
+        for n in left:
+            # A link to nothing is left too.
+            (self.d / n).symlink_to(self.d / "none") if n.endswith("m15") else (self.d / n).mkdir(parents=True)
+        self.write("users", "derm-cim15\nderm-cim15b\n")
+        self.write("programs", "77 derm-daemon\n")
+        all_of_it = "this is left: " + " ".join([str(self.d / n) for n in left] + ["the user derm-cim15 the user derm-cim15b programs of derm-runner's: 77 derm-daemon"])
+        self.wrong("bridge", "after the step " + all_of_it)
+        self.wrong("g2b", "after stage 1's parts " + all_of_it)
+        for n in left:
+            (self.d / n).unlink() if n.endswith("m15") else (self.d / n).rmdir()
+        self.write("programs", "")
+        self.write("users", "derm-cim15b\n")
+        self.wrong("bridge", "after the step this is left: the user derm-cim15b")
+
+    def test_each_part_has_to_end_well_and_with_its_own_last_line(self):
+        for name, last in self.PARTS.items():
+            short = name.split("/")[-1]
+            for code, line in ((1, last), (124, last), (0, "something else"), (0, "x " + last), (0, last + " or not"),
+                               *[(0, last.replace(*r)) for r in ((": PASS", ": FAIL"), ("210", "0"), ("0 failed", "1 failed"), ("0 NF", "2 NF"), ("OK", "FAILED")) if r[0] in last]):
+                with self.subTest(part=short, code=code, line=line):
+                    self.part(name, line, code)
+                    self.pack()
+                    # And why, in that part's own words.
+                    self.wrong("g2b", "%s, by hand: exit %d: %s" % (short, code, line if re.match("g2b-", line) else ""))
+            self.part(name, last)
+        # What stops all three leaves none of them a pass.
+        self.part("g2b-mac.sh", self.PARTS["g2b-mac.sh"], first='kill -KILL "$(ps -o ppid= -p "$PPID" | tr -d " ")"')
+        self.pack()
+        self.wrong("g2b", *["%s, by hand: exit unread: " % n for n in ("g2b-mac.sh", "turns.sh", "g2b-exit.sh")])
+        (self.d / "bundle/scripts/auto/ci/g2b/g2b-required").unlink()
+        self.pack()
+        self.wrong("g2b", "the bundle holds no part of stage 1")
+
+    def test_a_run_that_checked_nothing_is_no_pass(self):
+        # No runner here, and no key for its block.
+        (self.d / self.steps / "g2a-bridge").unlink()
+        code, passed, failed, out = self.run_it("bridge")
+        self.assertEqual((code, passed, failed), (1, [], []), out)
 
 
 class Job(unittest.TestCase):
