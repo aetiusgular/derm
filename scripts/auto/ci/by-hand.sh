@@ -2,12 +2,14 @@
 # The Mac runner's work as a person starts it by hand, whole, on a throwaway
 # macOS runner (goal G2a line 6; goal G2b stage 1).
 #
-# At the Mac it is started with sudo from a terminal, and its work runs in an
-# audit session that the step opens for derm-runner: a session of its own, with
-# no terminal, that launchd knows nothing of. CI ran the bundle in the job's own
-# session, as CI's own user, and the step by hand only as far as its fetch. So
+# At the Mac it is started with sudo from a terminal, and its work runs as
+# derm-runner, in an audit session that the step opens, with no terminal. CI ran
+# the bundle as its own user, and the step by hand only as far as its fetch. So
 # the first whole run by hand stopped at a line that no CI run had met there:
-# "nohup: can't detach from console: No such process".
+# "nohup: can't detach from console: No such process". nohup fails so for a user
+# whose session launchd does not know: for derm-runner in the step's session and
+# in the job's own (macOS 26.7.3, which gives another reason after the last colon,
+# and 27.0.1; run 51261296503), and not for CI's user.
 #
 #   sudo DERM_ROOT_MACOS_TEST=1 scripts/auto/ci/by-hand.sh bridge <bridge-mac.tar>
 #   sudo DERM_ROOT_MACOS_TEST=1 scripts/auto/ci/by-hand.sh g2b <bridge-mac.tar>
@@ -145,9 +147,10 @@ the_runner() {
 }
 audit_user() { id -A 2>/dev/null | sed -n 's/^auid=\([0-9][0-9]*\)$/\1/p'; }
 # The two deny files as they are now, for the reader: as macOS's ls has them, and
-# as the step's inventory does (never what an attribute holds). Neither of the
-# two things that the compare leaves out is ever on them here (run 51256675637),
-# so no run in CI shows a note.
+# as the step's inventory does (never what an attribute holds). Until something
+# writes to cron.deny it is compressed (so on macOS 26.7.3 and 27.0.1, run
+# 51261296503), and derm's write drops that: the record then has the compare's
+# note. The attribute com.apple.provenance never comes here.
 show_deny_files() {
 	set -- "$1" /private/var/at/cron.deny /private/var/at/at.deny
 	echo "    the two deny files $1:"
@@ -156,8 +159,9 @@ show_deny_files() {
 }
 
 # What is so in the step's session. nohup is asked because it stopped the Mac's
-# first run by hand: where it can detach, this job's session is not like that one,
-# and a pass here would say nothing of the Mac's.
+# first run by hand: it fails where launchd does not know the user's session. If
+# it worked here, derm-runner would have what it has not at the Mac, and a pass
+# would say nothing of the run there.
 in_session() { # by a shell of lim's, as the step does: setsid(2) takes no leader of a process group
 	lim 20 /bin/sh -c '"$@"; exit $?' _ /bin/sh "$S/session.sh" "$@" </dev/null 2>&1
 }

@@ -2,8 +2,9 @@
 """Checks that need no Mac of the runs a person starts by hand: with sudo from a
 terminal, so that the work runs as derm-runner in an audit session the Mac
 runner's step opened, with no terminal (scripts/auto/mac/steps/g2a-bridge,
-open_session). launchd knows nothing of such a session, and Apple's nohup, which
-first leaves its console session, ends there with 127 (shell_cmds, nohup.c).
+open_session). Apple's nohup first leaves its console session, and ends with 127
+for a user whose session launchd does not know, as derm-runner is (shell_cmds,
+nohup.c).
 
 test_bridge_mac.py, which CI runs on Linux and on macOS (bash 3.2), loads these
 classes; the whole runs are for Linux alone. What only a Mac shows is in

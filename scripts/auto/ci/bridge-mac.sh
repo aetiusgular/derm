@@ -267,9 +267,9 @@ echo "== one real account chat (M1-4)"
 TRIED_A=1
 sh "$PKG/install.sh" --account "$SLUG" --subscription CI --derm "$DERM_CI_DERM" ${HCARGS[@]+"${HCARGS[@]}"} --yes >"$S/install.out" 2>&1 || { bad "install.sh"; notes_of "install" "$S/install.out"; exit 1; }
 # Hangups ignored, and not by nohup: Apple's first leaves its console session, and
-# ends with 127 in the audit session of a run started by hand, which launchd does
-# not know. The daemon needs only the ignoring: it outlives this shell until the
-# clean-up ends it.
+# ends with 127 for a user whose session launchd does not know, as derm-runner is.
+# The daemon needs only the ignoring: it outlives this shell until the clean-up
+# ends it.
 as "$P" /bin/sh -c 'trap "" HUP; exec "$@"' _ "$DERM_CI_DAEMON" --foreground >"$S/log/daemon" 2>&1 </dev/null &
 DAEMON=1
 for _ in $(seq 1 50); do [ -S "$RUN/daemon.sock" ] && [ -f "$RUN/tap.endpoint" ] && break; sleep 0.2; done

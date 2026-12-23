@@ -766,10 +766,12 @@ class DenyFiles(unittest.TestCase):
       from an app wrote, or only renamed, and xattr -d does not take it off (V
       by run on a Mac, macOS 27.2.1, SIP on; no source of Apple's was found).
 
-    Everything else counts. CI's own two files carry neither (that run), so no
-    run there shows a note, and these tests hold the rule by themselves. Apple's
-    stat and ls are stand-ins, from their source (file_cmds, stat/stat.c and
-    ls/print.c)."""
+    Everything else counts. In CI the attribute never comes, so these tests hold
+    that half by themselves. The flag is on cron.deny until something writes to it:
+    so on the machines of the job by-hand (macOS 26.7.3 and 27.0.1, run
+    51261296503), whose record then has the note, and no longer on root-macos's.
+    Apple's stat, ls and xattr are stand-ins here, from their source
+    (file_cmds)."""
 
     COMPRESSED = "flag compressed\n"
     PROVENANCE = "attribute com.apple.provenance\n"
