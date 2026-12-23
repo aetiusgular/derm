@@ -605,6 +605,7 @@ fn tail_row(e: &Value) -> Value {
         "alive": pid.map(alive),
         "fullAccessFlags": d.get("dangerousFlags"),
         "agentUser": user,
+        "agentOs": d.pointer("/agentUser/os"),
         "ungated": d.pointer("/agentUser/ungatedByFlag"),
         "driven": d.pointer("/agentUser/drivenByProgram"),
         "boundaryChoice": d.get("boundaryChoice"),
@@ -628,6 +629,7 @@ fn running_row(r: &Value) -> Value {
         "fullAccessFlags": r.get("fullAccessFlags"),
         // Wave 5 (integration w5's close): what the chat's run.start said.
         "agentUser": r.get("agentUser"),
+        "agentOs": r.get("agentOs"),
         "ungated": r.get("ungated"),
         "driven": r.get("driven"),
         "boundaryChoice": r.get("boundaryChoice"),
@@ -662,9 +664,16 @@ fn chat_marks(c: &Value) -> Vec<String> {
         if c.get("driven").and_then(Value::as_bool) == Some(true) {
             out.push("driven by a program; derm's gate from root's policy file".into());
         }
-        out.push(format!(
-            "DNS and other Unix-socket ways out not blocked; recorded as net.unix, sign-in reads as signin.read, once its audit rules are loaded (derm-audit-feed rules --account {slug}, installed as root)"
-        ));
+        out.push(if s(c.get("agentOs")) == "macos" {
+            // None of that on a Mac: the chat's profile admits only its own
+            // Unix sockets, no feed gives `net.unix`, and `signin.read` is
+            // the collector's (`contracts/macos-accounts.md` C7, C8).
+            "sign-in reads recorded as signin.read only while derm's activity collector runs".into()
+        } else {
+            format!(
+                "DNS and other Unix-socket ways out not blocked; recorded as net.unix, sign-in reads as signin.read, once its audit rules are loaded (derm-audit-feed rules --account {slug}, installed as root)"
+            )
+        });
     } else if !user.is_empty() {
         out.push(format!("as the agents' user {}", clean(user, 32)));
     } else if boundary == "none" {
@@ -1170,6 +1179,21 @@ mod tests {
         assert!(!t.contains("runs as you"), "{t}");
         assert!(t.contains("io_uring may not be audited"), "{t}");
         assert!(t.contains("read from the event log's tail"), "{t}");
+    }
+
+    /// The tail's backlog holds `run.start` itself, so a macOS account's chat
+    /// gets the Mac's words from there too.
+    #[test]
+    fn a_macos_account_chat_read_from_the_tail_gets_the_macs_words() {
+        let row = tail_row(
+            &json!({"chatId": "c1", "harness": "claude-code", "at": 0, "pid": 1,
+            "source": "run", "kind": "run.start", "detail": {"boundary": "none",
+                "agentUser": {"user": "derm-max", "account": "max", "uid": 601, "os": "macos"}}}),
+        );
+        let marks = chat_marks(&row).join(", ");
+        assert!(marks.contains("as the agent account derm-max"), "{marks}");
+        assert!(!marks.contains("audit rules"), "{marks}");
+        assert!(marks.contains("activity collector"), "{marks}");
     }
 
     #[test]

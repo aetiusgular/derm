@@ -23,14 +23,16 @@
 //!   nothing it writes.
 //! - `status` asks, as the account through the helper, whether each store's
 //!   file is there (stat(2), never an open).
-//! - `logout` runs the harness's own logout the same way as `login`.
+//! - `logout` runs the harness's own logout the same way as `login`, then
+//!   keeps the record and says the line on the revoke that Linux's does
+//!   ([`crate::agents::Logout`]; contracts/events.md 7.7).
 
 use std::io::Write;
 
 use super::signin::{self, LoginEnvSpec, LoginSpec};
 use crate::agents::harness::{self, SignIn};
 use crate::agents::registry::{self, Account};
-use crate::agents::tunnel;
+use crate::agents::{tunnel, Logout, Presence, Record};
 use crate::connect::write::Confirm;
 
 pub(crate) const USAGE: &str = "usage: derm agents <add|list|login|status|logout> ... (macOS)
@@ -77,6 +79,9 @@ pub(crate) struct Ctx<'a> {
     /// The person's environment, for `TERM`, `LANG` and their proxy
     /// (`tunnel::upstream_from`).
     pub env: &'a dyn Fn(&str) -> Option<String>,
+    /// Posts one record to the person's daemon, or says why it could not
+    /// (`agents::Ctx::record`, the same one).
+    pub record: Record,
     pub host: &'a mut dyn Host,
     pub out: &'a mut dyn Write,
     pub err: &'a mut dyn Write,
@@ -317,13 +322,6 @@ fn pick_one(ctx: &mut Ctx<'_>, flag: Option<&str>) -> Result<Account, u8> {
 }
 
 /// Whether a store file is there, asked as the account through the helper.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Presence {
-    Yes,
-    No,
-    Unknown,
-}
-
 fn present(ctx: &mut Ctx<'_>, a: &Account, rel: &str) -> Presence {
     let Ok(argv) = signin::present_argv(a, rel) else {
         return Presence::Unknown;
@@ -516,16 +514,25 @@ fn sign(ctx: &mut Ctx<'_>, args: &[String], which: Sign) -> u8 {
         Ok(e) => e,
         Err(why) => return fail(ctx, 1, &why),
     };
+    let file = signin::store_file(h.id);
+    // The logout's record says whether the file was there before it.
+    let had_file = match &file {
+        Some(rel) if which == Sign::Out => present(ctx, &a, rel),
+        _ => Presence::Unknown,
+    };
     let plan = match ctx.host.write_plan(&env) {
         Ok(p) => p,
         Err(why) => return fail(ctx, 1, &format!("{why}; not run")),
     };
-    let code = run_signed(ctx, &a, h, &program, &words, &plan, which);
+    let ran = run_signed(ctx, &a, h, &program, &words, &plan, which);
+    let (Ok(code) | Err(code)) = ran;
     ctx.host.remove_plan(&plan);
-    report_tunnel(ctx, &t);
-    if let Some(rel) = signin::store_file(h.id) {
-        let p = present(ctx, &a, &rel);
-        let _ = match p {
+    let failed = t.failed();
+    report_tunnel(ctx, &t, &failed);
+    let mut after = Presence::Unknown;
+    if let Some(rel) = file {
+        after = present(ctx, &a, &rel);
+        let _ = match after {
             Presence::Yes => writeln!(ctx.out, "{} has {}'s sign-in file (~/{rel})", a.name, h.id),
             Presence::No => writeln!(ctx.out, "{} has no {} sign-in file (~/{rel})", a.name, h.id),
             Presence::Unknown => writeln!(
@@ -536,13 +543,27 @@ fn sign(ctx: &mut Ctx<'_>, args: &[String], which: Sign) -> u8 {
         };
     }
     if which == Sign::Out {
-        let _ = writeln!(ctx.out, "{}", h.revoke);
+        let done = Logout {
+            account: &a,
+            harness: h,
+            code,
+            had_file,
+            after,
+            admitted: t.admitted(),
+            failed,
+        };
+        if ran.is_ok() {
+            done.record(&ctx.record, ctx.out);
+        }
+        let _ = writeln!(ctx.out, "{}", done.line());
     } else if h.id == "claude-code" {
         let _ = writeln!(ctx.out, "note: {}", harness::INDIVIDUAL_USE);
     }
     code
 }
 
+/// Runs the root step's line; derm's exit code, in `Err` where it did not
+/// start (Linux's logout keeps no record of that either).
 fn run_signed(
     ctx: &mut Ctx<'_>,
     a: &Account,
@@ -551,7 +572,7 @@ fn run_signed(
     words: &[&str],
     plan: &str,
     which: Sign,
-) -> u8 {
+) -> Result<u8, u8> {
     let argv = match signin::login_argv(&LoginSpec {
         account: a,
         harness: h,
@@ -560,11 +581,11 @@ fn run_signed(
         plan,
     }) {
         Ok(v) => v,
-        Err(why) => return fail(ctx, 1, &why),
+        Err(why) => return Err(fail(ctx, 1, &why)),
     };
     match ctx.host.run(&argv, true) {
-        Ok(Some(0)) => 0,
-        Ok(Some(n)) => fail(
+        Ok(Some(0)) => Ok(0),
+        Ok(Some(n)) => Ok(fail(
             ctx,
             1,
             &format!(
@@ -575,18 +596,18 @@ fn run_signed(
                     "sign-out"
                 }
             ),
-        ),
-        Ok(None) => fail(ctx, 1, "the harness was killed"),
-        Err(why) => fail(ctx, 1, &why),
+        )),
+        Ok(None) => Ok(fail(ctx, 1, "the harness was killed")),
+        Err(why) => Err(fail(ctx, 1, &why)),
     }
 }
 
-fn report_tunnel(ctx: &mut Ctx<'_>, t: &tunnel::Tunnel) {
+fn report_tunnel(ctx: &mut Ctx<'_>, t: &tunnel::Tunnel, failed: &[String]) {
     let refused = t.refused();
     if !refused.is_empty() {
         let _ = writeln!(ctx.out, "the tunnel refused: {}", refused.join(", "));
     }
-    for why in t.failed() {
+    for why in failed {
         let _ = writeln!(ctx.out, "the tunnel could not reach {why}");
     }
     if t.over_cap() > 0 {

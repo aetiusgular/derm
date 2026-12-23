@@ -12,6 +12,7 @@ use crate::agents::harness;
 use crate::agents::registry::Account;
 use crate::connect::write::Confirm;
 use crate::run::user::macos::KeychainProbe;
+use derm_core::event::{Event, Source};
 
 fn account(slug: &str) -> Account {
     Account {
@@ -372,6 +373,16 @@ struct Rec {
     /// Exit code per helper mode (`--login`, `--present`).
     login_exit: Option<i32>,
     present_exit: Option<i32>,
+    /// The sign-in's file, for a test that signs out: there or not, as
+    /// `--present` then answers, and gone once a logout exits 0. `None`:
+    /// `present_exit` is the answer.
+    file: Option<bool>,
+    /// The host the harness goes to through its plan's proxy ([`dial`]).
+    dials: Option<&'static str>,
+    /// The person's own `https_proxy` ([`persons_proxy`]).
+    proxy: Option<String>,
+    /// Why the root step's line did not start.
+    run_err: Option<String>,
     ran: Vec<(Vec<String>, bool)>,
     plans: Vec<Vec<(String, String)>>,
     removed: Vec<String>,
@@ -405,11 +416,29 @@ impl Host for Rec {
     }
     fn run(&mut self, argv: &[String], interactive: bool) -> Result<Option<i32>, String> {
         self.ran.push((argv.to_vec(), interactive));
-        Ok(match argv.get(4).map(String::as_str) {
-            Some(signin::LOGIN_MODE) => self.login_exit,
-            Some(signin::PRESENT_MODE) => self.present_exit,
-            _ => Some(99),
-        })
+        match argv.get(4).map(String::as_str) {
+            Some(signin::LOGIN_MODE) => {
+                if let Some(why) = &self.run_err {
+                    return Err(why.clone());
+                }
+                if let Some(host) = self.dials {
+                    let plan = self.plans.last().unwrap();
+                    let proxy = plan.iter().find(|(k, _)| k == "HTTPS_PROXY").unwrap();
+                    dial(&proxy.1, host);
+                }
+                let out = argv.last().is_some_and(|w| w == "logout");
+                if let (true, Some(0), Some(file)) = (out, self.login_exit, &mut self.file) {
+                    *file = false;
+                }
+                Ok(self.login_exit)
+            }
+            Some(signin::PRESENT_MODE) => Ok(match self.file {
+                Some(true) => Some(0),
+                Some(false) => Some(3),
+                None => self.present_exit,
+            }),
+            _ => Ok(Some(99)),
+        }
     }
     fn prepare_install(&mut self) -> Result<Option<String>, String> {
         self.prepared += 1;
@@ -444,8 +473,10 @@ fn go(host: &mut Rec, terminal: bool, in_chat: Option<&str>, yes: bool, args: &[
     let mut out = Vec::new();
     let mut err = Vec::new();
     let mut c = Yes(yes);
+    let proxy = host.proxy.clone();
     let env = |k: &str| match k {
         "TERM" => Some("xterm-256color".to_string()),
+        "https_proxy" => proxy.clone(),
         _ => None,
     };
     let args: Vec<String> = args.iter().map(|s| s.to_string()).collect();
@@ -455,6 +486,7 @@ fn go(host: &mut Rec, terminal: bool, in_chat: Option<&str>, yes: bool, args: &[
             in_chat: in_chat.map(str::to_string),
             confirm: &mut c,
             env: &env,
+            record: std::sync::Arc::new(|_: &Event| Ok(())),
             host,
             out: &mut out,
             err: &mut err,
@@ -602,14 +634,12 @@ fn handwritten_a_failed_sign_in_says_so_and_still_removes_the_plan() {
         .any(|(k, v)| k == "CODEX_HOME" && v.ends_with("/signin/codex")));
 }
 
+/// contracts/events.md 7.7: a revoke is named only where "a file was there"
+/// and "the tunnel admitted the sign-in host", so this harness has the one and
+/// reaches the other.
 #[test]
 fn handwritten_logout_runs_the_harness_logout_and_names_the_revoke() {
-    let mut h = Rec {
-        accounts: vec![account("work")],
-        login_exit: Some(0),
-        present_exit: Some(3),
-        ..Default::default()
-    };
+    let mut h = signed_in("platform.claude.com");
     // No terminal needed for a sign-out.
     let o = go(
         &mut h,
@@ -619,11 +649,365 @@ fn handwritten_logout_runs_the_harness_logout_and_names_the_revoke() {
         &["logout", "claude-code", "--account", "work"],
     );
     assert_eq!(o.code, 0, "{}", o.err);
-    let (argv, _) = &h.ran[0];
+    // `hadFile` is asked first, then the logout runs.
+    assert_eq!(h.ran[0].0[4], signin::PRESENT_MODE);
+    let (argv, _) = &h.ran[1];
     assert_eq!(&argv[argv.len() - 2..], ["auth", "logout"]);
     // SI-1 F2 on macOS (red first): nor does the logout.
     assert_eq!(argv[argv.len() - 3], "--setting-sources=");
     assert!(o.out.contains(claude().revoke));
+}
+
+// ---- the logout's record (contracts/events.md 7.7) ----
+
+/// The way to the vendor, by the person's own proxy: it answers a CONNECT with
+/// `status` and, after a 200, sends one byte once the first flight has come.
+fn persons_proxy(status: &'static str) -> String {
+    use std::io::{Read, Write};
+    let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}", l.local_addr().unwrap());
+    std::thread::spawn(move || {
+        for mut c in l.incoming().flatten() {
+            let (mut head, mut b) = (Vec::new(), [0u8; 1]);
+            while !head.ends_with(b"\r\n\r\n") && c.read_exact(&mut b).is_ok() {
+                head.push(b[0]);
+            }
+            let _ = c.write_all(format!("HTTP/1.1 {status}\r\n\r\n").as_bytes());
+            if status.starts_with("200") && c.read_exact(&mut b).is_ok() {
+                let _ = c.write_all(b"x");
+                let _ = c.read_to_end(&mut Vec::new());
+            }
+        }
+    });
+    url
+}
+
+/// What a harness's revoke does on its way out: a CONNECT to `host` on 443
+/// through `proxy` with the credential it holds, then a TLS client's first
+/// flight. A byte comes back only once the tunnel has passed the flight on.
+fn dial(proxy: &str, host: &str) {
+    use base64::Engine;
+    use std::io::{Read, Write};
+    let (user, addr) = proxy
+        .strip_prefix("http://")
+        .and_then(|p| p.split_once('@'))
+        .unwrap();
+    let auth = base64::engine::general_purpose::STANDARD.encode(user);
+    let mut c = std::net::TcpStream::connect(addr).unwrap();
+    c.write_all(
+        format!("CONNECT {host}:443 HTTP/1.1\r\nProxy-Authorization: Basic {auth}\r\n\r\n")
+            .as_bytes(),
+    )
+    .unwrap();
+    let mut head = [0u8; 39];
+    c.read_exact(&mut head).unwrap();
+    if head.starts_with(b"HTTP/1.1 200 ") {
+        c.write_all(&derm_egress::hello::client_hello_for(Some(host)))
+            .unwrap();
+        c.read_exact(&mut [0u8; 1]).unwrap();
+    }
+}
+
+/// `derm agents` as macOS runs it, from `agents::run` on: what it said, and
+/// the records the person's daemon took, when `daemon` says that one runs.
+fn derm_agents(host: &mut Rec, terminal: bool, daemon: bool, args: &[&str]) -> (Out, Vec<Event>) {
+    let (mut out, mut err) = (Vec::new(), Vec::new());
+    let mut c = Yes(false);
+    let proxy = host.proxy.clone();
+    let env = |k: &str| proxy.clone().filter(|_| k == "https_proxy");
+    let kept = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let into = kept.clone();
+    let args: Vec<String> = args.iter().map(|s| s.to_string()).collect();
+    let code = crate::agents::run(
+        &mut crate::agents::Ctx {
+            registry: "/nonexistent".into(),
+            registry_root: "/".into(),
+            settings: "/nonexistent".into(),
+            registry_owner: 0,
+            sudo: "/nonexistent".into(),
+            sh: "/nonexistent".into(),
+            helper: Err("no helper here".into()),
+            login_path_first: None,
+            harness_path: &|_| Err("none here".into()),
+            path_env: String::new(),
+            check_tools: true,
+            package: &[],
+            root_tmp: "/nonexistent".into(),
+            linux: false,
+            terminal,
+            in_chat: None,
+            confirm: &mut c,
+            env: &env,
+            activity: None,
+            record: std::sync::Arc::new(move |e: &Event| {
+                if !daemon {
+                    return Err("no daemon (test)".into());
+                }
+                into.lock().unwrap().push(e.clone());
+                Ok(())
+            }),
+            mac_host: Some(host),
+            out: &mut out,
+            err: &mut err,
+        },
+        &args,
+    );
+    let kept = kept.lock().unwrap().clone();
+    let o = Out {
+        code,
+        out: String::from_utf8(out).unwrap(),
+        err: String::from_utf8(err).unwrap(),
+    };
+    (o, kept)
+}
+
+const LOGOUT: [&str; 4] = ["logout", "claude-code", "--account", "work"];
+
+/// The last line of a logout that reached its vendor.
+const ASKED: &str = "the logout reached Anthropic, and derm cannot see whether the revoke went through: Claude Code's logout asks Anthropic to revoke the sign-in (POST platform.claude.com/v1/oauth/token/revoke), then deletes it, and does not report a failed revoke; look for the sign-in in claude.ai's settings (https://claude.ai/settings/account, \"Where you're logged in\"; if it is not listed there, Settings > Claude Code) and log it out there if it is still listed";
+const CODEX_ASKED: &str = "the logout reached OpenAI, and derm cannot see whether the revoke went through: Codex's logout asks OpenAI to revoke the sign-in (POST auth.openai.com/oauth/revoke), then deletes auth.json, and does not report a failed revoke; look for the sign-in in ChatGPT's own settings (Security and login, Active sessions; OpenAI's list may not show a Codex sign-in) and log it out there if it is still listed";
+
+/// An account with a sign-in, whose harness reaches its vendor as it signs
+/// out. No revoke is sent: the stand-in opens the connection, says a TLS
+/// client's first words, gets a stray byte and exits 0, and derm sees no
+/// difference to a revoke that went through.
+fn signed_in(vendor: &'static str) -> Rec {
+    Rec {
+        accounts: vec![account("work")],
+        login_exit: Some(0),
+        file: Some(true),
+        dials: Some(vendor),
+        proxy: Some(persons_proxy("200 OK")),
+        ..Default::default()
+    }
+}
+
+/// contracts/events.md 7.7: `signin.logout` is "posted by `derm agents
+/// logout`", with no exception for macOS. Its four conditions hold here ("the
+/// logout exited 0, a file was there, the tunnel admitted the sign-in host and
+/// nothing failed"), so the record holds `revokeAsked: true`, by which the
+/// contract means that the logout reached the vendor, and no more.
+#[test]
+fn handwritten_logout_posts_the_record_of_one_that_reached_its_vendor() {
+    let mut h = signed_in("platform.claude.com");
+    let (o, kept) = derm_agents(&mut h, false, true, &LOGOUT);
+    assert_eq!(o.code, 0, "{}{}", o.out, o.err);
+    assert_eq!(kept.len(), 1, "{kept:?}\n{}", o.out);
+    let e = &kept[0];
+    assert_eq!(e.kind, "signin.logout");
+    assert_eq!(e.source, Source::Run);
+    assert_eq!(e.harness, "claude-code");
+    assert_eq!(e.chat_id, "agents-work");
+    assert_eq!(
+        e.summary,
+        "claude-code's own logout as derm-work exited 0; the sign-in file is gone"
+    );
+    assert_eq!(
+        e.detail,
+        serde_json::json!({
+            "account": "derm-work",
+            "exitCode": 0,
+            "hadFile": true,
+            "fileAfter": "no",
+            "revoked": null,
+            "revokeAsked": true,
+            "admitted": ["platform.claude.com:443"],
+            "failed": [],
+        })
+    );
+    assert_eq!(o.out.lines().last(), Some(ASKED), "{}", o.out);
+    for claim in ["revoked at the vendor", "was asked for"] {
+        assert!(!o.out.contains(claim), "{claim:?} in {}", o.out);
+    }
+    assert!(!o.out.contains("no record of this logout"), "{}", o.out);
+    // The tunnel's credential is in neither.
+    let proxy = &h.plans[0]
+        .iter()
+        .find(|(k, _)| k == "HTTPS_PROXY")
+        .unwrap()
+        .1;
+    let cred = &proxy["http://derm:".len()..proxy.find('@').unwrap()];
+    assert!(cred.len() == 32 && !o.out.contains(cred), "{}", o.out);
+    assert!(!serde_json::to_string(e).unwrap().contains(cred), "{e:?}");
+}
+
+/// A logout of Claude Code on `h` that shows no revoke: its record's detail is
+/// `want`, its summary ends in `ended`, and its last line says `why`.
+fn no_revoke(mut h: Rec, want: serde_json::Value, ended: &str, why: &str) {
+    let (o, kept) = derm_agents(&mut h, false, true, &LOGOUT);
+    assert_eq!(want["exitCode"], o.code, "{why}: {}{}", o.out, o.err);
+    assert_eq!(kept.len(), 1, "{why}: {kept:?}\n{}", o.out);
+    assert_eq!(kept[0].detail, want, "{why}");
+    assert_eq!(
+        kept[0].summary,
+        format!("claude-code's own logout as derm-work {ended}"),
+        "{why}"
+    );
+    assert!(!o.out.contains(claude().revoke), "{why}: {}", o.out);
+    let last = format!("no revoke was shown to reach Anthropic ({why}), so sign the claude-code sign-in out in claude.ai's settings (https://claude.ai/settings/account, \"Where you're logged in\"; if it is not listed there, Settings > Claude Code) too");
+    assert_eq!(o.out.lines().last(), Some(last.as_str()), "{}", o.out);
+}
+
+/// The same words: with any one of the four conditions not met, the record
+/// does not say `revokeAsked`, and the last line says which.
+#[test]
+fn handwritten_logout_claims_no_revoke_that_was_not_shown() {
+    use serde_json::json;
+    let host = || signed_in("platform.claude.com");
+    no_revoke(
+        Rec {
+            dials: None,
+            ..host()
+        },
+        json!({"account": "derm-work", "exitCode": 0, "hadFile": true, "fileAfter": "no",
+            "revoked": null, "revokeAsked": false, "admitted": [], "failed": []}),
+        "exited 0; the sign-in file is gone",
+        "no connection reached platform.claude.com",
+    );
+    // The tunnel also lets Claude Code reach api.anthropic.com, where its
+    // revoke does not go: a logout that reached only that host shows none.
+    no_revoke(
+        Rec {
+            dials: Some("api.anthropic.com"),
+            ..host()
+        },
+        json!({"account": "derm-work", "exitCode": 0, "hadFile": true, "fileAfter": "no",
+            "revoked": null, "revokeAsked": false, "admitted": ["api.anthropic.com:443"], "failed": []}),
+        "exited 0; the sign-in file is gone",
+        "no connection reached platform.claude.com",
+    );
+    no_revoke(
+        Rec {
+            file: Some(false),
+            ..host()
+        },
+        json!({"account": "derm-work", "exitCode": 0, "hadFile": false, "fileAfter": "no",
+            "revoked": null, "revokeAsked": false, "admitted": ["platform.claude.com:443"], "failed": []}),
+        "exited 0; there is no sign-in file",
+        "there was no sign-in file to revoke",
+    );
+    // The logout failed, the root helper refused, or a signal ended it: the
+    // file stays.
+    for login_exit in [Some(1), None] {
+        no_revoke(
+            Rec {
+                login_exit,
+                ..host()
+            },
+            json!({"account": "derm-work", "exitCode": 1, "hadFile": true, "fileAfter": "yes",
+                "revoked": null, "revokeAsked": false, "admitted": ["platform.claude.com:443"], "failed": []}),
+            "failed or was refused; the sign-in file is still there",
+            "the logout did not end well",
+        );
+    }
+    let proxy = persons_proxy("403 Forbidden");
+    let refused = format!(
+        "platform.claude.com:443: the proxy {} answered \"HTTP/1.1 403 Forbidden\"",
+        &proxy["http://".len()..]
+    );
+    no_revoke(
+        Rec {
+            proxy: Some(proxy),
+            ..host()
+        },
+        json!({"account": "derm-work", "exitCode": 0, "hadFile": true, "fileAfter": "no",
+            "revoked": null, "revokeAsked": false, "admitted": [], "failed": [refused]}),
+        "exited 0; the sign-in file is gone",
+        &format!("the tunnel could not reach {refused}"),
+    );
+    // The root helper cannot say whether the file is there.
+    no_revoke(
+        Rec {
+            file: None,
+            present_exit: Some(1),
+            ..host()
+        },
+        json!({"account": "derm-work", "exitCode": 0, "hadFile": null, "fileAfter": "unknown",
+            "revoked": null, "revokeAsked": false, "admitted": ["platform.claude.com:443"], "failed": []}),
+        "exited 0; derm could not check for the sign-in file",
+        "derm could not check for a sign-in file before it",
+    );
+}
+
+/// Codex the same: its logout exits 0 on a revoke that failed, so derm says
+/// only that it reached OpenAI.
+#[test]
+fn handwritten_a_codex_logout_says_it_reached_openai_and_not_that_a_revoke_went_through() {
+    let mut h = signed_in("auth.openai.com");
+    let (o, kept) = derm_agents(
+        &mut h,
+        false,
+        true,
+        &["logout", "codex", "--account", "work"],
+    );
+    assert_eq!(o.code, 0, "{}{}", o.out, o.err);
+    assert_eq!(kept.len(), 1, "{kept:?}\n{}", o.out);
+    assert_eq!(kept[0].harness, "codex");
+    let d = &kept[0].detail;
+    assert_eq!(d["revokeAsked"], true, "{d}");
+    assert!(d["revoked"].is_null(), "{d}");
+    assert_eq!(
+        d["admitted"],
+        serde_json::json!(["auth.openai.com:443"]),
+        "{d}"
+    );
+    assert_eq!(o.out.lines().last(), Some(CODEX_ASKED), "{}", o.out);
+}
+
+/// "With no daemon, none is posted and the logout says so."
+#[test]
+fn handwritten_logout_says_when_no_daemon_took_its_record() {
+    let mut h = signed_in("platform.claude.com");
+    let (o, kept) = derm_agents(&mut h, false, false, &LOGOUT);
+    assert_eq!(o.code, 0, "{}{}", o.out, o.err);
+    assert!(kept.is_empty());
+    assert!(
+        o.out.contains(
+            "no record of this logout was kept in derm's activity log (no daemon (test))"
+        ),
+        "{}",
+        o.out
+    );
+    assert_eq!(o.out.lines().last(), Some(ASKED), "{}", o.out);
+}
+
+/// Where sudo did not start, no logout ran: no record of one, as on Linux,
+/// and no word of a revoke.
+#[test]
+fn handwritten_a_logout_that_never_ran_posts_no_record_and_claims_no_revoke() {
+    let mut h = Rec {
+        run_err: Some("/usr/bin/sudo: gone".into()),
+        ..signed_in("platform.claude.com")
+    };
+    let (o, kept) = derm_agents(&mut h, false, true, &LOGOUT);
+    assert_eq!(o.code, 1);
+    assert!(o.err.contains("/usr/bin/sudo: gone"), "{}", o.err);
+    assert!(kept.is_empty(), "{kept:?}");
+    assert_eq!(h.removed.len(), 1, "the plan file goes all the same");
+    let last = o.out.lines().last().unwrap();
+    assert!(
+        last.starts_with("no revoke was shown to reach Anthropic (the logout did not end well)"),
+        "{}",
+        o.out
+    );
+}
+
+/// A sign-in is no logout: it posts no such record, and asks for the file
+/// only after, as before.
+#[test]
+fn handwritten_login_posts_no_logout_record() {
+    let mut h = signed_in("platform.claude.com");
+    let (o, kept) = derm_agents(
+        &mut h,
+        true,
+        true,
+        &["login", "claude-code", "--account", "work"],
+    );
+    assert_eq!(o.code, 0, "{}{}", o.out, o.err);
+    assert!(kept.is_empty(), "{kept:?}");
+    let modes: Vec<&str> = h.ran.iter().map(|(a, _)| a[4].as_str()).collect();
+    assert_eq!(modes, [signin::LOGIN_MODE, signin::PRESENT_MODE]);
+    assert!(!o.out.contains("revoke"), "{}", o.out);
 }
 
 #[test]

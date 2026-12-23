@@ -30,8 +30,8 @@
 //!   the account (signed in or not, and how; never its other fields).
 //! - `logout` (step S7) runs the harness's own logout as the account,
 //!   through a tunnel to its sign-in hosts so its revoke can reach the
-//!   vendor, and says whether that revokes the sign-in at the vendor or
-//!   only deletes the file (`harness::SignIn::revoke`).
+//!   vendor, and says whether the logout reached it, never that the sign-in
+//!   was revoked: derm sees no vendor's answer (`harness::SignIn::revoke`).
 //!
 //! Linux here; on macOS `run` hands the five verbs to lane B3's
 //! `macos::cli` on [`mac_host::MacHost`] (integration B3-R1, R2); Windows
@@ -593,6 +593,7 @@ fn mac_run(ctx: &mut Ctx<'_>, args: &[String]) -> u8 {
         in_chat: ctx.in_chat.clone(),
         confirm: &mut *ctx.confirm,
         env: ctx.env,
+        record: ctx.record.clone(),
         host,
         out: &mut *ctx.out,
         err: &mut *ctx.err,
@@ -1698,7 +1699,7 @@ fn logout(ctx: &mut Ctx<'_>, args: &[String]) -> u8 {
     let store_env = login_env(&a, h.id);
     let url = t.url();
     let file = signin_file(h);
-    let had_file = matches!(present(ctx, &a, &file), Presence::Yes);
+    let had_file = present(ctx, &a, &file);
     let st = match as_account(ctx, &a, h, h.logout, Some(&url), &store_env) {
         Ok(mut c) => c.stdin(Stdio::null()).status(),
         Err(e) => return fail(ctx, 1, &e),
@@ -1716,51 +1717,18 @@ fn logout(ctx: &mut Ctx<'_>, args: &[String]) -> u8 {
     for why in &failed {
         let _ = writeln!(ctx.out, "the tunnel could not reach {why}");
     }
-    let line = revoke_line(h, code == 0, had_file, &t.admitted(), &failed);
-    let _ = writeln!(ctx.out, "{line}");
-    let after = present(ctx, &a, &file);
-    // S box test Look out for 17: the logout is recorded (source `run`,
-    // which no chat token may post), under the account's own id, not a
-    // chat's.
-    let slug = a.name.strip_prefix("derm-").unwrap_or(&a.name).to_string();
-    let event = derm_core::event::Event {
-        project: String::new(),
-        id: format!("logout-{}", uuid::Uuid::new_v4().simple()),
-        at: std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_or(0, |d| d.as_millis() as i64),
-        chat_id: format!("agents-{slug}"),
-        harness: h.id.to_string(),
-        source: derm_core::event::Source::Run,
-        kind: "signin.logout".into(),
-        summary: format!("{} signed out of {} with its own logout", a.name, h.id),
-        detail: serde_json::json!({
-            "account": a.name,
-            "exitCode": code,
-            "hadFile": had_file,
-            "fileAfter": match after {
-                Presence::Yes => "yes",
-                Presence::No => "no",
-                Presence::Unknown => "unknown",
-            },
-            // Review P2R-6: `revoked` only where the harness's logout fails
-            // when the revoke does (Claude Code's line); Codex's says the
-            // revoke was asked, which `revokeAsked` records.
-            "revoked": line.contains("revoked at the vendor"),
-            "revokeAsked": revoke_asked(h, &line),
-            "admitted": t.admitted(),
-            "failed": failed,
-        }),
-        pid: None,
-        approval_id: None,
+    let done = Logout {
+        account: &a,
+        harness: h,
+        code,
+        had_file,
+        after: present(ctx, &a, &file),
+        admitted: t.admitted(),
+        failed,
     };
-    if let Err(why) = (ctx.record)(&event) {
-        let _ = writeln!(
-            ctx.out,
-            "no record of this logout was kept in derm's activity log ({why})"
-        );
-    }
-    let _ = match after {
+    let _ = writeln!(ctx.out, "{}", done.line());
+    done.record(&ctx.record, ctx.out);
+    let _ = match done.after {
         Presence::Yes => writeln!(
             ctx.out,
             "{} still has {}'s sign-in file (~/{file}); the logout did not delete it",
@@ -1778,6 +1746,140 @@ fn logout(ctx: &mut Ctx<'_>, args: &[String]) -> u8 {
         ),
     };
     code
+}
+
+/// One `derm agents logout` that ran the harness's own logout, on Linux or
+/// macOS (`macos::cli`): what its record and its line on the revoke say.
+pub(crate) struct Logout<'a> {
+    pub account: &'a Account,
+    pub harness: &'a harness::SignIn,
+    /// derm's own exit code: 0 only where the harness's logout exited 0.
+    pub code: u8,
+    /// Whether the sign-in file was there before the logout, and after it.
+    pub had_file: Presence,
+    pub after: Presence,
+    /// What the logout's tunnel reached, and what it could not
+    /// (`tunnel::Tunnel`).
+    pub admitted: Vec<String>,
+    pub failed: Vec<String>,
+}
+
+impl Logout<'_> {
+    /// The contract's `revokeAsked` (events.md 7.7; review SR-2): `Ok` where
+    /// the logout exited 0, a sign-in file was there to revoke, the tunnel
+    /// admitted a connection to the sign-in host and none failed; else the
+    /// one that is missing. So the logout reached the vendor. Whether it sent
+    /// the revoke is not known: the tunnel notes no connection that broke
+    /// after it opened.
+    pub(crate) fn asked(&self) -> Result<(), String> {
+        let host = self.harness.hosts.first().copied().unwrap_or("");
+        if self.code != 0 {
+            Err("the logout did not end well".into())
+        } else if self.had_file == Presence::No {
+            Err("there was no sign-in file to revoke".into())
+        } else if self.had_file == Presence::Unknown {
+            Err("derm could not check for a sign-in file before it".into())
+        } else if !self.failed.is_empty() {
+            Err(format!(
+                "the tunnel could not reach {}",
+                self.failed.join(", ")
+            ))
+        } else if !self.admitted.contains(&format!("{host}:443")) {
+            Err(format!("no connection reached {host}"))
+        } else {
+            Ok(())
+        }
+    }
+
+    /// Step S7's line on the revoke: that the logout reached the vendor, or
+    /// why no revoke was shown, and where the vendor lists the person's
+    /// sign-ins. Never that the sign-in was revoked: the tunnel passes the
+    /// vendor's answer unread, and neither harness's logout reports a revoke
+    /// that failed.
+    pub(crate) fn line(&self) -> String {
+        let h = self.harness;
+        match self.asked() {
+            Ok(()) => format!(
+                "the logout reached {}, and derm cannot see whether the revoke went through: {}; look for the sign-in in {} and log it out there if it is still listed",
+                h.vendor, h.revoke, h.sessions
+            ),
+            Err(why) => format!(
+                "no revoke was shown to reach {} ({why}), so sign the {} sign-in out in {} too",
+                h.vendor, h.id, h.sessions
+            ),
+        }
+    }
+
+    /// The record's summary: how the logout ended and what became of the
+    /// file. derm cannot tell a harness's logout that failed from a helper
+    /// that refused to run it: both are only an exit that is not 0.
+    fn summary(&self) -> String {
+        let ended = match self.code {
+            0 => "exited 0",
+            _ => "failed or was refused",
+        };
+        let file = match (self.had_file, self.after) {
+            (_, Presence::Yes) => "the sign-in file is still there",
+            (_, Presence::Unknown) => "derm could not check for the sign-in file",
+            (Presence::Yes, Presence::No) => "the sign-in file is gone",
+            (_, Presence::No) => "there is no sign-in file",
+        };
+        format!(
+            "{}'s own logout as {} {ended}; {file}",
+            self.harness.id, self.account.name
+        )
+    }
+
+    /// S box test Look out for 17: posts the logout's record to the daemon by
+    /// `post`, or says that none was kept.
+    pub(crate) fn record(&self, post: &Record, out: &mut dyn Write) {
+        if let Err(why) = post(&self.event()) {
+            let _ = writeln!(
+                out,
+                "no record of this logout was kept in derm's activity log ({why})"
+            );
+        }
+    }
+
+    /// `signin.logout` (contracts/events.md 7.7): source `run`, which no chat
+    /// token may post, under the account's own id, not a chat's.
+    fn event(&self) -> derm_core::event::Event {
+        let (a, h) = (self.account, self.harness);
+        derm_core::event::Event {
+            project: String::new(),
+            id: format!("logout-{}", uuid::Uuid::new_v4().simple()),
+            at: std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| d.as_millis() as i64),
+            chat_id: format!("agents-{}", a.slug),
+            harness: h.id.to_string(),
+            source: derm_core::event::Source::Run,
+            kind: "signin.logout".into(),
+            summary: self.summary(),
+            detail: serde_json::json!({
+                "account": a.name,
+                "exitCode": self.code,
+                "hadFile": match self.had_file {
+                    Presence::Yes => Some(true),
+                    Presence::No => Some(false),
+                    Presence::Unknown => None,
+                },
+                "fileAfter": match self.after {
+                    Presence::Yes => "yes",
+                    Presence::No => "no",
+                    Presence::Unknown => "unknown",
+                },
+                // Kept for readers, and always null: derm sees no vendor's
+                // answer, and `false` would read as a revoke that failed.
+                "revoked": null,
+                "revokeAsked": self.asked().is_ok(),
+                "admitted": self.admitted,
+                "failed": self.failed,
+            }),
+            pid: None,
+            approval_id: None,
+        }
+    }
 }
 
 /// The words after a harness command's program.
@@ -2028,47 +2130,4 @@ fn login(ctx: &mut Ctx<'_>, args: &[String]) -> u8 {
         let _ = writeln!(ctx.out, "note: {}", harness::INDIVIDUAL_USE);
     }
     code
-}
-
-/// Step S7's line on what the logout did at the vendor (review SR-2): the
-/// harness's own line (V for Claude Code by box test 2, and for Codex by S
-/// box test step 9) only when the
-/// logout exited 0, a sign-in file was there to revoke, the tunnel admitted
-/// a connection to the sign-in host and none failed; else that no revoke
-/// was shown, and where to sign it out by hand.
-/// Review P2R-6: whether the logout's line is the harness's own revoke line
-/// (the four conditions held), whatever it claims.
-pub(crate) fn revoke_asked(h: &harness::SignIn, line: &str) -> bool {
-    line == h.revoke
-}
-
-pub(crate) fn revoke_line(
-    h: &harness::SignIn,
-    logout_ok: bool,
-    had_file: bool,
-    admitted: &[String],
-    failed: &[String],
-) -> String {
-    let host = h.hosts.first().copied().unwrap_or("");
-    let target = format!("{host}:443");
-    let why = if !logout_ok {
-        "the logout did not end well".to_string()
-    } else if !had_file {
-        "there was no sign-in file to revoke".to_string()
-    } else if !failed.is_empty() {
-        format!("the tunnel could not reach {}", failed.join(", "))
-    } else if !admitted.contains(&target) {
-        format!("no connection reached {host}")
-    } else {
-        return h.revoke.to_string();
-    };
-    let by_hand = match h.id {
-        "claude-code" => "claude.ai's settings",
-        "codex" => "ChatGPT's own settings",
-        _ => "the vendor's own settings",
-    };
-    format!(
-        "no revoke was shown to reach {} ({why}), so sign the {} sign-in out in {by_hand} too",
-        h.vendor, h.id
-    )
 }

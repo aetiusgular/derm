@@ -314,6 +314,9 @@ fi
 
 echo "This removes the agent account derm-$SLUG and, with the last account, every"
 echo "file derm installed as root (contract C2 (3))."
+# As Linux's undo, in the same words: removing the account deletes its sign-in
+# files, which signs nothing out at the vendor.
+echo "Its sign-ins stay live at the vendor: removing the account only deletes their files. Sign them out first, from your own terminal: derm agents logout claude-code --account $SLUG, and derm agents logout codex --account $SLUG. Claude Code's logout asks Anthropic to revoke the sign-in but does not report a failed revoke, so look for it in claude.ai's settings (https://claude.ai/settings/account, \"Where you're logged in\"; if it is not listed there, Settings > Claude Code) too. Codex's logout asks OpenAI to revoke the sign-in but does not report a failed revoke, so look for it in ChatGPT's own settings (Security and login, Active sessions; OpenAI's list may not show a Codex sign-in) too."
 [ "$DRY" = 1 ] && echo "(dry run: nothing changes)"
 if [ "$DRY" = 0 ] && [ "$YES" = 0 ]; then
 	printf 'Go ahead? [y/N] '

@@ -158,6 +158,20 @@ describe.skipIf(process.platform !== "linux")("agent accounts (Linux)", () => {
     expect(r.stdout).not.toMatch(/^(ExecStart|ExecStop|ExecStopPost|Type|After|Before|Requires|Wants)=/m);
   });
 
+  // Neither harness's logout reports a revoke that failed (Claude Code 2.1.322
+  // and Codex 0.167.2, V by read), so the undo says of both that they ask for
+  // one, and where the person can look.
+  it("the undo does not say that a logout revokes the sign-in at the vendor", () => {
+    const u = spawnSync(join(dir, "uninstall.sh"), ["--account", "max1", "--dry-run"], { encoding: "utf8" });
+    expect(u.status, u.stderr).toBe(0);
+    expect(u.stdout).not.toMatch(/logout revokes/);
+    expect(u.stdout).toContain("Claude Code's logout asks Anthropic to revoke the sign-in but does not report a failed revoke");
+    expect(u.stdout).toContain("https://claude.ai/settings/account");
+    expect(u.stdout).toContain("Settings > Claude Code");
+    expect(u.stdout).toContain("Codex's logout asks OpenAI to revoke the sign-in but does not report a failed revoke");
+    expect(u.stdout).toContain("ChatGPT's own settings");
+  });
+
   const me = userInfo();
   // The owner must be a person's account (uid 1000 or more): CI's runner is.
   it.skipIf(me.uid < 1000)("prints every step and changes nothing in a dry run", () => {

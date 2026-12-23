@@ -312,7 +312,7 @@ fn report_running_carries_the_wave_5_marks_across_a_restart() {
                 "tap": {"on": false, "reason": "no-tap-flag"},
                 "content": {"on": true, "retentionDays": 3},
                 "runsAs": "derm-agent",
-                "agentUser": {"how": "sudo", "uid": 997, "user": "derm-agent",
+                "agentUser": {"how": "sudo", "uid": 997, "user": "derm-agent", "os": "macos",
                     "ungatedByFlag": true, "drivenByProgram": true}},
             "pid": harness.id()
         }}),
@@ -348,6 +348,8 @@ fn report_running_carries_the_wave_5_marks_across_a_restart() {
     // C33 (a): started with `--ungated`.
     assert_eq!(rows[0]["ungated"], true, "{}", rows[0]);
     assert_eq!(rows[0]["driven"], true, "{}", rows[0]);
+    // The account's system, by which `derm status` words a Mac's chat.
+    assert_eq!(rows[0]["agentOs"], "macos", "{}", rows[0]);
     // The reasons' text stays in the record, not in the running list.
     assert!(!rows[0].to_string().contains(&long));
     drop((w, r));
@@ -359,6 +361,7 @@ fn report_running_carries_the_wave_5_marks_across_a_restart() {
     for k in ["boundaryChoice", "ioUring", "sbxKit", "tap", "content"] {
         assert_eq!(rows[0][k], want[k], "after a restart: {k} in {}", rows[0]);
     }
+    assert_eq!(rows[0]["agentOs"], "macos", "after a restart: {}", rows[0]);
     let _ = harness.kill();
     let _ = harness.wait();
     stop(daemon);

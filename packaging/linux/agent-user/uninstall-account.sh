@@ -78,7 +78,7 @@ SUDOERS="/etc/sudoers.d/derm-$SLUG"
 echo "This removes the agent account $ACCOUNT$([ "$KEEP" = 1 ] && echo ", keeping its home") (derm)."
 # Step S7 (box test Look out for 43): removing the account deletes its
 # sign-in files, which signs nothing out at the vendor.
-echo "Its sign-ins stay live at the vendor: removing the account only deletes their files. Sign them out first, from your own terminal: derm agents logout claude-code --account $SLUG (Claude Code's logout revokes the sign-in at Anthropic), and derm agents logout codex --account $SLUG (Codex's logout asks OpenAI to revoke the sign-in but does not report a failed revoke, so sign it out in ChatGPT's own settings too)."
+echo "Its sign-ins stay live at the vendor: removing the account only deletes their files. Sign them out first, from your own terminal: derm agents logout claude-code --account $SLUG, and derm agents logout codex --account $SLUG. Claude Code's logout asks Anthropic to revoke the sign-in but does not report a failed revoke, so look for it in claude.ai's settings (https://claude.ai/settings/account, \"Where you're logged in\"; if it is not listed there, Settings > Claude Code) too. Codex's logout asks OpenAI to revoke the sign-in but does not report a failed revoke, so look for it in ChatGPT's own settings (Security and login, Active sessions; OpenAI's list may not show a Codex sign-in) too."
 [ "$DRY" = 1 ] && echo "(dry run: nothing changes)"
 if [ "$DRY" = 0 ] && [ "$YES" = 0 ]; then
 	read -r -p "Go ahead? [y/N] " answer

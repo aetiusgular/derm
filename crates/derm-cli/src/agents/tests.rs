@@ -1993,9 +1993,8 @@ fn s6_the_last_renewal_comes_from_admitted_signin_connect_records() {
 
 /// Step S7: `derm agents logout` runs the harness's own logout as the
 /// account, through a tunnel (its revoke needs the vendor) whose URL goes
-/// in the environment only, and says what the logout does at the vendor:
-/// Claude Code's revokes (box test 2's S-B3, V), and Codex's (S box test
-/// step 9, V).
+/// in the environment only, and says whether that asked the vendor for a
+/// revoke.
 #[cfg(target_os = "linux")]
 #[test]
 fn s7_logout_runs_the_harnesss_own_logout_as_the_account_and_says_what_it_revokes() {
@@ -2067,8 +2066,8 @@ fn s7_logout_runs_the_harnesss_own_logout_as_the_account_and_says_what_it_revoke
 /// S box test Look out for 17: `derm agents logout` left no record in the
 /// activity log. It posts one `signin.logout` (source `run`, which no chat
 /// token may post) naming the account, the harness, the logout's exit,
-/// whether a sign-in file was there before and after, and whether derm says
-/// it was revoked; with no daemon it says no record was kept.
+/// whether a sign-in file was there before and after, and whether a revoke
+/// was asked for; with no daemon it says no record was kept.
 #[cfg(target_os = "linux")]
 #[test]
 fn sbt_17_a_logout_is_recorded_in_the_activity_log() {
@@ -2105,10 +2104,25 @@ fn sbt_17_a_logout_is_recorded_in_the_activity_log() {
     assert_eq!(e.detail["exitCode"], 0);
     assert_eq!(e.detail["hadFile"], true);
     assert_eq!(e.detail["fileAfter"], "no");
-    assert_eq!(e.detail["revoked"], false, "the stand-in reached no vendor");
+    assert!(e.detail["revoked"].is_null(), "derm sees no answer");
     assert_eq!(
         e.detail["revokeAsked"], false,
         "the stand-in reached no vendor"
+    );
+    // The contract's eight fields and no other, as on macOS
+    // (`macos/tests.rs`).
+    assert_eq!(
+        e.detail,
+        serde_json::json!({
+            "account": "derm-max",
+            "exitCode": 0,
+            "hadFile": true,
+            "fileAfter": "no",
+            "revoked": null,
+            "revokeAsked": false,
+            "admitted": [],
+            "failed": [],
+        })
     );
     assert!(!r.out.contains("no record of this logout"), "{}", r.out);
     // With no daemon, it says so.
@@ -2121,68 +2135,230 @@ fn sbt_17_a_logout_is_recorded_in_the_activity_log() {
     );
 }
 
-/// Review SR-2: the revoke line says what was shown. Claude Code's V line
-/// only after a logout that exited 0, with a sign-in file there before, a
-/// connection admitted to its sign-in host and none that failed; Codex's
-/// the same, since S box test's step 9 read OpenAI's answer.
+/// contracts/events.md 7.7: the record's summary says how the logout ended and
+/// what became of the file, not "signed out" of a logout that failed or that
+/// derm's helper refused; and a file that derm could not look for is `null` in
+/// `hadFile`, as it is "unknown" in `fileAfter`, and not `false`.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_logouts_record_says_how_it_ended_and_tells_unknown_from_no() {
+    let st = setup("logout-summary", false);
+    let store = st.home.join("signin/claude-code");
+    std::fs::create_dir_all(&store).unwrap();
+    let ran = st.d.0.join("ran");
+    let logout = |there: bool, end: &str, change: &dyn Fn(&mut Ctx<'_>)| {
+        let file = store.join(".credentials.json");
+        let _ = std::fs::remove_file(&file);
+        let _ = std::fs::remove_file(&ran);
+        if there {
+            std::fs::write(&file, "made-up").unwrap();
+        }
+        script(
+            &st.d.0,
+            "claude",
+            &format!(
+                "echo x > '{}'\nfile=\"$HOME/signin/claude-code/.credentials.json\"\n{end}",
+                ran.display()
+            ),
+        );
+        let kept = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let into = kept.clone();
+        let r = go(
+            &st,
+            &["logout", "claude-code", "--account", "max"],
+            move |c| {
+                c.record = std::sync::Arc::new(move |e: &derm_core::event::Event| {
+                    into.lock().unwrap().push(e.clone());
+                    Ok(())
+                });
+                change(c);
+            },
+        );
+        let kept = kept.lock().unwrap().clone();
+        assert_eq!(kept.len(), 1, "{} {}", r.out, r.err);
+        let d = &kept[0].detail;
+        let facts = serde_json::json!([d["exitCode"], d["hadFile"], d["fileAfter"]]);
+        (kept[0].summary.clone(), facts, r, ran.exists())
+    };
+    let deletes = "rm -f \"$file\"";
+    let as_is = |_: &mut Ctx<'_>| {};
+    // The logout fails, or derm's helper refuses and it never runs.
+    let refuses = script(&st.d.0, "refuses", "exit 126");
+    let (summary, facts, _, started) = logout(true, "exit 1", &as_is);
+    let (refused, facts_refused, _, never) = logout(true, deletes, &|c| {
+        c.helper = Ok(refuses.clone());
+    });
+    assert!(started && !never);
+    for (summary, facts) in [(summary, facts), (refused, facts_refused)] {
+        assert_eq!(
+            summary,
+            "claude-code's own logout as derm-max failed or was refused; the sign-in file is still there"
+        );
+        assert_eq!(facts, serde_json::json!([1, true, "yes"]));
+    }
+    // derm cannot look for the file: sudo gives no answer to the question.
+    let no_answer = script(&st.d.0, "no-answer", "exit 1");
+    let (summary, facts, r, _) = logout(true, deletes, &|c| c.sh = no_answer.clone());
+    assert_eq!(
+        summary,
+        "claude-code's own logout as derm-max exited 0; derm could not check for the sign-in file"
+    );
+    assert_eq!(facts, serde_json::json!([0, null, "unknown"]));
+    assert!(
+        r.out
+            .contains("(derm could not check for a sign-in file before it)"),
+        "{}",
+        r.out
+    );
+    // It ends well.
+    let (summary, facts, ..) = logout(true, deletes, &as_is);
+    assert_eq!(
+        summary,
+        "claude-code's own logout as derm-max exited 0; the sign-in file is gone"
+    );
+    assert_eq!(facts, serde_json::json!([0, true, "no"]));
+    let (summary, facts, ..) = logout(false, deletes, &as_is);
+    assert_eq!(
+        summary,
+        "claude-code's own logout as derm-max exited 0; there is no sign-in file"
+    );
+    assert_eq!(facts, serde_json::json!([0, false, "no"]));
+    // It exits 0 and deletes nothing.
+    let (summary, facts, ..) = logout(true, "", &as_is);
+    assert_eq!(
+        summary,
+        "claude-code's own logout as derm-max exited 0; the sign-in file is still there"
+    );
+    assert_eq!(facts, serde_json::json!([0, true, "yes"]));
+}
+
+/// Review SR-2: the line on the revoke says what was shown. That the logout
+/// reached the vendor, only after one that exited 0, with a sign-in file there
+/// before, a connection admitted to its sign-in host and none that failed.
+/// Never that a revoke was asked for: a connection that broke after it opened
+/// is not noted. Never that the sign-in was revoked: the tunnel passes the
+/// vendor's answer unread, and both logouts go on when the revoke fails, delete
+/// the file and exit 0 (Claude Code 2.1.322, "OAuth token revoke failed ...
+/// continuing with local logout"; Codex 0.167.2, `manager.rs:1079-1081`, review
+/// P2R-6; V by read). So it names the vendor's own list, where the person can
+/// look.
 #[test]
 fn sr_2_the_logout_claims_a_revoke_only_when_one_was_shown() {
-    let cc = harness::find("claude-code").unwrap();
-    let cx = harness::find("codex").unwrap();
-    let admitted = vec!["platform.claude.com:443".to_string()];
-    let good = super::revoke_line(cc, true, true, &admitted, &[]);
-    assert!(good.contains("revoked at the vendor"), "{good}");
-    for (ok, had, adm, failed) in [
-        (false, true, admitted.clone(), vec![]),
-        (true, false, admitted.clone(), vec![]),
-        (true, true, vec![], vec![]),
+    // What the person reads, and the record's `revokeAsked`.
+    let account = registry::Account {
+        slug: "max".into(),
+        name: "derm-max".into(),
+        uid: 61_001,
+        subscription: "Claude Max".into(),
+        home: "/var/lib/derm/agents/max".into(),
+    };
+    let logout = |harness, ok: bool, had: bool, admitted: &[String], failed: &[String]| {
+        let done = super::Logout {
+            account: &account,
+            harness,
+            code: u8::from(!ok),
+            had_file: if had {
+                super::Presence::Yes
+            } else {
+                super::Presence::No
+            },
+            after: super::Presence::No,
+            admitted: admitted.to_vec(),
+            failed: failed.to_vec(),
+        };
+        (done.line(), done.asked().is_ok())
+    };
+    for (id, host, vendor, asks, look) in [
         (
-            true,
-            true,
-            admitted.clone(),
-            vec!["platform.claude.com:443: refused".to_string()],
+            "claude-code",
+            "platform.claude.com",
+            "Anthropic",
+            "Claude Code's logout asks Anthropic to revoke the sign-in",
+            // Anthropic's page names a second place, for a sign-in that the
+            // first does not list.
+            &[
+                "https://claude.ai/settings/account",
+                "Settings > Claude Code",
+            ][..],
+        ),
+        (
+            "codex",
+            "auth.openai.com",
+            "OpenAI",
+            "Codex's logout asks OpenAI to revoke the sign-in",
+            &["ChatGPT's own settings", "may not show a Codex sign-in"][..],
         ),
     ] {
-        let l = super::revoke_line(cc, ok, had, &adm, &failed);
+        let h = harness::find(id).unwrap();
+        let admitted = vec![format!("{host}:443")];
+        let (l, asked) = logout(h, true, true, &admitted, &[]);
+        assert!(asked, "{l}");
         assert!(!l.contains("revoked at the vendor"), "{l}");
-        assert!(l.contains("no revoke was shown to reach Anthropic"), "{l}");
-        assert!(l.contains("claude.ai"), "{l}");
+        assert!(!l.contains("was asked for"), "{l}");
+        for says in [
+            &*format!(
+                "the logout reached {vendor}, and derm cannot see whether the revoke went through"
+            ),
+            asks,
+            "does not report a failed revoke",
+        ]
+        .iter()
+        .chain(look)
+        {
+            assert!(l.contains(says), "{says:?} in {l}");
+        }
+        for (ok, had, adm, failed) in [
+            (false, true, admitted.clone(), vec![]),
+            (true, false, admitted.clone(), vec![]),
+            (true, true, vec![], vec![]),
+            (
+                true,
+                true,
+                admitted.clone(),
+                vec![format!("{host}:443: refused")],
+            ),
+        ] {
+            let (l, asked) = logout(h, ok, had, &adm, &failed);
+            assert!(!asked, "{l}");
+            assert!(!l.contains("revoked at the vendor"), "{l}");
+            assert!(!l.contains("was asked for"), "{l}");
+            assert!(!l.contains("the logout reached"), "{l}");
+            assert!(
+                l.contains(&format!("no revoke was shown to reach {vendor}")),
+                "{l}"
+            );
+            assert!(look.iter().all(|x| l.contains(x)), "{l}");
+        }
     }
-    // S box test step 9 (V by run): after `derm agents logout codex`, OpenAI
-    // refused the kept refresh token as revoked; Codex 0.167.2's logout posts
-    // it to auth.openai.com/oauth/revoke first (`cli/src/login.rs:566-620`,
-    // `login/src/auth/manager.rs:1062-1086`, `revoke.rs:55-131`). Codex's
-    // line said a revoke on the same four conditions as Claude Code's.
-    // Review P2R-6: Codex logs a failed revoke and still deletes the file
-    // and exits 0 (`manager.rs:1079-1081`), so none of the four shows this
-    // revoke went through: the line says it was asked, and to sign out in
-    // ChatGPT's settings to be sure.
-    let cx_admitted = vec!["auth.openai.com:443".to_string()];
-    let x = super::revoke_line(cx, true, true, &cx_admitted, &[]);
-    assert!(!x.contains("revoked at the vendor"), "{x}");
-    assert!(
-        x.contains("asks OpenAI to revoke")
-            && x.contains("does not report a failed revoke")
-            && x.contains("ChatGPT's own settings"),
-        "{x}"
-    );
-    assert!(super::revoke_asked(cx, &x));
-    assert!(super::revoke_asked(cc, &good));
-    for (ok, had, adm, failed) in [
-        (false, true, cx_admitted.clone(), vec![]),
-        (true, false, cx_admitted.clone(), vec![]),
-        (true, true, vec![], vec![]),
+}
+
+/// Where the vendors list the person's sign-ins is told in the same words by
+/// the logout, the contract, the privacy page and the account's undo.
+#[test]
+fn the_vendors_lists_are_named_in_the_same_words_everywhere() {
+    for (file, text) in [
         (
-            true,
-            true,
-            cx_admitted.clone(),
-            vec!["auth.openai.com:443: refused".to_string()],
+            "contracts/events.md",
+            include_str!("../../../../contracts/events.md"),
+        ),
+        (
+            "docs/privacy.md",
+            include_str!("../../../../docs/privacy.md"),
+        ),
+        (
+            "uninstall-account.sh",
+            include_str!("../../../../packaging/linux/agent-user/uninstall-account.sh"),
         ),
     ] {
-        let l = super::revoke_line(cx, ok, had, &adm, &failed);
-        assert!(!l.contains("revoked at the vendor"), "{l}");
-        assert!(l.contains("no revoke was shown to reach OpenAI"), "{l}");
-        assert!(l.contains("ChatGPT's own settings"), "{l}");
+        // As a shell script writes a quote inside its own quotes.
+        let text = text.replace("\\\"", "\"");
+        for h in harness::ALL {
+            assert!(
+                text.contains(h.sessions),
+                "{file} does not say {:?}",
+                h.sessions
+            );
+        }
     }
 }
 

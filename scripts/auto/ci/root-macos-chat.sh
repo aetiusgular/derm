@@ -591,6 +591,30 @@ if [ -n "$held" ] && [ "$held" -ge 2500 ]; then ok "$T1D: the tunnel held the re
 [ "$(cat "$S/code-d-ask" 2>/dev/null)" = 0 ] && ok "$T1D: derm run: exit 0" || bad "$T1D: derm run: exit $(cat "$S/code-d-ask" 2>/dev/null)"
 # g2b-mac: end l-d
 
+# derm agents logout's record (contracts/events.md 7.7): the person's daemon
+# holds one, with the fields that the judge of the end eval's run needs
+# (g2b/judge_g2b.py, j5). The sign-in's file is a plant; the stand-in's mode
+# "logout" goes to the sign-in host by the logout's tunnel and deletes it. Not
+# in a block: g2b-exit.sh takes a file at that path for a live sign-in.
+echo "== derm agents logout's record"
+CRED="$H/signin/claude-code/.credentials.json"
+as "$A" /bin/sh -c 'umask 077; echo plant >"$1"' _ "$CRED" || bad "the plant for the logout"
+echo logout >"$S/lf-mode"
+tl="$(($(date +%s) * 1000))"
+(cd "$S/web" && as "$P" "$DERM_CI_DERM" agents logout claude-code --account "$SLUG" </dev/null >"$S/log/logout" 2>&1); code=$?
+rm -f "$S/lf-mode"
+as "$A" /bin/rm -f "$CRED"
+LO="$(DC tail "$RUN/daemon.sock" "$RUN/daemon.token" "agents-$SLUG" "$tl" 3 2>/dev/null | python3 -c 'import json,sys
+for l in sys.stdin:
+    try: e=json.loads(l).get("event") or {}
+    except ValueError: continue
+    if e.get("kind")=="signin.logout": print(e.get("source"), json.dumps(e.get("detail"), sort_keys=True))')"
+want="run {\"account\": \"$A\", \"admitted\": [\"platform.claude.com:443\"], \"exitCode\": 0, \"failed\": [], \"fileAfter\": \"no\", \"hadFile\": true, \"revokeAsked\": true, \"revoked\": null}"
+if [ "$code" = 0 ] && [ "$LO" = "$want" ]; then ok "derm agents logout: the person's daemon holds its one signin.logout record, with the fields judge_g2b.py's J5 needs"; else
+	bad "derm agents logout: exit $code, its signin.logout records: '$LO'"
+	tail -8 "$S/log/logout" | cut -c1-600 | sed 's/^/    /'
+fi
+
 # G2a item 5 (E5 (b); lane_2_e5b_research.md section 5): the cron and at
 # walls are read at every start. Each case breaks one wall as an upgrade, a
 # hand edit or a planted job would, requires the start to refuse naming it,

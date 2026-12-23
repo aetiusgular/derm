@@ -3216,6 +3216,9 @@ fn run_info_of(event: &Event, received: i64) -> Value {
         "fullAccessFlags": flags,
         // The agents' user the chat runs as (lane V), its name only.
         "agentUser": cut(event.detail.get("agentUser").and_then(|u| u.get("user")), 32),
+        // Its system, where `run.start` names one (macOS; C11 of
+        // `contracts/macos-accounts.md`), for `derm status`'s words.
+        "agentOs": cut(event.detail.pointer("/agentUser/os"), 16),
         // C33 (a): an account chat started with `--ungated`.
         "ungated": event.detail.pointer("/agentUser/ungatedByFlag") == Some(&Value::Bool(true)),
         // C38 (b): a program drives the chat.
@@ -3304,6 +3307,7 @@ fn run_info_restored(v: &Value) -> Value {
         "since": v.get("since").and_then(Value::as_i64),
         "fullAccessFlags": flags,
         "agentUser": cut("agentUser", 32),
+        "agentOs": cut("agentOs", 16),
         "ungated": v.get("ungated") == Some(&Value::Bool(true)),
         "driven": v.get("driven") == Some(&Value::Bool(true)),
     });

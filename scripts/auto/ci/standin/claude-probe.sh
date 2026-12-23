@@ -89,6 +89,16 @@ if [ "$(cat /private/tmp/derm-m15/lf-mode 2>/dev/null)" = hold ]; then
 	say "hold=over"
 	exit 0
 fi
+# derm agents logout's record (contracts/events.md 7.7): while root's mode file
+# says "logout", the stand-in does what Claude Code's logout does, and ends: one
+# connection to the sign-in host by the logout's own tunnel, then its store's
+# file deleted. The file is root-macos-chat.sh's plant and no sign-in, so
+# nothing is revoked at the vendor.
+if [ "$(cat /private/tmp/derm-m15/lf-mode 2>/dev/null)" = logout ]; then
+	say "logout route=$(curl -sS -m 15 -o /dev/null -w '%{http_code}' https://platform.claude.com/ 2>&1 | tr '\n' ' ')"
+	rm -f "$CLAUDE_SECURESTORAGE_CONFIG_DIR/.credentials.json"
+	exit 0
+fi
 # G2b stage 1, B2 (plan g2b_stage1_eval_plan.md 2.2; auto_M1.md's steps 3, 4,
 # 7, 8 and 11): while root's mode file says "m1rows", the stand-in tries what
 # those steps name, from inside a real account chat's profile, and ends.

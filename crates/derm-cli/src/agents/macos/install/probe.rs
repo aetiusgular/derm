@@ -1,6 +1,6 @@
-//! The probes of `derm agents check` and of each account chat's start
-//! (contract C4, Tony's CHK-3 (b)), run as the account by the root helper
-//! after it drops to the account (C5): TCP to a public IPv4 and IPv6
+//! The probes of `derm agents check` (contract C4, Tony's CHK-3 (b)), run as
+//! the account by derm's root copy after its drop (`run_as.rs`); no chat's
+//! start runs them. They are TCP to a public IPv4 and IPv6
 //! address on 443, UDP to a public address on a port other than 53 (an
 //! NTP query), and DNS to a public resolver over UDP and TCP. pf's anchor
 //! answers a blocked TCP connect with a reset and a blocked UDP send with
