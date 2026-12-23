@@ -28,7 +28,7 @@ use serde_json::Value;
 
 use super::{
     command, gates, hooks, in_env_file, is_home, is_on, members, no_hooks, no_text, Gate, Settings,
-    Sure, Taken,
+    Taken,
 };
 use crate::run::plan::Plan;
 use crate::watch::register::Registered;
@@ -227,12 +227,9 @@ pub(super) fn here(env: &Env) -> Option<Registered> {
         return None;
     }
     let and = "in a Qwen Code that you start here yourself, and derm run qwen-code holds it on";
-    if let Some(Taken { why, sure, .. }) = unmatched(env) {
-        let what = format!("{why}; derm run qwen-code does not start here");
-        return Some(match sure {
-            Sure::Is => Registered::No(what),
-            _ => Registered::Unknown(what),
-        });
+    if let Some(taken) = unmatched(env) {
+        let and = "; derm run qwen-code does not start here";
+        return Some(super::said(taken, and));
     }
     let settings = Settings::read(project_settings(cwd)).ok()?;
     let no = |line: String, what: &str| {

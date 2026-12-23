@@ -30,15 +30,14 @@
 //! with 0.39.1 in the commit of a new worktree (`--worktree`) and in a folder that the line
 //! adds (`--add-dir`).
 
-use std::collections::HashSet;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 
 use serde_json::{Map, Value};
 
 use super::{
-    above, command, entries, gates, hooks, in_place, is_home, is_on, members, no_hooks, worktrees,
-    Gate, Settings, Sure, Taken,
+    above, command, gates, hooks, in_place, is_home, is_on, members, name_settings, no_hooks,
+    notes, typed, unescaped, worktrees, Gate, Settings, Sure, Taken, SETTINGS,
 };
 use crate::run::plan::Plan;
 use crate::watch::register::Registered;
@@ -48,7 +47,6 @@ use crate::watch::status::Env;
 /// version takes in small letters too.
 const SIMPLE: [&str; 2] = ["OPENCLAUDE_SIMPLE", "CLAUDE_CODE_SIMPLE"];
 
-const FLAG: &str = "--settings";
 /// Before a tool call.
 const EVENT: &str = "PreToolUse";
 
@@ -78,7 +76,7 @@ impl Yours {
         let Some(own) = Settings::read(dir.join("settings.json"))? else {
             return Ok(None);
         };
-        let more = match typed(words, FLAG).map(str::trim) {
+        let more = match typed(words, SETTINGS).next().map(str::trim) {
             None => Value::Object(Map::new()),
             Some(text) if text.starts_with('{') && text.ends_with('}') => {
                 serde_json::from_str(text).map_err(|_| Taken {
@@ -97,6 +95,7 @@ impl Yours {
         };
         let gates = gates(&own.json, "openclaude");
         let leaves_yours_out = typed(words, "--setting-sources")
+            .next()
             .is_some_and(|sources| !sources.split(',').any(|s| s.trim() == "user"));
         let is_off = leaves_yours_out
             || words.iter().any(|w| w == "--bare")
@@ -121,19 +120,6 @@ impl Yours {
         let chat = chat.map(|id| format!("-chat {id}"));
         drawn.map(String::from).chain(chat).collect()
     }
-}
-
-/// What your words give `flag`: the first counts.
-fn typed<'a>(words: &'a [String], flag: &str) -> Option<&'a str> {
-    let mut words = words.iter().map(String::as_str).take_while(|w| *w != "--");
-    while let Some(word) = words.next() {
-        match word.strip_prefix(flag) {
-            Some("") => return words.next(),
-            Some(value) if value.starts_with('=') => return Some(&value[1..]),
-            _ => {}
-        }
-    }
-    None
 }
 
 /// What in `settings` leaves out all hooks.
@@ -212,29 +198,6 @@ pub(super) fn files(words: &[String], env: &Env) -> Vec<PathBuf> {
     files
 }
 
-/// The Markdown files in `dirs` and below.
-fn notes(mut dirs: Vec<PathBuf>) -> Vec<PathBuf> {
-    let mut files = Vec::new();
-    let mut seen = HashSet::new();
-    while let Some(dir) = dirs.pop() {
-        // A link may lead back to it.
-        if !dir.canonicalize().is_ok_and(|real| seen.insert(real)) {
-            continue;
-        }
-        for path in entries(&dir) {
-            let is_markdown = path
-                .extension()
-                .is_some_and(|e| e.eq_ignore_ascii_case("md"));
-            match std::fs::metadata(&path) {
-                Ok(meta) if meta.is_dir() => dirs.push(path),
-                Ok(meta) if meta.is_file() && is_markdown => files.push(path),
-                _ => {}
-            }
-        }
-    }
-    files
-}
-
 /// The hook of the project's whose condition OpenClaude cannot match, or that has one of
 /// `names` in its command: a program that a chat ran has put that one there.
 fn in_the_files(words: &[String], env: &Env, names: &[String]) -> Option<Taken> {
@@ -272,36 +235,6 @@ fn in_the_files(words: &[String], env: &Env, names: &[String]) -> Option<Taken> 
         let what = format!("{at} has a hook with a condition too long to match");
         Some(no_hooks(what, "OpenClaude", "take it out"))
     })
-}
-
-/// `text` with what a `\` stands for in YAML's double quotes, as far as a name can have
-/// it: a character by its number, and a line that goes on.
-fn unescaped(text: &str) -> String {
-    let mut out = String::new();
-    let mut rest = text;
-    while let Some((before, after)) = rest.split_once('\\') {
-        out.push_str(before);
-        let digits = match after.chars().next() {
-            Some('x') => 2,
-            Some('u') => 4,
-            Some('U') => 8,
-            Some('\n') => {
-                rest = after.trim_start();
-                continue;
-            }
-            Some(c) => {
-                out.push(' ');
-                rest = &after[c.len_utf8()..];
-                continue;
-            }
-            None => return out,
-        };
-        let number = after.get(1..1 + digits);
-        let c = number.and_then(|n| char::from_u32(u32::from_str_radix(n, 16).ok()?));
-        out.push(c.unwrap_or(' '));
-        rest = after.get(1 + digits..).unwrap_or_default();
-    }
-    out + rest
 }
 
 /// What stands between the two lines of `---` at the top of the Markdown `file`, where its
@@ -361,21 +294,7 @@ pub(super) fn hold(
     }
 
     // OpenClaude goes by the first that its line names, and hands on the last.
-    let at = crate::run::tap::harness_args_start(plan);
-    let mut words = plan.args.split_off(at).into_iter();
-    plan.args.push(format!("{FLAG}={}", file.display()));
-    while let Some(word) = words.next() {
-        if word == "--" {
-            plan.args.push(word);
-            break;
-        }
-        if word == FLAG {
-            words.next();
-        } else if !word.starts_with("--settings=") {
-            plan.args.push(word);
-        }
-    }
-    plan.args.extend(words);
+    name_settings(plan, file);
     Ok(Some((settings.into(), say)))
 }
 

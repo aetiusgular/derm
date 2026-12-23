@@ -17,8 +17,8 @@ use std::path::{Path, PathBuf};
 use serde_json::Value;
 
 use super::{
-    above, command, hooks, in_env_file, in_place, is_home, members, no_hooks, no_text, worktrees,
-    Settings, Sure, Taken,
+    above, hooks, in_env_file, is_home, members, no_hooks, no_text, stands_in, worktrees, Settings,
+    Sure, Taken,
 };
 use crate::watch::register::Registered;
 use crate::watch::status::Env;
@@ -57,7 +57,7 @@ fn in_the_file(file: PathBuf, env: &Env) -> Option<Taken> {
         let what = format!("{at} has a hook with a matcher that is no text");
         return Some(no_hooks(what, "Gemini CLI", "correct it"));
     }
-    stands_in(&settings, &gates(&home(env)?))
+    stands_in(&settings, EVENT, &gates(&home(env)?), can_be)
 }
 
 /// The files of the project that can take derm's gate away in a chat with `words`.
@@ -78,17 +78,6 @@ pub(super) fn files(words: &[String], env: &Env) -> Vec<PathBuf> {
 /// The settings of the project in `cwd`.
 fn project_settings(cwd: &Path) -> PathBuf {
     cwd.join(".gemini/settings.json")
-}
-
-/// A hook of the project's that Gemini CLI can run in place of one of `gates`.
-fn stands_in(settings: &Settings, gates: &[Value]) -> Option<Taken> {
-    let derms: Vec<&str> = gates.iter().filter_map(command).collect();
-    let mut others = before_a_tool(&settings.json).filter(|hook| !gates.contains(hook));
-    let copy = others.find_map(|hook| {
-        let text = command(hook)?;
-        derms.iter().any(|d| can_be(text, d)).then_some(text)
-    })?;
-    Some(in_place(&settings.at(&[EVENT, copy])))
 }
 
 /// Whether the command `text` can be `derms` once the values of variables are in, which a
@@ -174,12 +163,9 @@ pub(super) fn variables(env: &Env) -> Vec<(String, String)> {
 /// there yourself, once you trust the folder.
 pub(super) fn here(env: &Env) -> Option<Registered> {
     let and = "in a Gemini CLI that you start here yourself once you trust the folder";
-    if let Some(Taken { why, sure, .. }) = taken(&[], env) {
-        let what = format!("{why}, {and}; derm run gemini does not start with it");
-        return Some(match sure {
-            Sure::Is => Registered::No(what),
-            _ => Registered::Unknown(what),
-        });
+    if let Some(taken) = taken(&[], env) {
+        let and = format!(", {and}; derm run gemini does not start with it");
+        return Some(super::said(taken, &and));
     }
     let cwd = env.cwd.as_deref()?;
     if env.var(HOME).is_some() || !is_yours_on(env) {

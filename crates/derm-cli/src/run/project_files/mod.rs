@@ -12,6 +12,7 @@
 //! An agent account's chat goes by the line that derm gives it, and under sbx the kit
 //! registers the gate in the VM.
 
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
 use serde_json::{Map, Value};
@@ -147,6 +148,38 @@ pub fn hold(plan: &mut Plan, a: &Args, chat: &Chat) -> Result<Option<File>, Stri
     Ok(settings.map(|settings| (file, format!("{settings}\n"))))
 }
 
+/// What names settings on the line of an agent.
+const SETTINGS: &str = "--settings";
+
+/// What your words give `flag`, in their order.
+fn typed<'a>(words: &'a [String], flag: &'a str) -> impl Iterator<Item = &'a str> {
+    let ours = words.iter().take_while(|word| *word != "--").enumerate();
+    ours.filter_map(move |(n, word)| match word.strip_prefix(flag)? {
+        "" => words.get(n + 1).map(String::as_str),
+        value => value.strip_prefix('='),
+    })
+}
+
+/// Names the settings in `file` on the agent's line in `plan`, in place of those that you
+/// have named there.
+fn name_settings(plan: &mut Plan, file: &Path) {
+    let at = super::tap::harness_args_start(plan);
+    let mut words = plan.args.split_off(at).into_iter();
+    plan.args.push(format!("{SETTINGS}={}", file.display()));
+    while let Some(word) = words.next() {
+        if word == "--" {
+            plan.args.push(word);
+            break;
+        }
+        if word == SETTINGS {
+            words.next();
+        } else if !word.starts_with("--settings=") {
+            plan.args.push(word);
+        }
+    }
+    plan.args.extend(words);
+}
+
 /// The command of a hook that is `chat`'s alone: no file of a project can name the chat.
 fn gate_line(derm: Option<&str>, id: &str, chat: &Chat) -> Result<String, String> {
     let derm = derm.ok_or("derm's own path cannot be read")?;
@@ -180,9 +213,10 @@ pub fn here(id: &str, env: &Env) -> Option<Registered> {
     match id {
         "claude-code" => {
             use super::claude_gate::{check_plain, Stop};
-            match check_plain(home, env.var("CLAUDE_CONFIG_DIR"), cwd).err()? {
-                Stop::Off(why) => Some(Registered::No(why)),
-                Stop::Unread(why) => Some(Registered::Unknown(why)),
+            match check_plain(home, env.var("CLAUDE_CONFIG_DIR"), cwd) {
+                Err(Stop::Off(why)) => Some(Registered::No(why)),
+                Err(Stop::Unread(why)) => Some(Registered::Unknown(why)),
+                Ok(()) => None,
             }
         }
         "codex" => {
@@ -194,6 +228,25 @@ pub fn here(id: &str, env: &Env) -> Option<Registered> {
         "pi" => pi::here(env),
         "qwen-code" => qwen_code::here(env),
         _ => None,
+    }
+}
+
+/// What `taken` does to derm's gate in an agent that you start yourself, `and` what else
+/// there is to say of it.
+fn said(taken: Taken, and: &str) -> Registered {
+    let why = format!("{}{and}", taken.why);
+    match taken.sure {
+        Sure::Is => Registered::No(why),
+        _ => Registered::Unknown(why),
+    }
+}
+
+/// A file that derm cannot read, and `why`.
+fn unread(why: String, sure: Sure) -> Taken {
+    Taken {
+        why: format!("{why}, so derm cannot tell if it takes derm's gate away"),
+        fix: "fix it or move it",
+        sure,
     }
 }
 
@@ -209,11 +262,6 @@ impl Settings {
     /// comments in it, and a comma after the last item. `None` where there is none, or
     /// nothing in it.
     fn read(file: PathBuf) -> Result<Option<Settings>, Taken> {
-        let unread = |why: String, sure| Taken {
-            why: format!("{why}, so derm cannot tell if it takes derm's gate away"),
-            fix: "fix it or move it",
-            sure,
-        };
         let text = read(&file).map_err(|why| unread(why, Sure::May));
         let Some(text) = text? else {
             return Ok(None);
@@ -340,6 +388,36 @@ fn in_place(at: &str) -> Taken {
     }
 }
 
+/// Whether derm's gate for the agent `id` is among `hooks`.
+fn has_the_gate(hooks: &Value, id: &str) -> bool {
+    let hooks = hooks.to_string();
+    // The second is what an older derm wrote.
+    !derm_hook_runs(&hooks, id).is_empty() || hooks.contains("derm-hook.mjs")
+}
+
+/// A hook of the project's `settings` that the agent can run in place of one of `yours`:
+/// some agents run one of two hooks with the same command, by `same`, and take the
+/// project's, whatever else it says.
+fn stands_in(
+    settings: &Settings,
+    event: &str,
+    yours: &[Value],
+    same: fn(&str, &str) -> bool,
+) -> Option<Taken> {
+    let mut others = hooks(&settings.json, event)
+        .flat_map(members)
+        .filter(|h| !yours.contains(h));
+    let copy = others.find_map(|hook| {
+        let text = command(hook)?;
+        let args = hook.get("args");
+        let mut yours = yours.iter().filter(|y| y.get("args") == args);
+        yours
+            .any(|y| command(y).is_some_and(|derms| same(text, derms)))
+            .then_some(text)
+    })?;
+    Some(in_place(&settings.at(&[event, copy])))
+}
+
 /// What to say of a project whose settings have a hook for tool calls, those of `event`,
 /// in an `agent` that drops all answers where one is of a wrong form.
 fn beside(settings: &Settings, event: &str, agent: &str) -> Option<String> {
@@ -399,6 +477,59 @@ fn entries(dir: &Path) -> Vec<PathBuf> {
     entries.map(|entry| entry.path()).collect()
 }
 
+/// The Markdown files in `dirs` and below.
+fn notes(mut dirs: Vec<PathBuf>) -> Vec<PathBuf> {
+    let mut files = Vec::new();
+    let mut seen = HashSet::new();
+    while let Some(dir) = dirs.pop() {
+        // A link may lead back to it.
+        if !dir.canonicalize().is_ok_and(|real| seen.insert(real)) {
+            continue;
+        }
+        for path in entries(&dir) {
+            let is_markdown = path
+                .extension()
+                .is_some_and(|e| e.eq_ignore_ascii_case("md"));
+            match std::fs::metadata(&path) {
+                Ok(meta) if meta.is_dir() => dirs.push(path),
+                Ok(meta) if meta.is_file() && is_markdown => files.push(path),
+                _ => {}
+            }
+        }
+    }
+    files
+}
+
+/// `text` with what a `\` stands for in YAML's double quotes, as far as a name can have
+/// it: a character by its number, and a line that goes on.
+fn unescaped(text: &str) -> String {
+    let mut out = String::new();
+    let mut rest = text;
+    while let Some((before, after)) = rest.split_once('\\') {
+        out.push_str(before);
+        let digits = match after.chars().next() {
+            Some('x') => 2,
+            Some('u') => 4,
+            Some('U') => 8,
+            Some('\n') => {
+                rest = after.trim_start();
+                continue;
+            }
+            Some(c) => {
+                out.push(' ');
+                rest = &after[c.len_utf8()..];
+                continue;
+            }
+            None => return out,
+        };
+        let number = after.get(1..1 + digits);
+        let c = number.and_then(|n| char::from_u32(u32::from_str_radix(n, 16).ok()?));
+        out.push(c.unwrap_or(' '));
+        rest = after.get(1 + digits..).unwrap_or_default();
+    }
+    out + rest
+}
+
 /// Whether `dir` is your home, by whatever name.
 fn is_home(dir: &Path, env: &Env) -> bool {
     let home = env.home.as_deref().and_then(|h| h.canonicalize().ok());
@@ -407,16 +538,18 @@ fn is_home(dir: &Path, env: &Env) -> bool {
 
 /// Whether `command` runs derm's gate for the agent `id`.
 fn is_gate(command: &str, id: &str) -> bool {
-    // As a file has it.
-    let command = Value::from(command).to_string();
-    // The second is what an older derm wrote.
-    !derm_hook_runs(&command, id).is_empty() || command.contains("derm-hook.mjs")
+    has_the_gate(&command.into(), id)
 }
 
 /// What the environment file `file` sets `name` to, as dotenv reads one.
 fn in_env_file(file: &Path, name: &str) -> Option<String> {
+    env_line(file, name).map(|(_, value)| value)
+}
+
+/// The number of the line in `file` that does so, and the value.
+fn env_line(file: &Path, name: &str) -> Option<(usize, String)> {
     let text = read(file).ok()??;
-    let mut values = text.lines().filter_map(|line| {
+    let lines = text.lines().enumerate().filter_map(|(n, line)| {
         let line = line.trim_start();
         let named = line
             .strip_prefix("export")
@@ -424,9 +557,9 @@ fn in_env_file(file: &Path, name: &str) -> Option<String> {
         let (key, value) = named.unwrap_or(line).split_once(['=', ':'])?;
         let value = value.split(" #").next().unwrap_or_default().trim();
         let value = value.trim_matches(['"', '\'', '`']).to_string();
-        (key.trim() == name).then_some(value)
+        (key.trim() == name).then_some((n + 1, value))
     });
-    values.next_back()
+    lines.last()
 }
 
 /// What the agents take as a yes in a variable.
