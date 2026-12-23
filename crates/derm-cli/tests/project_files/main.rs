@@ -17,6 +17,7 @@ mod crush;
 mod droid;
 mod gemini;
 mod goose;
+mod mistral_vibe;
 mod oh_my_pi;
 mod openclaude;
 mod pi;
