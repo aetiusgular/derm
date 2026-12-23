@@ -36,7 +36,7 @@ HERE = Path(__file__).resolve().parent
 G2B = HERE / "g2b"
 sys.path[:0] = [str(G2B), str(HERE.parent / "mac")]
 import checks  # noqa: E402
-from test_mac_runner import MARKED_LS, MARKED_STAT  # noqa: E402
+from test_mac_runner import MARKED_LS, MARKED_STAT, MARKED_XATTR  # noqa: E402
 
 NEW = G2B / "g2b-new-checks"
 EXCLUDE = G2B / "g2b-exclude"
@@ -472,9 +472,10 @@ esac""",
     "ps": """case "$*" in *lstart*) exec /usr/bin/ps "$@" ;; esac
 sed "s/.* //" "$R/users"; cat "$R/ps" 2>/dev/null; true""",
     "sleep": "exec /bin/sleep 0.02",
-    # Apple's two readers of a deny file; $R/marks/<its name> says what is on it.
+    # Apple's readers of a deny file; $R/marks/<its name> says what is on it.
     "stat": MARKED_STAT.replace("@MARKS@", "$R/marks") + 'exec /usr/bin/stat "$@"',
     "ls": MARKED_LS.replace("@MARKS@", "$R/marks") + 'exec /bin/ls "$@"',
+    "xattr": MARKED_XATTR.replace("@MARKS@", "$R/marks"),
 }
 INSTALL = r"""#!/bin/sh
 slug=$2 derm=$6 L="$R/usr/local/lib/derm" E="$R/private/etc/derm"

@@ -54,11 +54,12 @@ elif [ -e "$p" ]; then echo "-rwxr-x$m 1 $u 0 64 Jan 1 00:00 $p"
 else exit 1; fi
 """
 
-# Apple's two readers of a deny file as deny_files calls them (file_cmds
-# stat/stat.c; ls/print.c printlong, printxattr, printacl): the file's own mode
-# and size, and what a file of its name in the folder @MARKS@ gives it, a line
-# each: "flag <name>", "bits <n>" (flags with no name), "owner <user>:<group>",
-# "attribute <name>", "access <entry>", or "refused".
+# Apple's readers of a deny file as deny_files calls them (file_cmds
+# stat/stat.c; ls/print.c printlong, printxattr, printacl; xattr/xattr.c): the
+# file's own mode and size, and what a file of its name in the folder @MARKS@
+# gives it, a line each: "flag <name>", "bits <n>" (flags with no name), "owner
+# <user>:<group>", "attribute <name>", "holds <hex> <name>" (an attribute's
+# value, else one x), "access <entry>", or "refused <reader>".
 MARKED_STAT = """[ "$1 $2" = "-f %Sp %Su:%Sg %z %f %Sf" ] && {
 m="@MARKS@/${3##*/}"; [ -e "$m" ] || m=/dev/null
 grep -q "^refused stat" "$m" && { echo "stat: $3: Operation not permitted" >&2; exit 1; }
@@ -83,6 +84,20 @@ sed -n "s/^attribute \\(.*\\)/	\\1	  11 /p" "$m"
 sed -n "s/^access / /p" "$m"
 exit
 }
+"""
+MARKED_XATTR = """[ "$1" = -px ] && [ $# = 3 ] && exec /usr/bin/perl -e '
+	my ($marks, $name, $file) = @ARGV;
+	my ($there, $hex) = (0, "78");
+	open(my $f, "<", $marks) or $file = "$file (no marks)";
+	while (<$f>) {
+		chomp;
+		die "xattr: [Errno 1] Operation not permitted: $file\\n" if $_ eq "refused xattr";
+		$there = 1 if $_ eq "attribute $name";
+		$hex = $1 if /^holds ([0-9A-F]*) (.*)$/s && $2 eq $name;
+	}
+	$there or die "xattr: $file: No such xattr: $name\\n";
+	my @b = $hex =~ /../g;
+	while (my @l = splice @b, 0, 16) { print map("$_ ", @l), "\\n" }' "@MARKS@/${3##*/}" "$2" "$3"
 """
 
 # df -Pk with this many KB free, and the edges of a floor of 23 GB: the KB, the
@@ -766,7 +781,7 @@ class DenyFiles(unittest.TestCase):
         self.f = self.d / "at/cron.deny"
         for n in ("at", "bin", "marks"):
             (self.d / n).mkdir()
-        for name, text in (("stat", MARKED_STAT), ("ls", MARKED_LS)):
+        for name, text in (("stat", MARKED_STAT), ("ls", MARKED_LS), ("xattr", MARKED_XATTR)):
             p = self.d / "bin" / name
             p.write_text("#!/bin/sh\n" + text.replace("@MARKS@", str(self.d / "marks")) + "exit 9\n")
             p.chmod(0o755)
@@ -800,21 +815,47 @@ class DenyFiles(unittest.TestCase):
 
     def test_each_fact_has_a_line(self):
         text = "Guest\nsecret-user\n"
-        out = self.lines(self.COMPRESSED + "flag uchg\nbits 64\n" + self.PROVENANCE + "attribute com.apple.quarantine\naccess 0: group:everyone deny write\n", text)
+        held = b"0083;secret-value;" + bytes(range(40))
+        out = self.lines(self.COMPRESSED + "flag uchg\nbits 64\n" + self.PROVENANCE + self.quarantine(held) + "access 0: group:everyone deny write\n", text)
         sha = hashlib.sha256(text.encode()).hexdigest()
         self.assertEqual(out.replace(str(self.f), "F").splitlines(), [
             f"F -rw-r--r-- root:wheel 18 bytes, flags 66, sha256 {sha}",
             "F access 0: group:everyone deny write",
             "F attribute com.apple.provenance",
-            "F attribute com.apple.quarantine",
+            f"F attribute com.apple.quarantine 58 bytes, sha256 {hashlib.sha256(held).hexdigest()}",
             "F flag compressed",
             "F flag uchg",
         ])
-        # No line of the file, and no attribute's size or value.
-        self.assertNotIn("secret-user", out)
-        self.assertNotRegex(LIB.read_text(), r"xattr -[a-z]*[pl]")
+        # No line of the file, and nothing an attribute holds.
+        self.assertNotRegex(out, "secret|" + held.hex())
         self.assertEqual(self.lines(text="").count("\n"), 1)
         self.assertEqual(self.lines(text=None), f"{self.f} absent\n")
+
+    def quarantine(self, held):
+        return f"attribute com.apple.quarantine\nholds {held.hex().upper()} com.apple.quarantine\n"
+
+    def test_an_attribute_counts_by_its_size_and_its_bytes_too(self):
+        """Review of the by-hand path, low 1: by name alone, a value that went
+        from 57 to 91 bytes was the same."""
+        was = self.quarantine(b"q" * 57)
+        self.assertEqual(self.same(self.lines(was), self.lines(was)), (True, []))
+        for held in (b"q" * 91, b"q" * 56 + b"r", b"", b"q" * 57 + b"\n"):
+            for own in ("", self.PROVENANCE):
+                with self.subTest(held=held, own=own):
+                    same, said = self.same(self.lines(was), self.lines(own + self.quarantine(held)))
+                    self.assertFalse(same, said)
+                    self.assertEqual([x for x in said if x.startswith("diff ")], [
+                        f"diff {way} F attribute com.apple.quarantine {len(v)} bytes, sha256 {hashlib.sha256(v).hexdigest()}"
+                        for way, v in (("<", b"q" * 57), (">", held))
+                    ])
+        # The one that is let off is let off by its name: what it holds is not read.
+        a, b = (self.lines(self.PROVENANCE + f"holds {x} com.apple.provenance\n") for x in ("0102", "01020304"))
+        self.assertEqual(self.same(a, b), (True, []))
+        self.assertIn(" attribute com.apple.provenance\n", self.lines(self.PROVENANCE + "refused xattr\n"))
+        # Any other that cannot be read is never the same.
+        out = self.lines(was + "refused xattr\n")
+        self.assertIn(f"{self.f} attribute com.apple.quarantine not read\n", out)
+        self.assertEqual(self.same(out, out), (False, ["F attribute com.apple.quarantine not read"] * 2))
 
     def test_what_macos_itself_changes_is_a_note(self):
         for before, after, notes in (
@@ -909,6 +950,27 @@ class DenyFiles(unittest.TestCase):
         rc, _ = lib(f'same_lists "{self.d}/a" "{self.d}/none"')
         self.assertEqual(rc, 1)
 
+    def test_a_file_that_may_not_be_looked_up_is_not_absent(self):
+        """Low 2: refused before and after, it read "absent" twice, the same."""
+        self.f.write_text("Guest\n")
+        self.f.parent.chmod(0)
+        self.addCleanup(self.f.parent.chmod, 0o755)
+        out = self.read()
+        self.assertEqual(out, f"{self.f} not read\n")
+        self.assertEqual(self.same(out, out), (False, ["F not read"] * 2))
+        self.f.parent.chmod(0o755)
+        self.f.unlink()
+        self.assertEqual(self.read(), f"{self.f} absent\n")
+        # A link to nothing is there.
+        self.f.symlink_to(self.d / "none")
+        self.assertNotIn("absent", self.read())
+
+    def test_lists_with_nothing_in_them_are_never_the_same(self):
+        """Low 3: a list that could not be written is empty, and so is its pair."""
+        for a, b in (("", ""), ("\n", "\n"), ("", "x\n"), ("x\n", "")):
+            with self.subTest(a=a, b=b):
+                self.assertEqual(self.same(a, b), (False, ["diff: a list is empty"]))
+
     def test_every_other_line_of_a_list_counts(self):
         a = "== users\nroot 0\nann 501\n== pf\nStatus: Disabled\n"
         self.assertEqual(self.same(a, a), (True, []))
@@ -916,19 +978,17 @@ class DenyFiles(unittest.TestCase):
         self.assertEqual(self.same(a, a + "\n"), (False, ["diff > "]))
 
     def test_every_compare_of_the_two_files_has_this_rule(self):
-        # A copy of the two functions is their code, whatever its comments say.
-        def code(text, name):
-            body = re.search(rf"(?ms)^{name}\(\) \{{.*?^\}}$", text)
-            return body and "\n".join(x for x in body.group(0).splitlines()[1:] if not x.lstrip().startswith("#"))
         ci = HERE.parent / "ci"
         for f in ci.rglob("*.sh"):
-            for name in ("deny_files", "same_lists"):
-                self.assertIn(code(f.read_text(), name), (None, code(LIB.read_text(), name)), f"{f.name}: {name}")
-        for f in (HERE / "steps/g2a-bridge", ci / "g2b-exit.sh"):
+            self.assertNotRegex(f.read_text(), r"(?m)^\s*(function +)?(deny_files|same_lists)\b *(\(\)|\{)", f"{f.name} has a rule of its own")
+        for f in (HERE / "steps/g2a-bridge", ci / "g2b-exit.sh", ci / "root-macos.sh"):
             text = f.read_text()
-            self.assertIn("deny_files ", text, f.name)
-            self.assertIn("if same_lists " if f.name == "g2b-exit.sh" else "same_lists ", text, f.name)
-            self.assertNotRegex(text, r"compressed|provenance", f.name)
+            self.assertRegex(text, r'(?m)^\. "[^\n]*lib/inventory\.sh"', f.name)
+            for name in ("deny_files", "same_lists"):
+                self.assertRegex(text, rf"(?m)^[^#\n]*\b{name} ", f.name)
+            # Only the CI script that tries the rule out names the two things.
+            if f.name != "root-macos.sh":
+                self.assertNotRegex(text, r"compressed|provenance", f.name)
 
 
 class Block(unittest.TestCase):
@@ -1952,6 +2012,7 @@ class Bridge(unittest.TestCase):
         self.marks.mkdir()
         fakes = {
             "ls": FAKE_LS.replace("\n", "\n" + MARKED_LS.replace("@MARKS@", str(self.marks)), 1),
+            "xattr": "#!/bin/sh\n" + MARKED_XATTR.replace("@MARKS@", str(self.marks)),
             "csrutil": '#!/bin/sh\nprintf "%s\\n" "${FAKE_SIP-System Integrity Protection status: enabled.}"\n',
             "curl": (
                 "#!/bin/sh\n"
@@ -2359,6 +2420,31 @@ facts: exit 0
         self.assertEqual(
             res.splitlines()[-1],
             "g2a-bridge: end: PASS (tests 6 to 12: PASS, 7 passed, 0 failed, exit 0; inventory: equal)",
+        )
+
+    def test_inventories_that_could_not_be_written_down_are_not_equal(self):
+        """Low 3 of the by-hand path's review: with every write failing, two
+        inventories that differ were the same, two empty files."""
+        run = (
+            'w=$(cd "$(dirname "$0")/../../../.." && pwd)\n'
+            'for f in i.a i.b; do : >"$w/$f" && chmod 0444 "$w/$f"; done\n'
+            + self.marked("flag uchg\\n", "")
+        )
+        z, size, sha = bridge_bundle(self.d, run=run)
+        self.write_pin(size, sha)
+        rc, out = self.run_step(FAKE_ZIP=z)
+        res = self.result.read_text()
+        self.assertEqual(rc, 1, res)
+        self.assertTrue(res.splitlines()[-1].endswith("; inventory: NOT equal)"), res)
+
+    def test_tests_that_end_well_with_no_counts_are_a_fail(self):
+        z, size, sha = bridge_bundle(self.d, run="exit 0\n")
+        self.write_pin(size, sha)
+        rc, out = self.run_step(FAKE_ZIP=z)
+        self.assertEqual(rc, 1, out)
+        self.assertEqual(
+            self.result.read_text().splitlines()[-1],
+            "g2a-bridge: end: FAIL (tests 6 to 12: FAIL, they ended with no count of their checks, exit 0; inventory: equal)",
         )
 
     def test_any_other_change_to_a_deny_file_is_a_fail(self):

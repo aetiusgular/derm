@@ -29,7 +29,7 @@ import unittest
 from pathlib import Path
 
 # The runs a person starts by hand (by-hand.sh), by the same CI steps.
-from test_by_hand import BridgeStops, DaemonStart, Job, RunByHand, TurnsByHand  # noqa: F401
+from test_by_hand import BridgeStops, ByHandItself, DaemonStart, Job, RunByHand, TurnsByHand  # noqa: F401
 # G2b stage 1, B1: root-macos-chat.sh's checks, run by the same CI steps.
 from test_lf_seam import card, otel, record  # noqa: F401
 from test_lf_seam import Effects, Judge, LfModel, PolicyTurn, Script, Tail, ToolsTurn  # noqa: F401
@@ -886,6 +886,63 @@ class GateRecords(unittest.TestCase):
                 for records, sources in (((forged,), "otel"), ((ran,), "none"), ((), "none"), ((good, good), "adapter adapter"), ((good, forged), "adapter otel"),
                                          ((otel("toolu_ci_a"),), "none"), ((card("toolu_ci_a"),), "none")):
                     self.assertIn("BAD toolu_ci_a: not one gate record (source adapter) but: %s; " % sources, self.judged(script, *records))
+
+
+class AfterUndo(unittest.TestCase):
+    """G2a line 2: what the last account's undo must have taken out, asked once
+    it has ended (undo_took_all)."""
+
+    OK = "the undo took the accounts' cron and at lines and derm's SSH file out (line 2)"
+
+    def setUp(self):
+        t = tempfile.TemporaryDirectory()
+        self.addCleanup(t.cleanup)
+        self.d = Path(os.path.realpath(t.name))
+        self.cron, self.at, self.ssh = self.d / "cron.deny", self.d / "at.deny", self.d / "100-derm.conf"
+
+    def asked(self, cron="Guest\n", at=""):
+        for f, text in ((self.cron, cron), (self.at, at)):
+            f.unlink(missing_ok=True)
+            if text is not None:
+                f.write_text(text)
+        return self.ask()
+
+    def ask(self):
+        p = bash(f'A=derm-cim15 CRON="{self.d}" SSHD="{self.ssh}" PASSED=0 FAILED=0\nundo_took_all\necho "$PASSED $FAILED"\n')
+        self.assertEqual((p.returncode, p.stderr), (0, ""), p.stdout)
+        return p.stdout
+
+    def test_nothing_of_the_accounts_is_a_pass(self):
+        for cron, at in (("Guest\n", ""), (None, None), ("", ""), ("derm-cim15x\nxderm-cim15\n#derm-cim15\nderm-cim1\nderm-cim15 b\n", "derm-cim15bb\n")):
+            with self.subTest(cron=cron, at=at):
+                self.assertEqual(self.asked(cron, at), f"  pass: {self.OK}\n1 0\n")
+
+    def test_each_thing_that_is_left_is_a_fail_and_named(self):
+        def fail(*left):
+            return "  FAIL: after the undo derm's own is left in or at: " + " ".join(map(str, left)) + "\n0 1\n"
+        for name in ("derm-cim15", "derm-cim15b"):
+            with self.subTest(name):
+                self.assertEqual(self.asked(cron=f"Guest\n{name}\n"), fail(self.cron))
+                self.assertEqual(self.asked(at=f"{name}\nx\n"), fail(self.at))
+        self.ssh.write_text("DenyGroups derm-agents\n")
+        self.assertEqual(self.asked(), fail(self.ssh))
+        self.assertEqual(self.asked("derm-cim15\n", "derm-cim15b\n"), fail(self.cron, self.at, self.ssh))
+        self.ssh.unlink()
+        self.ssh.symlink_to(self.d / "none")
+        self.assertEqual(self.asked(), fail(self.ssh))
+
+    @unittest.skipIf(os.geteuid() == 0, "root reads any file")
+    def test_a_file_it_cannot_read_is_no_pass(self):
+        self.asked()
+        self.at.chmod(0)
+        self.assertEqual(self.ask(), f"  FAIL: after the undo derm's own is left in or at: {self.at} (not read)\n0 1\n")
+
+    def test_it_is_asked_once_after_both_undos(self):
+        t = SCRIPT.read_text()
+        self.assertEqual(len(re.findall(r"(?m)^undo_took_all$", t)), 1)
+        body = t[t.index("trap cleanup EXIT"):]
+        at = [body.index(x) for x in ('--account "${SLUG}b" --yes >"$S/undo-b.out"', '--account "$SLUG" --yes >"$S/undo.out"', "\nundo_took_all\n", "\ncounts\n")]
+        self.assertEqual(at, sorted(at))
 
 
 class Before(unittest.TestCase):
