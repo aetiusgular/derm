@@ -1834,6 +1834,10 @@ mod tests {
             vec![
                 ("JITI_FS_CACHE".to_string(), "false".to_string()),
                 ("NODE_DISABLE_COMPILE_CACHE".to_string(), "1".to_string()),
+                (
+                    "NODE_OPTIONS".to_string(),
+                    "--no-global-search-paths".to_string()
+                ),
                 // F4R-4 (red first): ws's optional native helpers off.
                 ("WS_NO_BUFFER_UTIL".to_string(), "1".to_string()),
                 ("WS_NO_UTF_8_VALIDATE".to_string(), "1".to_string())
