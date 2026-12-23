@@ -11,6 +11,7 @@ note's list of Mac-only checks (auto_G2a_P1b.md).
 """
 
 import ctypes
+import hashlib
 import os
 import pty
 import re
@@ -22,6 +23,7 @@ import sys
 import tempfile
 import time
 import unittest
+import zipfile
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -2475,6 +2477,62 @@ class Bridge(unittest.TestCase):
             "Full Disk Access of a launchd job with no grant, the step's check",
         ):
             self.assertIn(w, ci)
+
+    def of_by_hand_sh(self, words, *args):
+        """What one of by-hand.sh's functions prints."""
+        p = subprocess.run(
+            ["/bin/bash", "-c", '. "$1" && shift && ' + words, "_", str(HERE.parent / "ci/by-hand.sh"), *map(str, args)],
+            capture_output=True, text=True, timeout=60,
+        )
+        self.assertEqual((p.returncode, p.stderr), (0, ""), p.stdout)
+        return p.stdout
+
+    def test_d_ci_starts_the_whole_step_by_hand_with_its_own_bundle(self):
+        """scripts/auto/ci/by-hand.sh (ci.yml's job by-hand): two lines of the
+        installed step are changed, and past the fetch it is the step's own run
+        to its last line, by the pin of the bundle that was just built."""
+        was = BRIDGE.read_text().splitlines()
+        now = self.of_by_hand_sh('for_ci "$1" "$2"', BRIDGE, "/x/bin").splitlines()
+        self.assertEqual(len(was), len(now))
+        self.assertEqual(
+            [(a, b) for a, b in zip(was, now) if a != b],
+            [("PATH=/usr/bin:/bin:/usr/sbin:/sbin", "PATH=/x/bin:/usr/bin:/bin:/usr/sbin:/sbin"), ("sip_on() {", "sip_on() { return 0")],
+        )
+        self.by_hand()
+        # The bundle's tar, as ci.yml makes it.
+        bridge_bundle(self.d)
+        tar, z = self.d / "bridge-mac.tar", self.d / "a.zip"
+        self.assertIn('tar -cf bridge-mac.tar -C "$st" .\n', (HERE.parents[2] / ".github/workflows/ci.yml").read_text())
+        subprocess.run(["tar", "-cf", str(tar), "-C", str(self.d / "bundle"), "."], check=True, timeout=60)
+        with zipfile.ZipFile(z, "w") as zf:
+            zf.write(tar, "bridge-mac.tar")
+        data = z.read_bytes()
+        self.pin.write_text(self.of_by_hand_sh('pin_of "$1" "$2"', z, tar))
+        self.assertEqual(
+            self.pin.read_text(),
+            f"repo opone111/derm\ncommit {BRIDGE_COMMIT}\nartifact 1\nbytes {len(data)}\nsha256 {hashlib.sha256(data).hexdigest()}\n",
+        )
+        self.of_by_hand_sh('stand_in_curl "$1" "$2"', self.bin, z)
+        self.step.write_text(self.of_by_hand_sh('for_ci "$1" /x/bin', self.step))
+        # As at GitHub, no token is no fetch.
+        off = {"FAKE_AUID": "501", "FAKE_SIP": "System Integrity Protection status: disabled."}
+        rc, out = self.run_step(**off)
+        self.assertEqual(rc, 1, out)
+        self.assertIn("http 401", out)
+        self.assertIn("end: FAIL (the artifact could not be fetched)", out)
+        tok = self.etc / "g2a-bridge.read-token"
+        tok.write_text("ci_not_a_token\n")
+        tok.chmod(0o600)
+        rc, out = self.run_step(**off)
+        self.assertEqual(rc, 0, out)
+        self.assertIn("started by hand (audit user 501)", out)
+        self.assertIn("/repos/opone111/derm/actions/artifacts/1/zip: exit 0, http 200\n", out)
+        self.assertTrue(out.endswith("end: PASS (tests 6 to 12: PASS, 7 passed, 0 failed, exit 0; inventory: equal)\n"), out)
+        asked = (self.bin / "asked").read_text().splitlines()
+        self.assertEqual(len(asked), 2, asked)
+        for line in asked:
+            self.assertTrue(line.endswith("/repos/opone111/derm/actions/artifacts/1/zip"), line)
+            self.assertNotIn("ci_not_a_token", line)
 
     def test_the_result_step_says_when_there_is_none_or_a_run_is_going(self):
         p = subprocess.run(["/bin/sh", str(self.rstep)], capture_output=True, text=True, timeout=30, env={"PATH": "/usr/bin:/bin"})

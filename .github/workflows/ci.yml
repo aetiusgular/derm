@@ -592,6 +592,33 @@ jobs:
           done <arts
           rm -f h
           exit $rc
+  # The bundle as the Mac's person starts it: by hand, with sudo, its work in an
+  # audit session that the step opens for derm-runner (scripts/auto/ci/by-hand.sh
+  # says what of the Mac is not here). root-macos runs the same bundle in the
+  # job's own session, and there a line that only this session refuses stays
+  # green. A job of its own, about 25 minutes an image after root-macos: that
+  # one already takes over an hour, this one needs a machine that never held
+  # derm, and nothing it finds may keep the bundle from being made and pinned.
+  by-hand:
+    if: ${{ !cancelled() && github.event_name == 'push' }}
+    needs: root-macos
+    strategy:
+      fail-fast: false
+      matrix:
+        image: [macos-26, xcode-27]
+    runs-on: ${{ matrix.image }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: bridge-mac-${{ matrix.image }}
+      # G2a line 6: the installed step, from its first check to its last line.
+      - run: sudo DERM_ROOT_MACOS_TEST=1 scripts/auto/ci/by-hand.sh bridge bridge-mac.tar
+        timeout-minutes: 45
+      # G2b stage 1: g2b-mac.sh, the rehearsal of its turns, and its way out.
+      - run: sudo DERM_ROOT_MACOS_TEST=1 scripts/auto/ci/by-hand.sh g2b bridge-mac.tar
+        if: ${{ !cancelled() }}
+        timeout-minutes: 90
   node:
     runs-on: ubuntu-24.04
     steps:
