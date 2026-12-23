@@ -1880,7 +1880,9 @@ pub fn evaluate(policy: &PolicyFile, call: &Call) -> Decision {
         .copied()
         .filter(|r| {
             // `mcp__kb__drop_it`, as an agent writes `kb/drop_it`, is no name of step 3.
-            let as_shown = r.tool.starts_with("mcp_") || r.tool.contains("__");
+            // One with a `/` is a rule's own form, for a server `mcp_kb` too.
+            let as_shown =
+                !r.tool.contains('/') && (r.tool.starts_with("mcp_") || r.tool.contains("__"));
             let tool = if as_shown {
                 normalize_tool_name(&r.tool, &policy.servers)
             } else {
