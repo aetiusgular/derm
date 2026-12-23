@@ -23,6 +23,7 @@ use crate::connect::gate::{derm_hook_runs, valid_gate_name};
 use crate::watch::register::{read, strip_jsonc, Registered};
 use crate::watch::status::Env;
 
+mod claude_code;
 pub(crate) mod codex;
 mod command_code;
 mod copilot_cli;
@@ -252,10 +253,11 @@ pub fn here(id: &str, env: &Env) -> Option<Registered> {
     match id {
         "claude-code" => {
             use super::claude_gate::{check_plain, Stop};
+            let holds = "; derm run claude-code holds the gate on";
             match check_plain(home, env.var("CLAUDE_CONFIG_DIR"), cwd) {
                 Err(Stop::Off(why)) => Some(Registered::No(why)),
                 Err(Stop::Unread(why)) => Some(Registered::Unknown(why)),
-                Ok(()) => None,
+                Ok(()) => claude_code::taken(env).map(|taken| said(taken, holds)),
             }
         }
         "command-code" => stops(command_code::taken(env)).or_else(|| command_code::here(env)),

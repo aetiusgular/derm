@@ -1,0 +1,76 @@
+//! Claude Code with derm's gate in your own settings, as derm writes it on Windows: what
+//! `derm status` and `derm doctor` say of a project that has a hook which can run in place
+//! of derm's. The hook of `derm run` names its chat, and those of derm's plugin are apart
+//! from the project's.
+//!
+//! Of two hooks with one command Claude Code runs the last: the project's, and after that
+//! one in the front matter of the project's agent that is at work. Run with Claude Code
+//! 2.1.356.
+
+use std::path::PathBuf;
+
+use serde_json::{json, Value};
+
+use super::{
+    above, command, hooks, in_place, is_home, members, notes, read, stands_in, unescaped, Settings,
+    Taken,
+};
+use crate::watch::register::settings_gate;
+use crate::watch::status::Env;
+
+pub(super) fn taken(env: &Env) -> Option<Taken> {
+    let cwd = env.cwd.as_deref()?;
+    let dir = match env.var("CLAUDE_CONFIG_DIR") {
+        Some(dir) => PathBuf::from(dir),
+        None => env.home.as_deref()?.join(".claude"),
+    };
+    let own = Settings::read(dir.join("settings.json")).ok()??;
+    let gate = Value::from(settings_gate(&own.json)?);
+    // The settings of your home are your own.
+    if is_home(cwd, env) {
+        return None;
+    }
+    let args = json!(["hook", "claude-code", "pre"]);
+    let is_derms = |h: &&Value| h.get("command") == Some(&gate) && h.get("args") == Some(&args);
+    let yours = hooks(&own.json, "PreToolUse").flat_map(members);
+    let yours: Vec<Value> = yours.filter(is_derms).cloned().collect();
+    let mut files = ["settings.json", "settings.local.json"].iter();
+    let in_settings = files.find_map(
+        |name| match Settings::read(cwd.join(".claude").join(name)) {
+            Ok(settings) => stands_in(&settings?, "PreToolUse", &yours, |a, b| a == b),
+            Err(unread) => Some(unread),
+        },
+    );
+    in_settings.or_else(|| in_front_matter(env, &yours))
+}
+
+/// A hook in the front matter of one of the project's agents or commands that can run in
+/// place of one of `yours`.
+fn in_front_matter(env: &Env, yours: &[Value]) -> Option<Taken> {
+    // derm reads no YAML, which can write a text over several lines, in quotes and with
+    // `\`. The letters stand there in their order.
+    let letters = |text: &str| -> String {
+        let is_one = |c: &char| c.is_alphanumeric() || "/._".contains(*c);
+        text.chars().filter(is_one).collect()
+    };
+    let words = |hook: &Value| {
+        let args = hook.get("args").map(|a| letters(&a.to_string()));
+        Some([letters(command(hook)?), args.unwrap_or_default()])
+    };
+    let yours: Vec<[String; 2]> = yours.iter().filter_map(words).collect();
+    let places = above(env.cwd.as_deref()?, env);
+    let dirs = places.iter().flat_map(|dir| {
+        let own = dir.join(".claude");
+        ["agents", "commands"].map(|kind| own.join(kind))
+    });
+    notes(dirs.collect()).into_iter().find_map(|file| {
+        let text = read(&file).ok()??;
+        let forms = [letters(&text), letters(&unescaped(&text))];
+        let has = |form: &String| {
+            let mut yours = yours.iter();
+            yours.any(|words| words.iter().all(|w| form.contains(w)))
+        };
+        let at = file.display().to_string();
+        forms.iter().any(has).then(|| in_place(&at))
+    })
+}
