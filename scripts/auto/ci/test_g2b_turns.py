@@ -2244,11 +2244,18 @@ class Turns(test_g2b_mac.Run):
         # D3's approver waits 3 s, and knows the command's own file.
         self.assertRegex((self.d / "approver-args").read_text(), r"^g2b-d3-1-\d+ 3 300$")
 
+    def from_its_first_turn(self, text):
+        """turns.sh with its time counted from the first turn. How long the way
+        there takes is the machine's, and may be more than a test's limit."""
+        at = 'STOPPED=""\nfor t in '
+        self.assertEqual(text.count(at), 1)
+        return text.replace(at, 'STOPPED="" BEGAN=$SECONDS\nfor t in ')
+
     def test_the_part_has_an_end_of_its_own(self):
         t = self.ci / "g2b/turns.sh"
         was = t.read_text()
         self.assertEqual(was.count("PART_LIMIT=900"), 1)
-        t.write_text(was.replace("PART_LIMIT=900", "PART_LIMIT=2"))
+        t.write_text(self.from_its_first_turn(was).replace("PART_LIMIT=900", "PART_LIMIT=2"))
         self.does("hang")
         out = self.turns(code=1)
         self.assertEqual(self.ledger(), ["D1 1"])
@@ -2805,7 +2812,7 @@ class Turns(test_g2b_mac.Run):
         t = self.ci / "g2b/turns.sh"
         was = t.read_text()
         self.assertEqual(was.count("REAL_PART_LIMIT=3600"), 1)
-        t.write_text(was.replace("REAL_PART_LIMIT=3600", "REAL_PART_LIMIT=3").replace("PART_LIMIT=900", "PART_LIMIT=1"))
+        t.write_text(self.from_its_first_turn(was).replace("REAL_PART_LIMIT=3600", "REAL_PART_LIMIT=3").replace("PART_LIMIT=900", "PART_LIMIT=1"))
         self.as_the_macs_runner()
         self.does("hang")
         out = self.turns("real", code=1, SUDO_USER="derm-runner", DERM_CI_MODEL_URL="http://127.0.0.1:9")
