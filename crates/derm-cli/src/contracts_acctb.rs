@@ -773,8 +773,10 @@ fn b1_a_chats_profile_admits_loopback_outbound_only_to_its_own_ports() {
     // port per rule on 26.5.1 is I until M1 (the sibling's connect to
     // another chat's egress port, expect EPERM). srt's comments `:947-950`
     // and `:1113-1121` say the rule matches 127.0.0.1 and ::1, not
-    // `::ffff:127.0.0.1`: a dual-stack connect to the chat's own port is
-    // refused (I; M1 runs it), a breakage, not a hole.
+    // `::ffff:127.0.0.1`. By that address macOS 26.7.3 refuses the chat's own
+    // port and macOS 27.0.1 connects (V by run, M1 step 7, CI run
+    // 51228546160). Neither is a hole, since the port is open to the chat by
+    // 127.0.0.1; where it is refused, a dual-stack connect breaks.
     let w = vec![format!("{HOME}/projects/p1/home"), CHAT_DIR.to_string()];
     let d = vec![OTHER_CHAT_DIR.to_string()];
     let ours = [41011u16, 41012, 41013, 41014];
