@@ -23,6 +23,7 @@ use crate::watch::register::{read, strip_jsonc, Registered};
 use crate::watch::status::Env;
 
 pub(crate) mod codex;
+mod openclaude;
 pub(crate) mod pi;
 mod qwen_code;
 
@@ -62,6 +63,7 @@ pub fn refusal(a: &Args, cwd: &Path, acp: bool) -> Result<(), String> {
     env.cwd = Some(cwd.to_path_buf());
     let taken = match a.harness.id {
         "codex" => unread_config_of_codex(a, &env),
+        "openclaude" => openclaude::taken(&a.rest, &env, None),
         "pi" => pi::unread(&env),
         "qwen-code" => qwen_code::taken(&env),
         _ => None,
@@ -115,8 +117,15 @@ pub fn hold(plan: &mut Plan, a: &Args, chat: &Chat) -> Result<Option<File>, Stri
             let codex_home = super::own_driven::codex_home(env.var("CODEX_HOME"), chat.home);
             codex::hold(plan, &a.rest, &codex_home, &etc(), derm.as_deref()).map(String::from)
         }
+        // derm registers no gate in the two on Windows.
+        "openclaude" if !cfg!(windows) => {
+            let line = gate_line(derm.as_deref(), a.harness.id, chat)?;
+            let own = openclaude::hold(plan, &a.rest, &env, &file, &line);
+            let (own, say) = own.map_err(|taken| taken.why)?.unzip();
+            settings = own;
+            say
+        }
         "pi" => pi::hold(plan, &a.rest, &env),
-        // On Windows derm registers no gate there.
         "qwen-code" if !cfg!(windows) => {
             let line = gate_line(derm.as_deref(), a.harness.id, chat)?;
             settings = qwen_code::hold(plan, &env, &file, &line).map_err(|taken| taken.why)?;
@@ -173,6 +182,7 @@ pub fn here(id: &str, env: &Env) -> Option<Registered> {
             let codex_home = super::own_driven::codex_home(env.var("CODEX_HOME"), home);
             codex::here(cwd, &codex_home)
         }
+        "openclaude" => openclaude::here(env),
         "pi" => pi::here(env),
         "qwen-code" => qwen_code::here(env),
         _ => None,
@@ -313,6 +323,15 @@ fn hooks<'a>(settings: &'a Value, key: &str) -> impl Iterator<Item = &'a Value> 
     list.into_iter().flatten()
 }
 
+/// The hook of the project's at `at` is one that the agent can run in place of derm's.
+fn in_place(at: &str) -> Taken {
+    Taken {
+        why: format!("{at} has a hook that can run in place of derm's gate"),
+        fix: "take it out",
+        sure: Sure::Is,
+    }
+}
+
 /// What to say of a project whose settings have a hook for tool calls, those of `event`,
 /// in an `agent` that drops all answers where one is of a wrong form.
 fn beside(settings: &Settings, event: &str, agent: &str) -> Option<String> {
@@ -346,6 +365,30 @@ fn renew(id: &str, file: &Path) -> Registered {
         "derm's entry in {} is from an earlier release, and a project can bring one that takes its place in an agent that you start there yourself: derm connect {id} --gate --write renews it",
         file.display()
     ))
+}
+
+/// `cwd` and the folders above it, up to your home, and for a worktree the one of the
+/// repository that it belongs to.
+fn above(cwd: &Path, env: &Env) -> Vec<PathBuf> {
+    let above = cwd.ancestors().take_while(|dir| !is_home(dir, env));
+    let mut all: Vec<PathBuf> = above.map(Path::to_path_buf).collect();
+    if !all.is_empty() {
+        let git = crate::project::worktree_common(cwd);
+        all.extend(git.as_deref().and_then(Path::parent).map(Path::to_path_buf));
+    }
+    all
+}
+
+/// The worktrees that an agent has made in one of `dirs`, in its own folder there.
+fn worktrees(dirs: &[PathBuf], own: &str) -> Vec<PathBuf> {
+    let trees = dirs.iter().map(|dir| dir.join(own).join("worktrees"));
+    trees.flat_map(|dir| entries(&dir)).collect()
+}
+
+/// What is in the folder `dir`.
+fn entries(dir: &Path) -> Vec<PathBuf> {
+    let entries = std::fs::read_dir(dir).into_iter().flatten().flatten();
+    entries.map(|entry| entry.path()).collect()
 }
 
 /// Whether `dir` is your home, by whatever name.
