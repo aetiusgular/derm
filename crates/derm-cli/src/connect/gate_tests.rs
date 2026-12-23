@@ -280,9 +280,10 @@ fn claude_format_list_beside_orcas_entry_and_out_again() {
 }
 
 #[cfg(unix)]
-/// OpenClaude and Qwen Code run one of two hooks that are the same to them, and take the
-/// project's: OpenClaude goes by the command, Qwen Code by the name and the command. So
-/// derm's has the name drawn for you, and an entry from an earlier release gets it.
+/// Command Code, OpenClaude and Qwen Code run one of two hooks that are the same to them,
+/// and take the project's: Qwen Code goes by the name and the command, the other two by
+/// the command. So derm's has the name drawn for you, and an entry from an earlier release
+/// gets it.
 #[test]
 fn a_hook_that_a_project_can_have_too_takes_a_name_it_cannot_know() {
     let home = scratch("gate-drawn");
@@ -291,6 +292,7 @@ fn a_hook_that_a_project_can_have_too_takes_a_name_it_cannot_know() {
     for (agent, file, earlier) in [
         ("openclaude", ".openclaude/settings.json", ""),
         ("qwen-code", ".qwen/settings.json", r#""name": "derm", "#),
+        ("command-code", ".commandcode/settings.json", ""),
     ] {
         let file = home.join(file);
         fs::create_dir_all(file.parent().unwrap()).unwrap();
@@ -306,8 +308,8 @@ fn a_hook_that_a_project_can_have_too_takes_a_name_it_cannot_know() {
         let text = read(&file);
         assert_eq!(text.matches(" hook ").count(), 1, "{text}");
         let named = match agent {
-            "openclaude" => format!("{derm} hook openclaude pre # {name}\""),
-            _ => format!("\"name\": \"{name}\""),
+            "qwen-code" => format!("\"name\": \"{name}\""),
+            _ => format!("{derm} hook {agent} pre # {name}\""),
         };
         assert!(text.contains(&named), "{agent}: {text}");
         let r = go(&home, &[agent, "--gate", "--write"]);
@@ -317,7 +319,7 @@ fn a_hook_that_a_project_can_have_too_takes_a_name_it_cannot_know() {
         assert!(!read(&file).contains(" hook "), "{agent}: {}", read(&file));
         names.push(name);
     }
-    assert_eq!(names[0], names[1]);
+    assert!(names.iter().all(|name| *name == names[0]), "{names:?}");
 }
 
 #[cfg(unix)]
@@ -1961,11 +1963,12 @@ fn derm_hook_rows() -> Vec<gate::Agent> {
 }
 
 #[cfg(unix)]
-/// What a row's line has behind `derm hook <agent> pre`: in OpenClaude, which knows a hook
-/// by its command alone, the name drawn for you, which a shell takes for a comment.
+/// What a row's line has behind `derm hook <agent> pre`: in OpenClaude and Command Code,
+/// which know a hook by its command, the name drawn for you, which a shell takes for a
+/// comment.
 fn the_name(agent: &str) -> &'static str {
     match agent {
-        "openclaude" => " # {gatename}",
+        "openclaude" | "command-code" => " # {gatename}",
         _ => "",
     }
 }
