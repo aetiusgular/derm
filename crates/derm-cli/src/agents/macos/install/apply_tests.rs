@@ -3174,15 +3174,20 @@ impl UndoScript {
                 "dscl",
                 "case \"$2 $3\" in\n\
                  '-list /Users') echo root; ls @TOP@/users; exit ;;\n\
-                 '-read /Users/'*) n=${3##*/}; [ -f @TOP@/users/$n ] && \
-                 { echo RealName:; echo \" $(cat @TOP@/users/$n)\"; exit; } ;;\n\
+                 '-read /Users/'*) n=${3##*/}; [ -f @TOP@/users/$n ] && case $4 in\n\
+                 RealName) echo RealName:; echo \" $(cat @TOP@/users/$n)\"; exit ;;\n\
+                 *) echo \"$4: $(cat @TOP@/homes/$n 2>/dev/null || echo /Users/$n)\"; exit ;; esac ;;\n\
                  '-read /Groups/'*) [ -f @TOP@/group ] && { echo 'PrimaryGroupID: 601'; exit; } ;;\n\
                  esac\n\
                  echo '<dscl_cmd> DS Error: -14136 (eDSRecordNotFound)' >&2\nexit 56",
             ),
             ("shasum", "echo sums"),
             // derm's job and its pf rules, while these files are there.
-            ("launchctl", "[ -f @TOP@/loaded ]"),
+            (
+                "launchctl",
+                "[ -f @TOP@/loaded ] && exit\n\
+                 echo 'Could not find service \"x\" in domain for system' >&2\nexit 113",
+            ),
             ("pfctl", "cat @TOP@/pf-rules 2>/dev/null; echo 'No ALTQ support in kernel' >&2"),
         ] {
             let body = body.replace("@TOP@", &s.top.display().to_string());
@@ -3194,6 +3199,23 @@ impl UndoScript {
     /// A user of this Mac with that RealName.
     fn user(&self, name: &str, real: &str) {
         self.put(&format!("/users/{name}"), real);
+    }
+    /// The sudoers rule an install writes for `who`, any name at all, with the
+    /// helper by the path the copy of the script has.
+    fn rule(&self, who: &str) -> String {
+        let (_, text) = sudoers_rule("tony").unwrap();
+        text.replace("tony", who)
+            .replace("/usr/local/", &format!("{}/", self.shown("/usr/local")))
+    }
+    /// Everything an undo cleans, but the account and its group.
+    fn all_but_the_account(&self) {
+        self.leftovers();
+        self.put("/usr/lib/cron/tabs/derm-max", "* * * * * x\n");
+        self.put("/loaded", "");
+        self.put(PF_DAEMON_PLIST, "<plist/>\n");
+        self.put("/pf-rules", "block return out quick\n");
+        self.put("/private/etc/sudoers.d/derm-tony", &self.rule("tony"));
+        self.put("/private/var/lib/derm/agents/max/x", "");
     }
     fn at(&self, p: &str) -> std::path::PathBuf {
         self.top.join(p.trim_start_matches('/'))
@@ -3393,8 +3415,9 @@ fn g2a_2_the_way_out_takes_no_wall_from_an_account_that_may_be_there() {
     assert!(!said.contains("sudo sed") && !said.contains("sudo rm"));
 }
 
-/// Where derm's undo cleans, and what each thing left there alone gets: the
-/// one command that removes it, and no exit 0. With nothing left it says so.
+/// Where derm's undo cleans, and what each thing left there alone gets when it
+/// is surely derm's: the one command that removes it, and no exit 0. With
+/// nothing left it says so.
 #[cfg(unix)]
 #[test]
 fn g2a_2_each_thing_left_alone_is_named_with_its_command() {
@@ -3404,17 +3427,13 @@ fn g2a_2_each_thing_left_alone_is_named_with_its_command() {
     assert_eq!(code, Some(0), "{said}");
     assert!(said.contains("Nothing of derm's"), "{said}");
     assert_eq!(s.commands(&said), Vec::<String>::new(), "{said}");
-    let (_, rule) = sudoers_rule("tony").unwrap();
-    // The rule names the helper by the path the copy of the script has.
-    let rule = rule.replace("/usr/local/", &format!("{}/", s.shown("/usr/local")));
+    let rule = s.rule("tony");
     let sed = |f: &str| format!("sed -i '' '/^derm-max$/d' {f}");
     let rm = |f: &str| format!("rm {f}");
-    let tab = "/usr/lib/cron/tabs/derm-max";
     let new_cron = format!("{CRON_DENY}.derm-tmp");
     let new_at = format!("{AT_DENY}.derm-tmp");
     let sudoers = "/private/etc/sudoers.d/derm-tony";
     for (left, text, command) in [
-        (tab, "* * * * * x\n", rm(tab)),
         (CRON_DENY, "Guest\nderm-max\n", sed(CRON_DENY)),
         (AT_DENY, "derm-max\n", sed(AT_DENY)),
         (&*new_cron, "Guest\n", rm(&new_cron)),
@@ -3486,6 +3505,160 @@ fn g2a_2_an_account_without_its_group_goes_before_its_walls() {
     );
 }
 
+/// A sudoers file gets a command only when it is derm's own: its name a
+/// person's plain login name, its whole text the rule the install writes for
+/// that person. An admin's file that also names the helper would go whole, and
+/// a name is only printed in a command when no shell reads more in it.
+#[cfg(unix)]
+#[test]
+fn g2a_2_only_derms_own_sudoers_rule_gets_a_command() {
+    let dir = "/private/etc/sudoers.d/derm-";
+    let long = "a".repeat(33);
+    for (name, more, ours) in [
+        ("tony", "", true),
+        (&long[1..], "", true),
+        // An admin's own line in the same file, before or after.
+        ("tony", "tony ALL=(ALL) ALL\n", false),
+        ("tony", "# mine\n", false),
+        // A name no install writes, whatever its text says.
+        ("x;reboot", "", false),
+        ("x\n   sudo reboot", "", false),
+        ("Tony", "", false),
+        ("root", "", false),
+        ("-tony", "", false),
+        (&long[..], "", false),
+        ("tony.derm-new", "", false),
+    ] {
+        let s = UndoScript::new("sudoers");
+        let f = format!("{dir}{name}");
+        s.put(&f, &format!("{}{more}", s.rule(name)));
+        let (code, said) = s.run();
+        assert_eq!(code, Some(1), "{name:?}: {said}");
+        let want: Vec<String> = ours.then(|| format!("rm {f}")).into_iter().collect();
+        assert_eq!(s.commands(&said), want, "{name:?}: {said}");
+        assert!(said.contains("/private/etc/sudoers.d/derm-"), "{said}");
+    }
+    // Another person's rule under this name, and a link to derm's own.
+    let s = UndoScript::new("sudoers");
+    s.put(&format!("{dir}tony"), &s.rule("ann"));
+    s.put("/kept", &s.rule("bob"));
+    std::os::unix::fs::symlink(s.at("/kept"), s.at(&format!("{dir}bob"))).unwrap();
+    let (code, said) = s.run();
+    assert_eq!(code, Some(1), "{said}");
+    assert_eq!(s.commands(&said), Vec::<String>::new(), "{said}");
+    for who in ["tony", "bob"] {
+        assert!(said.contains(&format!("{dir}{who}")), "{who}: {said}");
+    }
+}
+
+/// A tool that could not be asked did not say "nothing": it is named, and there
+/// is no exit 0. launchd's and pf's own words for a thing that is not there are
+/// an answer, whatever `pfctl` exits with then (xnu-12377.121.6
+/// `bsd/net/pf_ioctl.c:2964`: `EINVAL`).
+#[cfg(unix)]
+#[test]
+fn g2a_2_a_tool_that_could_not_be_asked_is_not_nothing() {
+    let altq = "echo 'No ALTQ support in kernel' >&2\necho 'ALTQ related functions disabled' >&2\n";
+    let gone = "echo 'pfctl: DIOCGETRULES: Invalid argument' >&2\n";
+    for (tool, body, says) in [
+        ("launchctl", "echo 'Operation not permitted' >&2\nexit 1", "launchctl could not be asked"),
+        ("launchctl", "exit 5", "launchctl could not be asked"),
+        ("pfctl", "echo 'pfctl: /dev/pf: Permission denied' >&2\nexit 1", "pfctl could not be asked"),
+        ("pfctl", "echo 'pfctl: DIOCGETRULES: Operation not permitted' >&2", "pfctl could not be asked"),
+        ("pfctl", "exit 1", "pfctl could not be asked"),
+        (
+            "cat",
+            "case \"$1\" in */sudoers.d/*) echo 'cat: refused' >&2; exit 1 ;; esac\nexec /bin/cat \"$@\"",
+            "/private/etc/sudoers.d/derm-tony could not be read",
+        ),
+        (
+            "ls",
+            "case \"$*\" in */sudoers.d*) echo 'ls: refused' >&2; exit 1 ;; esac\nexec /bin/ls \"$@\"",
+            "/private/etc/sudoers.d could not be read",
+        ),
+    ] {
+        let s = UndoScript::new("asked");
+        if tool == "cat" {
+            s.put("/private/etc/sudoers.d/derm-tony", &s.rule("tony"));
+        } else {
+            s.put("/private/etc/sudoers.d/other", "x\n");
+        }
+        s.program(&format!("/stub/{tool}"), &format!("{altq}{body}"));
+        let (code, said) = s.run();
+        let shown = said.replace(&s.shown("")[..], "/");
+        assert_eq!(code, Some(1), "{body}: {said}");
+        assert!(shown.contains(says), "{body}: no {says:?} in {shown}");
+        assert_eq!(s.commands(&said), Vec::<String>::new(), "{body}: {said}");
+        assert!(!said.contains("Nothing of derm's"), "{body}: {said}");
+    }
+    for exit in ["exit 0", "exit 1"] {
+        let s = UndoScript::new("asked");
+        s.program("/stub/pfctl", &format!("{altq}{gone}{exit}"));
+        let (code, said) = s.run();
+        assert_eq!(code, Some(0), "{exit}: {said}");
+    }
+}
+
+/// While a user may be an agent account, no command takes a wall: derm's mark
+/// changed on the account that was asked for, on another one that still has an
+/// agent's home, or the name answered by a directory server alone.
+#[cfg(unix)]
+#[test]
+fn g2a_2_a_user_that_may_be_an_account_keeps_every_wall() {
+    type Case = (&'static str, fn(&UndoScript));
+    let cases: [Case; 3] = [
+        ("derm-max is a user", |s| s.user("derm-max", "Max")),
+        ("derm-pro may be an agent account", |s| {
+            s.user("derm-pro", "Pro");
+            s.put(
+                "/homes/derm-pro",
+                &s.shown("/private/var/lib/derm/agents/pro"),
+            );
+        }),
+        ("derm-max is a user", |s| {
+            s.program("/stub/id", "[ $# -gt 1 ] || echo 0")
+        }),
+    ];
+    for (says, make) in cases {
+        let s = UndoScript::new("may-be");
+        s.all_but_the_account();
+        make(&s);
+        let (code, said) = s.run();
+        assert_eq!(code, Some(1), "{says}: {said}");
+        assert!(said.contains(says), "{says}: {said}");
+        assert_eq!(s.commands(&said), Vec::<String>::new(), "{says}: {said}");
+    }
+}
+
+/// A name that is no user here may be one of a directory server that does not
+/// answer. Its crontab is named to look at first, with no command, and so is a
+/// deny line of any name but the one that was asked for.
+#[cfg(unix)]
+#[test]
+fn g2a_2_a_name_nobody_answers_for_is_not_called_gone() {
+    for name in ["derm-smith", "derm-max"] {
+        let s = UndoScript::new("unknown");
+        s.put(&format!("/usr/lib/cron/tabs/{name}"), "* * * * * x\n");
+        let (code, said) = s.run();
+        assert_eq!(code, Some(1), "{said}");
+        assert_eq!(s.commands(&said), Vec::<String>::new(), "{said}");
+        assert!(
+            said.contains(&format!("/usr/lib/cron/tabs/{name}")) && said.contains("Look at it"),
+            "{said}"
+        );
+    }
+    let s = UndoScript::new("unknown");
+    s.put(CRON_DENY, "derm-smith\nderm-max\n");
+    let (code, said) = s.run();
+    assert_eq!(code, Some(1), "{said}");
+    assert_eq!(
+        s.commands(&said),
+        [format!("sed -i '' '/^derm-max$/d' {CRON_DENY}")],
+        "{said}"
+    );
+    assert!(said.contains("--account smith"), "{said}");
+}
+
 /// What only looks like derm's: a user of such a name without derm's mark, its
 /// crontab, and another program's sudo rule. Nothing gets a command, and a
 /// deny line of that living user's is named and left, since it may be a wall.
@@ -3509,11 +3682,15 @@ fn g2a_2_what_is_not_derms_gets_no_command() {
     let (code, said) = s.run();
     assert_eq!(s.commands(&said), Vec::<String>::new(), "{said}");
     assert_eq!(code, Some(1), "{said}");
-    assert!(said.contains("derm-own"), "{said}");
+    let living = "names derm-own, a user of this Mac";
+    assert!(said.contains(living), "{said}");
     // A user is one that either source knows: `id` alone (a directory
     // server's), or the list alone (`id` did not answer).
     for (listed, id) in [
-        (false, "[ $# -gt 1 ] || { echo 0; exit; }\necho 900"),
+        (
+            false,
+            "[ $# -gt 1 ] || { echo 0; exit; }\n[ $2 = derm-own ] && echo 900",
+        ),
         (true, "[ $# -gt 1 ] || { echo 0; exit; }\nexit 1"),
     ] {
         let s = UndoScript::new("not-derms");
@@ -3526,6 +3703,9 @@ fn g2a_2_what_is_not_derms_gets_no_command() {
         let (code, said) = s.run();
         assert_eq!(s.commands(&said), Vec::<String>::new(), "{listed}: {said}");
         assert_eq!(code, Some(1), "{listed}: {said}");
+        // Neither its line nor its crontab is said to be nobody's.
+        assert!(said.contains(living), "{listed}: {said}");
+        assert!(!said.contains("/cron/tabs/"), "{listed}: {said}");
     }
 }
 
