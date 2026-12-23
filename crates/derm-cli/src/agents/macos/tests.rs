@@ -864,6 +864,18 @@ fn handwritten_logout_claims_no_revoke_that_was_not_shown() {
         "exited 0; the sign-in file is gone",
         "no connection reached platform.claude.com",
     );
+    // The tunnel also lets Claude Code reach api.anthropic.com, where its
+    // revoke does not go: a logout that reached only that host shows none.
+    no_revoke(
+        Rec {
+            dials: Some("api.anthropic.com"),
+            ..host()
+        },
+        json!({"account": "derm-work", "exitCode": 0, "hadFile": true, "fileAfter": "no",
+            "revoked": null, "revokeAsked": false, "admitted": ["api.anthropic.com:443"], "failed": []}),
+        "exited 0; the sign-in file is gone",
+        "no connection reached platform.claude.com",
+    );
     no_revoke(
         Rec {
             file: Some(false),

@@ -968,7 +968,9 @@ class Judged(Folder):
                 ("no file before", log(fileBefore=False), "not judged"), ("the logout failed", log(exit=1), "fail"), ("a file after", log(fileAfter=True), "fail"), ("a refused connect", log(tunnelRefused=1), "not judged"),
                 ("no record", log(record=None), "not judged"), ("no revoke asked for", rec(revokeAsked=False), "not judged"), ("nothing said of a revoke", rec(revokeAsked=None), "not judged"),
                 # A true in revoked, as derm 0.2.1 wrote it, is no word of one asked for.
-                ("revoked alone", rec(revoked=True, revokeAsked=False), "not judged"), ("a file nobody could look for", rec(hadFile=None), "not judged"), ("no connect", rec(admitted=[]), "not judged"), ("a failed connect", rec(failed=["platform.claude.com:443: x"]), "not judged"),
+                ("revoked alone", rec(revoked=True, revokeAsked=False), "not judged"), ("a file nobody could look for", rec(hadFile=None), "not judged"), ("no connect", rec(admitted=[]), "not judged"),
+                # The logout's tunnel lets this host through too, and the revoke does not go there, whatever the record says of one.
+                ("only the other host reached", rec(admitted=["api.anthropic.com:443"], revokeAsked=False), "not judged"), ("only the other host, and a revoke said", rec(admitted=["api.anthropic.com:443"]), "not judged"), ("a failed connect", rec(failed=["platform.claude.com:443: x"]), "not judged"),
                 ("another account", rec(account="derm-x"), "not judged"), ("no logout", lambda e: e.pop("logout"), "not judged"), ("no look", lambda e: e.pop("look"), "not judged"), ("still listed", lambda e: e.update(look="there"), "fail"),
                 ("an undo failed", lambda e: e["uninstall"][1].update(exit=1), "fail"), ("one undo", lambda e: e["uninstall"].pop(), "not judged"), ("an account twice", lambda e: e["uninstall"][0].update(account="cim15"), "not judged"),
                 ("pf changed", lambda e: e["compare"].update(pf="changed"), "fail"), ("pf not compared", lambda e: e["compare"].pop("pf"), "not judged"), ("a process", lambda e: e.update(processes=1), "fail"),
