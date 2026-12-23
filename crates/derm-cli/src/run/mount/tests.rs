@@ -1947,7 +1947,7 @@ fn r2_f3_the_cover_goes_before_the_tool_shells_folder() {
 
 /// A stand-in for derm as a tool entry's interpreter (F-2, C2-1): its
 /// first word is the entry's role, its second the entry's path.
-const STAND_IN: &[u8] = b"#!/bin/sh\ncase \"$1\" in *=prefix:*) shift 2; [ \"$#\" -eq 1 ] || exit 2; exec /bin/bash -c \"$1\";; esac\nshift 2\nexec /bin/bash \"$@\"\n";
+const STAND_IN: &[u8] = b"#!/bin/sh\nPATH=/usr/local/bin:/usr/bin:/bin\ncase \"$1\" in *=prefix:*) shift 2; [ \"$#\" -eq 1 ] || exit 2; exec /bin/bash -c \"$1\";; esac\nshift 2\nexec /bin/bash \"$@\"\n";
 
 /// P2B-2 (P2 box test, high): Claude Code 2.1.322 starts a stdio MCP server
 /// with the whole `CLAUDE_CODE_SHELL_PREFIX` as the program and the server's
@@ -1960,7 +1960,8 @@ const STAND_IN: &[u8] = b"#!/bin/sh\ncase \"$1\" in *=prefix:*) shift 2; [ \"$#\
 /// -c'", the box's error. This spawns the server the same way, from the
 /// variables derm sets and the files the layer binds, with a stand-in for
 /// `derm` that drops `landlock --tool <spec> --` and runs the rest (since
-/// F-2, the entry's role and path, [`STAND_IN`]).
+/// F-2, the entry's role and path, with root's folders on `PATH`, which the
+/// entry gives back to what it starts, [`STAND_IN`]).
 #[test]
 fn p2b_2_claude_codes_mcp_spawn_through_the_prefix_reaches_the_tool_shell() {
     let root = std::env::temp_dir().join(format!("p2b2-{}", std::process::id()));
