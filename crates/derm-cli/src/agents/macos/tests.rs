@@ -473,8 +473,10 @@ fn go(host: &mut Rec, terminal: bool, in_chat: Option<&str>, yes: bool, args: &[
     let mut out = Vec::new();
     let mut err = Vec::new();
     let mut c = Yes(yes);
+    let proxy = host.proxy.clone();
     let env = |k: &str| match k {
         "TERM" => Some("xterm-256color".to_string()),
+        "https_proxy" => proxy.clone(),
         _ => None,
     };
     let args: Vec<String> = args.iter().map(|s| s.to_string()).collect();
@@ -484,6 +486,7 @@ fn go(host: &mut Rec, terminal: bool, in_chat: Option<&str>, yes: bool, args: &[
             in_chat: in_chat.map(str::to_string),
             confirm: &mut c,
             env: &env,
+            record: std::sync::Arc::new(|_: &Event| Ok(())),
             host,
             out: &mut out,
             err: &mut err,
@@ -631,14 +634,12 @@ fn handwritten_a_failed_sign_in_says_so_and_still_removes_the_plan() {
         .any(|(k, v)| k == "CODEX_HOME" && v.ends_with("/signin/codex")));
 }
 
+/// contracts/events.md 7.7: a revoke is named only where "a file was there"
+/// and "the tunnel admitted the sign-in host", so this harness has the one and
+/// reaches the other.
 #[test]
 fn handwritten_logout_runs_the_harness_logout_and_names_the_revoke() {
-    let mut h = Rec {
-        accounts: vec![account("work")],
-        login_exit: Some(0),
-        present_exit: Some(3),
-        ..Default::default()
-    };
+    let mut h = signed_in("platform.claude.com");
     // No terminal needed for a sign-out.
     let o = go(
         &mut h,
@@ -648,7 +649,9 @@ fn handwritten_logout_runs_the_harness_logout_and_names_the_revoke() {
         &["logout", "claude-code", "--account", "work"],
     );
     assert_eq!(o.code, 0, "{}", o.err);
-    let (argv, _) = &h.ran[0];
+    // `hadFile` is asked first, then the logout runs.
+    assert_eq!(h.ran[0].0[4], signin::PRESENT_MODE);
+    let (argv, _) = &h.ran[1];
     assert_eq!(&argv[argv.len() - 2..], ["auth", "logout"]);
     // SI-1 F2 on macOS (red first): nor does the logout.
     assert_eq!(argv[argv.len() - 3], "--setting-sources=");

@@ -593,6 +593,7 @@ fn mac_run(ctx: &mut Ctx<'_>, args: &[String]) -> u8 {
         in_chat: ctx.in_chat.clone(),
         confirm: &mut *ctx.confirm,
         env: ctx.env,
+        record: ctx.record.clone(),
         host,
         out: &mut *ctx.out,
         err: &mut *ctx.err,
@@ -1716,51 +1717,18 @@ fn logout(ctx: &mut Ctx<'_>, args: &[String]) -> u8 {
     for why in &failed {
         let _ = writeln!(ctx.out, "the tunnel could not reach {why}");
     }
-    let line = revoke_line(h, code == 0, had_file, &t.admitted(), &failed);
-    let _ = writeln!(ctx.out, "{line}");
-    let after = present(ctx, &a, &file);
-    // S box test Look out for 17: the logout is recorded (source `run`,
-    // which no chat token may post), under the account's own id, not a
-    // chat's.
-    let slug = a.name.strip_prefix("derm-").unwrap_or(&a.name).to_string();
-    let event = derm_core::event::Event {
-        project: String::new(),
-        id: format!("logout-{}", uuid::Uuid::new_v4().simple()),
-        at: std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_or(0, |d| d.as_millis() as i64),
-        chat_id: format!("agents-{slug}"),
-        harness: h.id.to_string(),
-        source: derm_core::event::Source::Run,
-        kind: "signin.logout".into(),
-        summary: format!("{} signed out of {} with its own logout", a.name, h.id),
-        detail: serde_json::json!({
-            "account": a.name,
-            "exitCode": code,
-            "hadFile": had_file,
-            "fileAfter": match after {
-                Presence::Yes => "yes",
-                Presence::No => "no",
-                Presence::Unknown => "unknown",
-            },
-            // Review P2R-6: `revoked` only where the harness's logout fails
-            // when the revoke does (Claude Code's line); Codex's says the
-            // revoke was asked, which `revokeAsked` records.
-            "revoked": line.contains("revoked at the vendor"),
-            "revokeAsked": revoke_asked(h, &line),
-            "admitted": t.admitted(),
-            "failed": failed,
-        }),
-        pid: None,
-        approval_id: None,
+    let done = Logout {
+        account: &a,
+        harness: h,
+        code,
+        had_file,
+        after: present(ctx, &a, &file),
+        admitted: t.admitted(),
+        failed,
     };
-    if let Err(why) = (ctx.record)(&event) {
-        let _ = writeln!(
-            ctx.out,
-            "no record of this logout was kept in derm's activity log ({why})"
-        );
-    }
-    let _ = match after {
+    let _ = writeln!(ctx.out, "{}", done.line());
+    done.record(&ctx.record, ctx.out);
+    let _ = match done.after {
         Presence::Yes => writeln!(
             ctx.out,
             "{} still has {}'s sign-in file (~/{file}); the logout did not delete it",
@@ -1778,6 +1746,84 @@ fn logout(ctx: &mut Ctx<'_>, args: &[String]) -> u8 {
         ),
     };
     code
+}
+
+/// One `derm agents logout` that ran the harness's own logout, on Linux or
+/// macOS (`macos::cli`): what its record and its line on the revoke say.
+pub(crate) struct Logout<'a> {
+    pub account: &'a Account,
+    pub harness: &'a harness::SignIn,
+    /// derm's own exit code: 0 only where the harness's logout exited 0.
+    pub code: u8,
+    /// Whether the sign-in file was there before the logout, and after it.
+    pub had_file: bool,
+    pub after: Presence,
+    /// What the logout's tunnel reached, and what it could not
+    /// (`tunnel::Tunnel`).
+    pub admitted: Vec<String>,
+    pub failed: Vec<String>,
+}
+
+impl Logout<'_> {
+    /// What this logout did at the vendor ([`revoke_line`]).
+    pub(crate) fn line(&self) -> String {
+        revoke_line(
+            self.harness,
+            self.code == 0,
+            self.had_file,
+            &self.admitted,
+            &self.failed,
+        )
+    }
+
+    /// S box test Look out for 17: posts the logout's record to the daemon by
+    /// `post`, or says that none was kept.
+    pub(crate) fn record(&self, post: &Record, out: &mut dyn Write) {
+        if let Err(why) = post(&self.event()) {
+            let _ = writeln!(
+                out,
+                "no record of this logout was kept in derm's activity log ({why})"
+            );
+        }
+    }
+
+    /// `signin.logout` (contracts/events.md 7.7): source `run`, which no chat
+    /// token may post, under the account's own id, not a chat's.
+    fn event(&self) -> derm_core::event::Event {
+        let (a, h) = (self.account, self.harness);
+        let line = self.line();
+        derm_core::event::Event {
+            project: String::new(),
+            id: format!("logout-{}", uuid::Uuid::new_v4().simple()),
+            at: std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| d.as_millis() as i64),
+            chat_id: format!("agents-{}", a.slug),
+            harness: h.id.to_string(),
+            source: derm_core::event::Source::Run,
+            kind: "signin.logout".into(),
+            summary: format!("{} signed out of {} with its own logout", a.name, h.id),
+            detail: serde_json::json!({
+                "account": a.name,
+                "exitCode": self.code,
+                "hadFile": self.had_file,
+                "fileAfter": match self.after {
+                    Presence::Yes => "yes",
+                    Presence::No => "no",
+                    Presence::Unknown => "unknown",
+                },
+                // Review P2R-6: `revoked` only where the harness's logout
+                // fails when the revoke does (Claude Code's line); Codex's
+                // says the revoke was asked, which `revokeAsked` records.
+                "revoked": line.contains("revoked at the vendor"),
+                "revokeAsked": revoke_asked(h, &line),
+                "admitted": self.admitted,
+                "failed": self.failed,
+            }),
+            pid: None,
+            approval_id: None,
+        }
+    }
 }
 
 /// The words after a harness command's program.
