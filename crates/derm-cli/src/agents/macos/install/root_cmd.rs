@@ -44,6 +44,12 @@ pub(crate) fn undo_line(slug: &str) -> String {
     )
 }
 
+/// How macOS words a refusal to root, and what to do about one (M1-5).
+const REFUSED: &str = "Operation not permitted";
+const REFUSED_WHY: &str = "\"Operation not permitted\" to root is macOS refusing: the file is \
+     locked (ls -lO shows uchg or schg; sudo chflags nouchg,noschg <file> takes it off), or this \
+     terminal has no Full Disk Access (System Settings, Privacy & Security)";
+
 /// The registry's lock (fix 1a, review 1 L2): root's, 0600, beside C1 in
 /// the folder `install.sh` makes (step 1), held from the registry's read to
 /// its write and every step between, by install and uninstall alike.
@@ -674,10 +680,21 @@ fn uninstall_checked(host: &mut dyn Host, slug: &str, person: &str) -> Said {
         let n = done.failures.len();
         said.err
             .extend(done.failures.iter().map(|f| format!("derm agents: {f}")));
-        return said.fail(
-            1,
-            format!("{n} step(s) failed; {name} stays in the registry: run the undo again"),
-        );
+        if done.failures.iter().any(|f| f.contains(REFUSED)) {
+            said.err.push(format!("derm agents: {REFUSED_WHY}"));
+        }
+        // M1-5: the undo runs again only from derm's root copy and by the
+        // registry; both stay after every failure but their own removal's.
+        let needs = [root_derm(), agents_path(Os::MacOs).to_string()];
+        let why = if needs.iter().all(|p| host.lstat(p).is_some()) {
+            format!(
+                "{n} step(s) failed; {name} stays in the registry, and derm's root copy stays for the next run. Once what is named above is mended, this finishes: {}",
+                undo_line(slug)
+            )
+        } else {
+            format!("{n} step(s) failed, and derm's root copy or its registry is gone")
+        };
+        return said.fail(1, why);
     }
     if accounts.len() > 1 {
         let left: Vec<Account> = registry

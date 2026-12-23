@@ -309,26 +309,56 @@ const PFCTL: &str = "/sbin/pfctl";
 const RM: &str = "/bin/rm";
 const TEST: &str = "/bin/test";
 
+/// The registry's folder (contract C1), which holds what the undo checks
+/// itself by too.
+const REGISTRY_DIR: &str = "/private/etc/derm";
+
 /// A path the uninstaller may remove: plain (as `plain_path`) and at least
 /// three components deep, so no slip names `/`, `/private` or `/usr/local`.
 fn removable(path: &str) -> bool {
     plain_path(path) && path.split('/').skip(1).count() >= 3
 }
 
-/// The uninstaller's commands, in order, each an argv: per account its
-/// launchd domain booted out, then `sysadminctl -deleteUser <name> -secure`
-/// (which kills its processes and removes a home under `/Users` and its
-/// Public share point, V by run, B0 step 19; never `dscl`), then its home
-/// under `/private/var/lib` removed; then the group, the ACL entry, the
-/// LaunchDaemon booted out (so nothing loads the anchor again) and its
-/// plist removed, the pf anchor flushed and its `-E` reference released,
-/// the token file, the sudoers file and derm's root folders removed. Every
-/// removal is followed by a check that the path is gone (`test ! -e`, which
-/// exits 1 while it is there). The cron and `at` lines are not here: the
-/// uninstaller writes `deny_file_text(.., false)` back. A `bootout` of a
-/// domain or job that is not loaded fails ("No such process", B0 step 19's
-/// cleanup); the caller reads that as gone, not as a failed uninstall.
+/// The uninstaller's commands, each an argv, in the parts
+/// [`apply::run_uninstall`] runs them in (G2a line 2, M1-5).
+///
+/// **What is not here, and when it goes:** the accounts' crontabs, `at` jobs
+/// and deny lines, and the SSH file (contract C9), between `accounts` and
+/// `shared`. They are what macOS may refuse to change: the deny files are
+/// written by derm's own program, which macOS names by its path, so that is
+/// done while the program is there. A refusal then stops the undo with all
+/// that a second run needs still in place.
+pub(crate) struct UninstallParts {
+    /// Per account: its launchd domain booted out, then `sysadminctl
+    /// -deleteUser <name> -secure` (which kills its processes and removes a
+    /// home under `/Users` and its Public share point, V by run, B0 step 19;
+    /// never `dscl`), then its home under `/private/var/lib` removed.
+    pub accounts: Vec<Vec<String>>,
+    /// The group; the ACL entry; the LaunchDaemon booted out (so nothing
+    /// loads the anchor again) and its plist removed; the pf anchor flushed,
+    /// its `-E` reference released and the token file removed; the sudoers
+    /// rule, before the folder it names.
+    pub shared: Vec<Vec<String>>,
+    /// derm's root folders, each with its commands: the registry's next to
+    /// last and derm's own program's last, whatever order the spec names them
+    /// in, since a second run needs both.
+    pub roots: Vec<Vec<Vec<String>>>,
+}
+
+/// [`uninstall_parts`] in one list.
 pub(crate) fn uninstall_steps(spec: &UninstallSpec<'_>) -> Result<Vec<Vec<String>>, String> {
+    let mut p = uninstall_parts(spec)?;
+    p.accounts.append(&mut p.shared);
+    p.accounts.extend(p.roots.into_iter().flatten());
+    Ok(p.accounts)
+}
+
+/// The uninstaller's commands for `spec`, or why it removes nothing. Every
+/// removal is followed by a check that the path is gone (`test ! -e`, which
+/// exits 1 while it is there). A `bootout` of a domain or job that is not
+/// loaded fails ("No such process", B0 step 19's cleanup); the caller reads
+/// that as gone, not as a failed uninstall.
+pub(crate) fn uninstall_parts(spec: &UninstallSpec<'_>) -> Result<UninstallParts, String> {
     let argv = |a: &[&str]| -> Vec<String> { a.iter().map(|s| s.to_string()).collect() };
     let mut steps: Vec<Vec<String>> = Vec::new();
     let remove = |steps: &mut Vec<Vec<String>>, path: &str, dir: bool| {
@@ -418,6 +448,7 @@ pub(crate) fn uninstall_steps(spec: &UninstallSpec<'_>) -> Result<Vec<Vec<String
         steps.push(argv(&[SYSADMINCTL, "-deleteUser", name, "-secure"]));
         remove(&mut steps, home, true);
     }
+    let accounts = std::mem::take(&mut steps);
     // The group, after every account in it.
     steps.push(argv(&[DSEDITGROUP, "-o", "delete", spec.group]));
     // The second layer on the person's home, exactly the recorded entry.
@@ -441,10 +472,22 @@ pub(crate) fn uninstall_steps(spec: &UninstallSpec<'_>) -> Result<Vec<Vec<String
     // The sudoers rule names the helper under /usr/local/lib/derm: it goes
     // before the folders.
     remove(&mut steps, spec.sudoers_file, false);
-    for d in spec.root_dirs {
-        remove(&mut steps, d, true);
-    }
-    Ok(steps)
+    let shared = std::mem::take(&mut steps);
+    let last = [REGISTRY_DIR, apply::ROOT_LIB];
+    let mut dirs = spec.root_dirs.to_vec();
+    dirs.sort_by_key(|d| last.iter().position(|l| l == d).map_or(0, |i| i + 1));
+    let roots = dirs
+        .into_iter()
+        .map(|d| {
+            remove(&mut steps, d, true);
+            std::mem::take(&mut steps)
+        })
+        .collect();
+    Ok(UninstallParts {
+        accounts,
+        shared,
+        roots,
+    })
 }
 
 /// The LaunchDaemon's plist (contract C4): at load, as root, it loads

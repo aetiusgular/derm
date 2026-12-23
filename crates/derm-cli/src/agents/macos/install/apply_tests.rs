@@ -3152,6 +3152,27 @@ fn g2a_2_an_undo_whose_root_copy_is_gone_prints_the_way_out() {
     );
 }
 
+/// An undo killed between its last two folders leaves derm's program and the
+/// undo without the registry and the sums: run again, it changes nothing and
+/// prints the one command left.
+#[cfg(unix)]
+#[test]
+fn g2a_2_derms_own_folder_alone_gets_its_command() {
+    let s = UndoScript::new("alone");
+    s.program(ROOT_DERM, "echo ran >&2\nexit 1");
+    s.put("/usr/local/lib/derm/agent-user/uninstall.sh", "the undo\n");
+    let (code, said) = s.run();
+    assert_eq!(code, Some(1), "{said}");
+    let line = format!("sudo rm -fr {}", s.shown("/usr/local/lib/derm"));
+    let commands: Vec<&str> = said
+        .lines()
+        .map(str::trim)
+        .filter(|l| l.starts_with("sudo "))
+        .collect();
+    assert_eq!(commands, [line.as_str()], "{said}");
+    assert!(s.at(ROOT_DERM).exists());
+}
+
 /// While the group is there an account may be, and its walls with it: no
 /// command takes one away, and derm's root copy has to come back first.
 #[cfg(unix)]
@@ -3167,4 +3188,53 @@ fn g2a_2_the_way_out_takes_no_wall_from_an_account_that_may_be_there() {
         "{said}"
     );
     assert!(!said.contains("sudo sed") && !said.contains("sudo rm"));
+}
+
+/// As the installer (item 4 review L4, R2-L2): macOS's sudo keeps the
+/// person's `PATH` (rules case 380), so the undo, as root, runs nothing from
+/// it. None of the programs planted first on `PATH` runs, and the run ends at
+/// the system check.
+#[cfg(unix)]
+#[test]
+fn g2a_2_the_undo_runs_nothing_from_the_persons_path() {
+    // SAFETY: geteuid takes no arguments and cannot fail.
+    if cfg!(target_os = "macos") && unsafe { libc::geteuid() } == 0 {
+        return; // as root on macOS this would be a real undo
+    }
+    let s = UndoScript::new("path");
+    let ran = s.shown("/ran");
+    for (tool, says) in [
+        ("uname", "Darwin"),
+        ("id", "0"),
+        ("stat", "0 755"),
+        ("dscl", ""),
+        ("cat", ""),
+        ("grep", ""),
+        ("sed", ""),
+        ("sort", ""),
+    ] {
+        s.program(
+            &format!("/planted/{tool}"),
+            &format!("echo {tool} >>'{ran}'\necho {says}"),
+        );
+    }
+    let out = std::process::Command::new("/bin/sh")
+        .arg(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../../packaging/macos/agent-user/uninstall.sh"),
+        )
+        .args(["--account", "max", "--yes"])
+        .env_clear()
+        .env("PATH", format!("{}:/usr/bin:/bin", s.shown("/planted")))
+        .stdin(std::process::Stdio::null())
+        .output()
+        .unwrap();
+    let planted = std::fs::read_to_string(&ran).unwrap_or_default();
+    assert_eq!(planted, "", "a planted program ran: {planted}");
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(1), "{err}");
+    assert!(
+        err.contains("this uninstaller is for macOS") || err.contains("run as root"),
+        "{err}"
+    );
 }

@@ -8,8 +8,8 @@
 //! here; `plans/parallel/acctB_B2.md`, part 2).
 
 use super::{
-    account_name, agent_home, deny_file_text, keychain_recipe, plain_path, uninstall_steps, Os,
-    UninstallSpec, CHMOD, LAUNCHCTL, RM, TEST,
+    account_name, agent_home, deny_file_text, keychain_recipe, plain_path, uninstall_parts,
+    uninstall_steps, Os, UninstallSpec, CHMOD, LAUNCHCTL, RM, TEST,
 };
 
 /// What a command did: its exit code and what it printed (stdout and
@@ -52,7 +52,8 @@ pub(crate) trait Host {
     /// Writes `text` to `path` in place of what is there (root's, `mode`).
     fn write(&mut self, path: &str, text: &str, mode: u32) -> Result<(), String>;
     /// Writes `text` to a file of the system's own, the cron and `at` deny
-    /// files (G2a line 2). A seam: today's write, root's at 0644.
+    /// files (G2a line 2): root's at 0644 when nothing is there. The real
+    /// host keeps the owner, the group and the mode of the file it finds.
     fn rewrite(&mut self, path: &str, text: &str) -> Result<(), String> {
         self.write(path, text, 0o644)
     }
@@ -115,8 +116,23 @@ pub(crate) fn parents_root_owned(host: &dyn Host, path: &str) -> Result<(), Stri
     }
 }
 
-/// Runs the uninstaller (`uninstall_steps`) on `host`, then takes the
-/// accounts' lines out of the cron and `at` deny files.
+/// Runs the uninstaller (`uninstall_parts`) on `host`, in this order (G2a
+/// line 2, M1-5):
+///
+/// 1. the accounts. While one is still there nothing below goes (M1-1);
+/// 2. what macOS may refuse to change: each account's crontab and `at` jobs,
+///    their lines in the cron and `at` deny files, then the SSH file;
+/// 3. what the accounts shared;
+/// 4. derm's root folders, the registry's next to last and derm's own
+///    program's last, each only when everything before it held.
+///
+/// macOS names a program that asks for a protected place by its path. It
+/// refuses one whose file is gone: `proc_pidpath` looks the path up again and
+/// fails (xnu-12377.121.6 `bsd/kern/proc_info.c:1437`). The deny files are the
+/// one such place derm's own program writes (Apple's `/bin/rm` removes the
+/// rest, by its own path), so 2 comes while that program is there. A refusal
+/// keeps 4 for the next run: derm's root copy, the undo and the registry stay,
+/// and the same command finishes.
 ///
 /// - A `launchctl bootout` that fails reads as "already gone": it fails
 ///   with "No such process" when nothing is loaded (V by run, B0 step 19's
@@ -131,12 +147,10 @@ pub(crate) fn parents_root_owned(host: &dyn Host, path: &str) -> Result<(), Stri
 ///   it again finishes.
 /// - After `sysadminctl -deleteUser` the account is read again; while it is
 ///   there nothing shared is removed (M1-1, [`run_steps`]).
-/// - The deny files: `deny_file_text(existing, accounts, false)` written
-///   back, every other line kept; a file not there is left alone.
 pub(crate) fn run_uninstall(host: &mut dyn Host, spec: &UninstallSpec<'_>) -> Undone {
     let mut done = Undone::default();
-    let steps = match uninstall_steps(spec) {
-        Ok(s) => s,
+    let parts = match uninstall_parts(spec) {
+        Ok(p) => p,
         Err(e) => {
             done.failures.push(format!("nothing removed: {e}"));
             return done;
@@ -172,23 +186,33 @@ pub(crate) fn run_uninstall(host: &mut dyn Host, spec: &UninstallSpec<'_>) -> Un
         }
     };
     let uids = spec.accounts.iter().map(|(n, u, _)| (*n, *u)).collect();
-    if run_steps(
-        host,
-        &steps,
-        &uids,
-        &gone,
-        group_gone,
-        spec.root_dirs,
-        &mut done,
-    ) {
-        let mut kept = true;
-        for (name, uid, _) in spec.accounts {
-            kept &= take_cron_jobs(host, name, *uid, &mut done);
+    if !run_steps(host, &parts.accounts, &uids, &gone, false, &mut done) {
+        done.notes.push(
+            "kept for the next run: the group, the pf rules, the sudoers rule, the cron and at \
+             lines, the SSH file and derm's root files"
+                .into(),
+        );
+        return done;
+    }
+    let names: Vec<&str> = spec.accounts.iter().map(|(n, _, _)| *n).collect();
+    let mut clear = true;
+    for (name, uid, _) in spec.accounts {
+        clear &= take_cron_jobs(host, name, *uid, &mut done);
+    }
+    if clear {
+        take_deny_lines(host, &names, &mut done);
+    }
+    name_old_lines(host, &names, &mut done);
+    take_ssh_file(host, &mut done);
+    run_steps(host, &parts.shared, &uids, &gone, group_gone, &mut done);
+    for folder in &parts.roots {
+        // M1-1's review, R3: they hold the registry and the undo itself.
+        if !done.failures.is_empty() {
+            done.notes
+                .push("kept for the next run: the registry and derm's root files".into());
+            break;
         }
-        if kept {
-            let names: Vec<&str> = spec.accounts.iter().map(|(n, _, _)| *n).collect();
-            take_deny_lines(host, &names, &mut done);
-        }
+        run_steps(host, folder, &uids, &gone, group_gone, &mut done);
     }
     done
 }
@@ -197,16 +221,15 @@ pub(crate) fn run_uninstall(host: &mut dyn Host, spec: &UninstallSpec<'_>) -> Un
 /// account in `gone` and of the group when `group_gone`. `uids` names each
 /// account's uid. False when an account is still there after its delete,
 /// or derm cannot read that it is gone (M1-1: sysadminctl's exit 0 is not
-/// success, so `dscl` decides): then the steps stop before the group, the
-/// first shared one, so the account stays walled and the registry and the
-/// root copy are there for the undo to run again.
+/// success, so `dscl` decides): the caller then removes nothing shared, so
+/// the account stays walled and the registry and the root copy are there for
+/// the undo to run again.
 fn run_steps(
     host: &mut dyn Host,
     steps: &[Vec<String>],
     uids: &std::collections::BTreeMap<&str, u32>,
     gone: &std::collections::BTreeSet<String>,
     group_gone: bool,
-    roots: &[&str],
     done: &mut Undone,
 ) -> bool {
     let mut all_gone = true;
@@ -240,49 +263,39 @@ fn run_steps(
             ));
             continue;
         }
-        if step[0] == super::DSEDITGROUP && step[2] == "delete" && !all_gone {
-            done.notes.push(
-                "kept for the next run: the group, the pf rules, the sudoers rule, the cron and \
-                 at lines and derm's root files"
-                    .into(),
-            );
-            break;
-        }
         if step[0] == super::DSEDITGROUP && step[2] == "delete" && group_gone {
             continue;
-        }
-        // M1-1's review, R3: derm's root folders hold the registry and the
-        // undo itself, so they go only when every step before them held.
-        if step[0] == RM && roots.contains(&step[2].as_str()) && !done.failures.is_empty() {
-            done.notes
-                .push("kept for the next run: the registry and derm's root files".into());
-            break;
         }
         if step[0] == RM {
             let dir = step[1] == "-rf";
             let path = &step[2];
-            match host.lstat(path) {
-                None => {
+            match host.lstat_checked(path) {
+                Err(e) => {
+                    done.failures
+                        .push(format!("{e}; derm cannot tell whether it is gone"));
+                    continue;
+                }
+                Ok(None) => {
                     done.notes.push(format!("{path}: already gone"));
                     continue;
                 }
-                Some(s) if s.link => {
+                Ok(Some(s)) if s.link => {
                     done.failures.push(format!(
                         "{path} is a link: not removed (remove what it is by hand)"
                     ));
                     continue;
                 }
-                Some(s) if dir && !s.dir => {
+                Ok(Some(s)) if dir && !s.dir => {
                     done.failures
                         .push(format!("{path} is not a folder: not removed"));
                     continue;
                 }
-                Some(s) if !dir && s.dir => {
+                Ok(Some(s)) if !dir && s.dir => {
                     done.failures
                         .push(format!("{path} is a folder: not removed"));
                     continue;
                 }
-                Some(_) => {}
+                Ok(Some(_)) => {}
             }
             if let Err(e) = parents_root_owned(host, path) {
                 done.failures.push(format!("{path}: not removed: {e}"));
@@ -291,6 +304,12 @@ fn run_steps(
         }
         let r = host.run(step, None);
         if r.code == 0 {
+            // M1-5: `chmod -a` of an entry that is gone fails (file_cmds-479
+            // `chmod/chmod_acl.c:610, 645`), so its record goes with it, or a
+            // second run would ask for it again and never finish.
+            if step[0] == CHMOD && host.lstat(HOME_ACL_RECORD).is_some() {
+                run_steps(host, &gone_file(HOME_ACL_RECORD), uids, gone, false, done);
+            }
             continue;
         }
         if step[0] == LAUNCHCTL && step[1] == "bootout" {
@@ -313,23 +332,87 @@ fn run_steps(
     all_gone
 }
 
+/// The commands that remove the file `path` and check that it is gone.
+fn gone_file(path: &str) -> [Vec<String>; 2] {
+    [
+        vec![RM.into(), "-f".into(), path.into()],
+        vec![TEST.into(), "!".into(), "-e".into(), path.into()],
+    ]
+}
+
+/// C9's SSH file, by `/bin/rm`, as every other removal ([`run_steps`]): not
+/// through a link, not a folder, not under a folder others can change; and
+/// not another owner's file.
+fn take_ssh_file(host: &mut dyn Host, done: &mut Undone) {
+    match host.lstat(SSHD_DROPIN) {
+        Some(s) if !s.link && !s.dir && s.uid != 0 => done.failures.push(format!(
+            "{SSHD_DROPIN} is not root's, so not derm's: not removed (look at it and remove it by hand)"
+        )),
+        _ => {
+            let (uids, gone) = Default::default();
+            run_steps(host, &gone_file(SSHD_DROPIN), &uids, &gone, false, done);
+        }
+    }
+}
+
+/// What a deny file holds. `Ok(None)` only when nothing is there: a link, a
+/// folder, another owner's file and one that cannot be read are `Err`, so
+/// none is taken for an empty one.
+fn deny_text(host: &dyn Host, file: &str) -> Result<Option<String>, String> {
+    let there = host.lstat_checked(file)?;
+    if there.is_some_and(|s| s.link || s.dir || s.uid != 0) {
+        return Err(format!("{file} is not a file of root's"));
+    }
+    match host.read(file) {
+        None if there.is_some() => Err(format!(
+            "{file} could not be read (macOS refuses it, or it is not plain text)"
+        )),
+        text => Ok(text),
+    }
+}
+
 /// Takes `names`' lines out of the cron and `at` deny files
 /// (`deny_file_text(.., false)`), every other line kept; a file not there
 /// is left alone.
 fn take_deny_lines(host: &mut dyn Host, names: &[&str], done: &mut Undone) {
     for file in [CRON_DENY, AT_DENY] {
-        let Some(old) = host.read(file) else {
-            done.notes.push(format!("{file}: not there"));
+        let taken = match deny_text(host, file) {
+            Ok(None) => {
+                done.notes.push(format!("{file}: not there"));
+                continue;
+            }
+            Ok(Some(old)) => match deny_file_text(&old, names, false) {
+                Ok(new) if new == old => Ok(()),
+                Ok(new) => host.rewrite(file, &new),
+                Err(e) => Err(e),
+            },
+            Err(e) => Err(e),
+        };
+        if let Err(e) = taken {
+            done.failures
+                .push(format!("{file} may still name {}: {e}", names.join(", ")));
+        }
+    }
+}
+
+/// The lines an undo of the older order left (M1-5: it stopped once derm's
+/// root copy was gone): an agent account's name that is no user of this Mac.
+/// Named with the command that takes each out, and left: the undo takes out
+/// its own accounts' lines alone, `names` (contract C2 (2)).
+fn name_old_lines(host: &mut dyn Host, names: &[&str], done: &mut Undone) {
+    for file in [CRON_DENY, AT_DENY] {
+        let Ok(Some(text)) = deny_text(host, file) else {
             continue;
         };
-        match deny_file_text(&old, names, false) {
-            Ok(new) if new == old => {}
-            Ok(new) => {
-                if let Err(e) = host.rewrite(file, &new) {
-                    done.failures.push(format!("{file}: {e}"));
-                }
+        for name in text
+            .split('\n')
+            .filter(|l| account_name(l) && !names.contains(l))
+        {
+            if read_account(host, name, 0) == Existing::Gone {
+                done.notes.push(format!(
+                    "{file} names {name}, which is no user of this Mac: an earlier undo may have left it. To take it out: sudo sed -i '' '/^{name}$/d' {file}"
+                ));
             }
-            Err(e) => done.failures.push(format!("{file}: {e}")),
         }
     }
 }
@@ -431,12 +514,7 @@ fn take_cron_jobs(host: &mut dyn Host, name: &str, uid: u32, done: &mut Undone) 
 /// keeping every other line; a file not there is made with only them.
 pub(crate) fn write_deny_lines(host: &mut dyn Host, accounts: &[&str]) -> Result<(), String> {
     for file in [CRON_DENY, AT_DENY] {
-        if let Some(s) = host.lstat(file) {
-            if s.link || s.dir || s.uid != 0 {
-                return Err(format!("{file} is not a file of root's"));
-            }
-        }
-        let old = host.read(file).unwrap_or_default();
+        let old = deny_text(host, file)?.unwrap_or_default();
         let new = deny_file_text(&old, accounts, true)?;
         if new != old {
             host.rewrite(file, &new)?;
@@ -659,17 +737,17 @@ const MKDIR: &str = "/bin/mkdir";
 const CHOWN: &str = "/usr/sbin/chown";
 
 /// C9: the `sshd_config.d` file that keeps the agents' group out of SSH.
-// Not called: `install.sh` step 2 writes C9's file in shell (lane B2,
-// part 2); this Rust render and its test stay for when the root copy takes
-// that step (integration p3a narrowed `agents/mod.rs`'s `allow` to here).
-#[allow(dead_code)]
+/// `install.sh` step 2 writes it; the last account's undo removes it.
 pub(crate) const SSHD_DROPIN: &str = "/private/etc/ssh/sshd_config.d/100-derm.conf";
 
 /// C9's file's text, when `sshd_config` (its text) reads the drop-in
 /// folder: an uncommented `Include` naming `/etc/ssh/sshd_config.d/*`
 /// (macOS ships it, V by run on Tony's Mac, B0-15). `Err` names why the
 /// file would not be read, so the installer says so and does not write it.
-#[allow(dead_code)] // as SSHD_DROPIN
+// Not called: `install.sh` step 2 writes C9's file in shell (lane B2,
+// part 2); this Rust render and its test stay for when the root copy takes
+// that step (integration p3a narrowed `agents/mod.rs`'s `allow` to here).
+#[allow(dead_code)]
 pub(crate) fn sshd_dropin(sshd_config: &str) -> Result<String, String> {
     let includes = sshd_config.lines().any(|l| {
         let mut words = l.split_whitespace();
@@ -1353,7 +1431,7 @@ pub(crate) fn run_uninstall_account(
         argv(&[TEST, "!", "-e", home]),
     ];
     let uids = std::collections::BTreeMap::from([(name, uid)]);
-    let account_gone = run_steps(host, &steps, &uids, &gone, false, &[], &mut done);
+    let account_gone = run_steps(host, &steps, &uids, &gone, false, &mut done);
     if done.failures.is_empty() {
         match write_checked(host, super::PF_ANCHOR_FILE, &anchor, 0o644) {
             Ok(()) => {
@@ -1494,6 +1572,53 @@ pub(crate) struct SystemHost<S: SessionDrop> {
 #[cfg(unix)]
 const ROOT_PATH: &str = "/usr/bin:/bin:/usr/sbin:/sbin";
 
+/// Puts a new file holding `text` in place of `path`, by a rename: `mode`,
+/// and `owner` (uid, gid) when given. A new file has none of the old one's
+/// flags, extended attributes or ACL, and macOS may add an attribute of its
+/// own (contract C2 (2)): nothing cron or at reads.
+#[cfg(unix)]
+fn replace_file(
+    path: &str,
+    text: &str,
+    mode: u32,
+    owner: Option<(u32, u32)>,
+) -> Result<(), String> {
+    use std::io::Write;
+    use std::os::unix::fs::{fchown, OpenOptionsExt, PermissionsExt};
+    let tmp = format!("{path}.derm-tmp");
+    // M1-5: a file of that name is one a killed run left, and would stop
+    // every run after it. Anything else there is not derm's.
+    match super::cron::found(&tmp, std::fs::symlink_metadata(&tmp))? {
+        None => {}
+        Some(m) if m.file_type().is_file() => {
+            std::fs::remove_file(&tmp).map_err(|e| format!("{tmp}: {e}"))?;
+        }
+        Some(_) => {
+            return Err(format!(
+                "{tmp} is a link or a folder, so not derm's: {path} not written (look at it and remove it by hand)"
+            ))
+        }
+    }
+    let mut f = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .custom_flags(libc::O_NOFOLLOW)
+        .mode(mode)
+        .open(&tmp)
+        .map_err(|e| format!("{tmp}: {e}"))?;
+    let r = f
+        .write_all(text.as_bytes())
+        .and_then(|()| owner.map_or(Ok(()), |(u, g)| fchown(&f, Some(u), Some(g))))
+        .and_then(|()| f.set_permissions(std::fs::Permissions::from_mode(mode)))
+        .and_then(|()| f.sync_all())
+        .and_then(|()| std::fs::rename(&tmp, path));
+    if let Err(e) = r {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(format!("{path}: {e}"));
+    }
+    Ok(())
+}
+
 #[cfg(unix)]
 impl<S: SessionDrop> Host for SystemHost<S> {
     fn run(&mut self, argv: &[String], stdin: Option<&str>) -> Ran {
@@ -1593,29 +1718,21 @@ impl<S: SessionDrop> Host for SystemHost<S> {
         Some(s)
     }
     fn write(&mut self, path: &str, text: &str, mode: u32) -> Result<(), String> {
-        use std::io::Write;
-        use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
         if self.lstat(path).is_some_and(|s| s.link || s.dir) {
             return Err(format!("{path} is a link or a folder: not written"));
         }
-        let tmp = format!("{path}.derm-tmp");
-        let mut f = std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .custom_flags(libc::O_NOFOLLOW)
-            .mode(mode)
-            .open(&tmp)
-            .map_err(|e| format!("{tmp}: {e}"))?;
-        let r = f
-            .write_all(text.as_bytes())
-            .and_then(|()| f.set_permissions(std::fs::Permissions::from_mode(mode)))
-            .and_then(|()| f.sync_all())
-            .and_then(|()| std::fs::rename(&tmp, path));
-        if let Err(e) = r {
-            let _ = std::fs::remove_file(&tmp);
-            return Err(format!("{path}: {e}"));
+        replace_file(path, text, mode, None)
+    }
+    fn rewrite(&mut self, path: &str, text: &str) -> Result<(), String> {
+        use std::os::unix::fs::MetadataExt;
+        match super::cron::found(path, std::fs::symlink_metadata(path))? {
+            None => replace_file(path, text, 0o644, None),
+            Some(m) if m.file_type().is_file() => {
+                let owner = Some((m.uid(), m.gid()));
+                replace_file(path, text, m.mode() & 0o7777, owner)
+            }
+            Some(_) => Err(format!("{path} is a link or a folder: not written")),
         }
-        Ok(())
     }
     fn list_dir(&self, path: &str) -> Result<Option<Vec<String>>, String> {
         // Review M1: only "not found" is no folder; an unreadable one is
