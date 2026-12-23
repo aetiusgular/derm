@@ -1574,8 +1574,8 @@ const ROOT_PATH: &str = "/usr/bin:/bin:/usr/sbin:/sbin";
 
 /// Puts a new file holding `text` in place of `path`, by a rename: `mode`,
 /// and `owner` (uid, gid) when given. A new file has none of the old one's
-/// flags, extended attributes or ACL, and macOS may add an attribute of its
-/// own (contract C2 (2)): nothing cron or at reads.
+/// flags, extended attributes or ACL, and macOS may give it
+/// com.apple.provenance (contract C2 (2)): nothing cron or at reads.
 #[cfg(unix)]
 fn replace_file(
     path: &str,

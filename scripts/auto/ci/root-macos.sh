@@ -208,71 +208,6 @@ as "$A" /usr/bin/curl -sS -m 10 -o /dev/null https://www.apple.com/ >/dev/null 2
 TOKEN=""
 pfctl -a "$ANCHOR" -F all >/dev/null 2>&1
 
-# A file's flags, as `ls -lO` prints them ("-" for none), and with them the
-# names of its extended attributes.
-flags_of() { ls -ldO "$1" 2>/dev/null | awk '{print $5}'; }
-attrs_of() { echo "$(flags_of "$1") [$(xattr "$1" 2>&1 | tr '\n' ' ' | sed 's/ $//')]"; }
-# For G2a line 2, recorded and not judged: what each way of writing leaves of
-# a file's flags and extended attributes. cron.deny comes "compressed" (its
-# bytes are stored by decmpfs); a deny file derm wrote on a Mac had lost that
-# flag and had an attribute ("@") it did not have before. Here on files of the
-# test's own, by a program that is not Apple's, as derm is, and by Apple's
-# tools, alone and as that program's children.
-attrs_note() {
-	local z="$S/attrs" w f
-	mkdir "$z" && cat >"$z/w.c" <<'EOF'
-#include <fcntl.h>
-#include <stdio.h>
-#include <string.h>
-#include <sys/wait.h>
-#include <unistd.h>
-int main(int c, char **v) {
-	char t[1024];
-	int f, s = 1;
-	if (c == 3 && !strcmp(v[1], "new")) { /* a new file, renamed over: derm's way */
-		snprintf(t, sizeof t, "%s.new", v[2]);
-		f = open(t, O_WRONLY | O_CREAT | O_EXCL, 0644);
-		return f < 0 || write(f, "x\n", 2) != 2 || rename(t, v[2]);
-	}
-	if (c == 3 && !strcmp(v[1], "in")) { /* in place */
-		f = open(v[2], O_WRONLY | O_TRUNC);
-		return f < 0 || write(f, "x\n", 2) != 2;
-	}
-	if (c == 4 && !strcmp(v[1], "mv")) return rename(v[2], v[3]) != 0;
-	if (c > 2 && !strcmp(v[1], "run")) { /* another program, as its child */
-		if (!fork()) { execv(v[2], v + 2); _exit(127); }
-		wait(&s);
-	}
-	return s != 0;
-}
-EOF
-	w="$z/w" f="$z/a"
-	cc -O0 -o "$w" "$z/w.c" && echo x >"$z/text" || { note "attributes: no program to try with"; return; }
-	attrs_try() { # $1 what is done; the rest: the command that does it to $f
-		local what="$1" code
-		shift
-		rm -f "$f" "$f.first" "$f.new"
-		ditto --hfsCompression /private/etc/services "$f"
-		"$@" >/dev/null 2>&1; code=$?
-		note "attributes: $what: $(attrs_of "$f"), exit $code"
-	}
-	away_and_back() { "$w" mv "$f" "$f.first" && "$w" new "$f" && "$w" mv "$f.first" "$f"; }
-	away_and_back_by_mv() { "$w" run /bin/mv "$f" "$f.first" && "$w" new "$f" && "$w" run /bin/mv -f "$f.first" "$f"; }
-	link_and_back_by_mv() { "$w" run /bin/ln "$f" "$f.first" && "$w" new "$f" && "$w" run /bin/mv -f "$f.first" "$f"; }
-	note "attributes: as found: cron.deny $(attrs_of "$CRONDENY"), at.deny $(attrs_of "$ATDENY")"
-	attrs_try "a file ditto compressed" true
-	attrs_try "a new file renamed over it by a program not Apple's" "$w" new "$f"
-	attrs_try "written in place by that program" "$w" in "$f"
-	attrs_try "renamed away, replaced, renamed back by that program" away_and_back
-	attrs_try "the same, both renames by /bin/mv as its child" away_and_back_by_mv
-	attrs_try "a second name by /bin/ln, replaced, renamed back by /bin/mv, its children" link_and_back_by_mv
-	attrs_try "written in place by /bin/cp as its child" "$w" run /bin/cp "$z/text" "$f"
-	attrs_try "rewritten by sed -i as its child" "$w" run /usr/bin/sed -i '' '/^#/d' "$f"
-	attrs_try "written in place by /bin/cp" /bin/cp "$z/text" "$f"
-	attrs_try "rewritten by sed -i" /usr/bin/sed -i '' '/^#/d' "$f"
-}
-attrs_note
-
 echo "== cron (step 15b)"
 if [ -f "$CRONDENY" ]; then cp "$CRONDENY" "$S/cron.deny.before"; else touch "$S/cron.deny.absent"; fi
 echo '0 0 1 1 * /usr/bin/true' | as "$A" crontab - >/dev/null 2>&1 && note "before the deny line: $A installs a crontab" || note "before the deny line: $A cannot install a crontab"
@@ -735,15 +670,63 @@ installer_undo() {
 # macOS's own refusal never shows here (apply_tests.rs has a stand-in for it):
 # a lock on the file stands for any refusal.
 
-# scripts/auto/mac/lib/inventory.sh gets these two as well: source it here in their place once it has them.
-deny_files() { # each file as a compare reads it
-	local f
-	for f in "$@"; do
-		if [ ! -e "$f" ] && [ ! -L "$f" ]; then echo "$f absent"; continue; fi
-		echo "$f $(stat -f '%Sp %Su:%Sg %z' "$f") $(flags_of "$f" | sed -e 's/,compressed//' -e 's/compressed,//' -e 's/^compressed$/-/') $(shasum -a 256 <"$f" | cut -d' ' -f1)"
+# scripts/auto/mac/lib/inventory.sh gets the next two as well: source it here in their place once it has them.
+#
+# Files as a compare of before and after reads them, given by path. For each: one
+# line with its mode, owner, group, size, flags and sha256, then a line for every
+# flag, for every extended attribute, by name, and for every entry of its access
+# list. The flags are there as a number too, since stat(1) names only those it
+# knows; the bit of `compressed` (32) is left out of it, so that flag has its own
+# line alone, for same_lists.
+deny_files() {
+	for _f in "$@"; do
+		if [ ! -e "$_f" ] && [ ! -L "$_f" ]; then
+			printf '%s absent\n' "$_f"
+			continue
+		fi
+		_s=$(stat -f '%Sp %Su:%Sg %z %f %Sf' "$_f") && _h=$(shasum -a 256 <"$_f") && _x=$(ls -lde@ "$_f") || _s=""
+		# shellcheck disable=SC2086 # stat's five words, on purpose
+		set -- $_s
+		[ $# = 5 ] && [ "$4" -ge 0 ] 2>/dev/null || {
+			printf '%s not read\n' "$_f"
+			continue
+		}
+		printf '%s %s %s %s bytes, flags %s, sha256 %s\n' "$_f" "$1" "$2" "$3" "$(($4 & -33))" "${_h%% *}"
+		# Apple's ls -e@ (file_cmds ls/print.c): the file's line; then a tab, the
+		# name, a tab and the size for each attribute; then the access list.
+		printf '%s\n%s\n' "$5" "$_x" | LC_ALL=C awk '
+			NR == 1 { n = split($0, w, ","); for (i = 1; i <= n; i++) if (w[i] != "-") print "flag " w[i]; next }
+			NR == 2 { next }
+			sub(/^\t/, "") { sub(/\t[^\t]*$/, ""); print "attribute " $0; next }
+			{ sub(/^ */, ""); print "access " $0 }' | LC_ALL=C tr -c ' -~\n' '?' | LC_ALL=C sort | sed "s|^|$_f |"
 	done
 }
-same_lists() { ! diff "$1" "$2" | grep '^[<>]'; } # <before> <after>, files
+
+# Whether two of these lists, files, are the same. Each line that came or went is
+# printed as diff has it, and then the answer is no. Of a deny file two things,
+# by these names and no others, are a note instead, since macOS itself changes
+# them in a file that is written, whoever writes it.
+# - The flag compressed says only how macOS stored the bytes. A write drops it,
+#   and chflags(2) cannot set it (xnu bsd/sys/stat.h, decmpfs.c).
+# - The attribute com.apple.provenance comes with a file that a program started
+#   from an app writes or renames, and xattr -d leaves it there (read on macOS
+#   27.2.1 with SIP on; no source of Apple's was found).
+same_lists() { # <before> <after>
+	_bad=0
+	cmp -s "$1" "$2" || diff "$1" "$2" | LC_ALL=C awk '
+		!/^[<>] / { next }
+		{ seen = 1; what = substr($0, length($1 $2) + 3) }
+		$2 ~ /\/(cron|at)\.deny$/ && (what == "flag compressed" || what == "attribute com.apple.provenance") {
+			print "note: " $2 ": " what ($1 == "<" ? " went" : " came") " (macOS\047s own, not compared)"
+			next
+		}
+		{ print "diff " $0; bad = 1 }
+		END { exit (bad || !seen) }' || _bad=1
+	# Unread before and after is not the same.
+	grep -hE '^/[^ ]+ not read$' "$1" "$2" && _bad=1
+	return "$_bad"
+}
+
 # The compare's own check, with macOS's own tools on a made-up deny file:
 # whatever else comes, goes or changes shows, and the two things that macOS
 # changes itself are a note each and no difference.
@@ -801,7 +784,8 @@ EOF
 }
 # What an install changes and its undo puts back, as one text: the users, the
 # groups, derm's five folders, sudoers.d, sshd_config.d, both deny files, what
-# cron and at keep, the LaunchDaemons and pf.
+# cron and at keep, the LaunchDaemons and pf. deny_files reads sshd's files too;
+# of those same_lists leaves nothing out.
 undo_inventory() {
 	local d
 	echo "users:"; dscl . -list /Users UniqueID | sort
@@ -899,11 +883,9 @@ undo_block() {
 	undo_locked "$SSHDROP" schg "$before"
 	for n in 1 2; do
 		undo_install "round $n of 2" || { undo_mend; continue; }
-		[ "$n" = 1 ] && note "attributes: after derm's install: cron.deny $(attrs_of "$CRONDENY"), at.deny $(attrs_of "$ATDENY")"
 		out="$(undo_run)"; code=$?
 		[ "$code" = 0 ] && ok "round $n of 2: an install, then its undo: exit 0" || bad "round $n of 2: the undo: exit $code: $(printf '%s' "$out" | tail -5 | tr '\n' ';' | cut -c1-900)"
 		undo_compare "round $n of 2" "$before"
-		[ "$n" = 1 ] && note "attributes: after derm's undo: cron.deny $(attrs_of "$CRONDENY"), at.deny $(attrs_of "$ATDENY")"
 		undo_mend
 	done
 	# What an undo of the older order left on a Mac that refused its write:
