@@ -1170,6 +1170,21 @@ mod tests {
         assert!(t.contains("read from the event log's tail"), "{t}");
     }
 
+    /// The tail's backlog holds `run.start` itself, so a macOS account's chat
+    /// gets the Mac's words from there too.
+    #[test]
+    fn a_macos_account_chat_read_from_the_tail_gets_the_macs_words() {
+        let row = tail_row(
+            &json!({"chatId": "c1", "harness": "claude-code", "at": 0, "pid": 1,
+            "source": "run", "kind": "run.start", "detail": {"boundary": "none",
+                "agentUser": {"user": "derm-max", "account": "max", "uid": 601, "os": "macos"}}}),
+        );
+        let marks = chat_marks(&row).join(", ");
+        assert!(marks.contains("as the agent account derm-max"), "{marks}");
+        assert!(!marks.contains("audit rules"), "{marks}");
+        assert!(marks.contains("activity collector"), "{marks}");
+    }
+
     #[test]
     fn status_marks_each_running_chat_with_its_wave_5_state() {
         let row = |extra: serde_json::Value| {

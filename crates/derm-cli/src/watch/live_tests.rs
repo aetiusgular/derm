@@ -384,6 +384,65 @@ fn status_sees_the_daemon_its_server_and_an_open_chat() {
     );
 }
 
+/// A chat on a macOS account gets none of Linux's words: a Mac has no audit
+/// rules and no `net.unix`, and the chat's profile closes every Unix socket
+/// but its own (contracts/macos-accounts.md C7, C8). `run.start` says which
+/// system the account is on (C11's `os`), and a Linux account's chat keeps
+/// its words.
+#[cfg(unix)]
+#[test]
+fn status_gives_a_macos_account_chat_the_macs_words() {
+    let l = live("status-mac");
+    let mut child = std::process::Command::new("sleep")
+        .arg("30")
+        .spawn()
+        .unwrap();
+    for (chat, user) in [
+        (
+            "derm-chat-mac",
+            json!({"user": "derm-max", "account": "max", "uid": 601, "os": "macos"}),
+        ),
+        (
+            "derm-chat-box",
+            json!({"user": "derm-pro", "account": "pro", "uid": 996}),
+        ),
+    ] {
+        let r = post(
+            &l,
+            json!({"id": format!("start-{chat}"), "at": 0, "chatId": chat, "harness": "claude-code",
+                "source": "run", "kind": "run.start", "summary": "",
+                "detail": {"boundary": "none", "cwd": "/tmp", "agentUser": user}, "pid": child.id()}),
+        );
+        assert_eq!(r["ok"], true, "{r}");
+    }
+    let d = status::daemon_state(&l.socket);
+    let _ = child.kill();
+    let _ = child.wait();
+    let text = status::render(&[], &d, false, "");
+    let row = |chat: &str| {
+        text.lines()
+            .find(|t| t.contains(chat))
+            .unwrap_or_else(|| panic!("no {chat} in {text}"))
+    };
+    let mac = row("derm-chat-mac");
+    assert!(mac.contains("as the agent account derm-max"), "{mac}");
+    for linux in ["not blocked", "net.unix", "audit"] {
+        assert!(!mac.contains(linux), "{linux:?} in {mac}");
+    }
+    assert!(
+        mac.contains(
+            "sign-in reads recorded as signin.read only while derm's activity collector runs"
+        ),
+        "{mac}"
+    );
+    let linux = row("derm-chat-box");
+    assert!(
+        linux.contains("DNS and other Unix-socket ways out not blocked")
+            && linux.contains("derm-audit-feed rules --account pro"),
+        "{linux}"
+    );
+}
+
 #[cfg(unix)]
 #[test]
 fn status_finds_an_open_chat_between_two_floods_of_events() {
