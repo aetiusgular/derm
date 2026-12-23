@@ -11,10 +11,13 @@
 //! that a file that is missing, empty or cannot be read has lost what it
 //! held, and counts as a secret read; so does a daemon that gives no answer.
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 use derm_core::open::shell;
-use derm_core::policy::{decode_escapes, fold_text, permission_of, Action, Step};
+use derm_core::policy::{
+    decode_escapes, fold_text, names_control_path, permission_of, Action, Step,
+};
 use derm_tap::results::state::{Mark, State};
 use derm_tap::results::verdict::{From, Verdict};
 use derm_tap::results::{fingerprint, hosts};
@@ -24,7 +27,8 @@ use super::super::daemon::{self, Env};
 use super::super::open::{reads_a_secret, shell_text, Recorded};
 use super::facts::{self, Facts};
 use super::shell::{local_host, net_values};
-use super::{light_verdict, mark_event, mark_id, review_event, rules, shown, state, Hit, Review};
+use super::{light_verdict, mark_event, mark_id, review_event, rules, shown, Hit, Review};
+use super::{paths, state};
 use super::{Store, DAEMON_TIER};
 
 /// The harnesses whose plugin records the person's answer to every ask with
@@ -759,6 +763,16 @@ pub fn adjust(
         }
     }
 
+    if answer.action == Action::Allow {
+        if let Some(file) = runs_what_names_derm(&reach.today, st, call, env) {
+            answer.action = Action::Ask;
+            answer.name_reason(
+                permission_of(Step::ControlPath(".derm/")),
+                format!("runs a file this chat wrote that names a control file (.derm/): {file}"),
+            );
+        }
+    }
+
     let mut out = answer.clone();
     let mut review = None;
     if !hits.is_empty() {
@@ -842,6 +856,61 @@ pub fn adjust(
         let _ = daemon::post_event_kept(&review_event(&r, call, chat), env, &cwd);
     }
     out
+}
+
+/// A file the call runs, by its key, that this chat wrote and that names
+/// derm's own folder: text that only mentions it runs, what acts on it does
+/// not.
+fn runs_what_names_derm(facts: &Facts, st: &State, call: &GateCall, env: &Env) -> Option<String> {
+    use std::io::Read;
+    /// Bytes of one file read, and files, at most.
+    const MAX: u64 = 1 << 20;
+    const MAX_FILES: usize = 64;
+    let any = st.unreadable || st.written_full;
+    let own = |raw: &str, key: &str| {
+        let mut written = st.written.iter();
+        any || written.any(|w| paths::same_file(raw, key, w))
+    };
+    let all = facts.runs.iter().filter(|(r, k)| own(r, k));
+    let mut runs: HashMap<&str, &String> = all.map(|(r, k)| (r.as_str(), k)).collect();
+    if runs.is_empty() {
+        return None;
+    }
+    if runs.len() > MAX_FILES {
+        return Some(format!("one of {} files", runs.len()));
+    }
+    let names = |p: &PathBuf| {
+        let Some(m) = std::fs::metadata(p).ok().filter(|m| m.is_file()) else {
+            return false;
+        };
+        let mut text = Vec::new();
+        let read = std::fs::File::open(p).and_then(|f| f.take(MAX).read_to_end(&mut text));
+        let text = fold_text(&String::from_utf8_lossy(&text));
+        let texts = derm_core::open::readings(&text);
+        read.is_err() || m.len() > MAX || texts.iter().any(|t| names_control_path(t, ".derm/"))
+    };
+    // The run's name as written, which the facts have folded, from every
+    // folder the line may be in.
+    let line = super::super::open::line_of(&call.tool_input)?;
+    let mut base: Vec<PathBuf> = super::super::open::folder(call).into_iter().collect();
+    let homes = env.homes();
+    for c in shell::read(&line).cmds {
+        for w in &c.words {
+            // Each file once.
+            let Some(key) = runs.remove(fold_text(w).as_str()) else {
+                continue;
+            };
+            let places = super::super::open::places_of(w, &base, &homes);
+            if places.iter().any(names) {
+                return Some(key.clone());
+            }
+        }
+        if let ["cd" | "pushd", to] = c.words.iter().map(String::as_str).collect::<Vec<_>>()[..] {
+            base.extend(super::super::open::places_of(to, &base, &homes));
+            base.truncate(MAX_FILES);
+        }
+    }
+    None
 }
 
 /// The marks the call makes: its secret read, and, for the record, the

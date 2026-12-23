@@ -33,6 +33,7 @@ pub mod secrets;
 pub mod shell;
 
 use std::cell::RefCell;
+use std::collections::HashSet;
 
 use places::Places;
 
@@ -65,6 +66,10 @@ pub struct OpenCtx {
     pub moved: Vec<String>,
     /// What stands in fields that hold a query.
     pub statements: Vec<String>,
+    /// The environment files ([`secrets::env_file`]) the call names, folded as
+    /// it spells them, that are not there yet. For a file tool, of those it
+    /// writes, and one it only adds to as well.
+    pub fresh: HashSet<String>,
 }
 
 /// The open mode's answer, and what every other step found that would have
@@ -136,6 +141,9 @@ pub(crate) struct Run<'a> {
     /// Only the rules are asked ([`by_the_rules`]).
     rules_only: bool,
 }
+
+/// derm's own folder, among [`DERM_CONTROL_PATHS`].
+const DERM_FOLDER: &str = ".derm/";
 
 /// Strings read as commands of their own, at most.
 const MAX_STRINGS: usize = 256;
@@ -295,7 +303,7 @@ impl Run<'_> {
         let destroyed = if powershell {
             destroys.in_powershell(raw)
         } else if shell {
-            destroys.in_shell(raw)
+            destroys.in_line(raw, &read)
         } else {
             destroys.in_tool(self.tool, self.ctx)
         };
@@ -308,13 +316,35 @@ impl Run<'_> {
             later::in_paths(&texts, self.ctx)
         };
 
-        // 7a: control files. derm's own are kept wherever they are named;
-        // the harnesses' and git's only where one is written.
+        // 7a: control files. derm's own are kept wherever they are named, but
+        // for its folder in text that only mentions it; the harnesses' and
+        // git's only where one is written.
+        let acting = ours::acting(&read);
+        let names_folder = |w: &str| {
+            let texts = readings(w);
+            texts.iter().any(|t| names_control_path(t, DERM_FOLDER))
+        };
+        let mentions = if shell {
+            let mut words = read.cmds.iter().flat_map(|c| &c.words);
+            // PowerShell gives a path to the next command through a pipe.
+            let piped = read.cmds.windows(2).any(|c| c[0].pipeline == c[1].pipeline);
+            words.any(|w| names_folder(w))
+                && !acting.iter().any(|w| names_folder(w))
+                && !(powershell && piped)
+        } else {
+            // A glob's pattern is where it looks.
+            normalized != "glob"
+                && !ours::runs_text(self.tool)
+                && paths
+                    .as_ref()
+                    .is_some_and(|p| !p.iter().any(|p| names_folder(p)))
+        };
         for entry in CONTROL_PATHS {
             if !texts.iter().any(|t| names_control_path(t, entry)) {
                 continue;
             }
-            let keep = DERM_CONTROL_PATHS.contains(entry) || later.kept.contains(entry);
+            let derms = DERM_CONTROL_PATHS.contains(entry) && !(*entry == DERM_FOLDER && mentions);
+            let keep = derms || later.kept.contains(entry);
             found.hit(
                 keep,
                 Step::ControlPath(entry),
@@ -337,11 +367,7 @@ impl Run<'_> {
             })
         };
         let reached = if shell {
-            let words = read
-                .cmds
-                .iter()
-                .flat_map(|c| [&c.words[..], &c.outs, &c.ins].concat());
-            words.collect::<Vec<_>>().iter().any(|w| own_below(w))
+            acting.iter().any(|w| own_below(w))
         } else {
             paths.iter().flatten().any(|p| own_below(p))
         };
@@ -451,8 +477,18 @@ impl Run<'_> {
         let opened = if shell {
             secrets::in_shell(&texts, &read, self.ctx, &|_| false).map(|o| o.entry)
         } else {
+            let written = self.ctx.written.as_deref().map(fold).unwrap_or_default();
+            // Reading a public file of ssh's, and an environment file made or
+            // added to.
+            let runs = |p: &String| {
+                (secrets::public(p) && self.ctx.written.is_some() && !written.contains(p))
+                    || (self.ctx.fresh.contains(p) && secrets::env_file(p))
+            };
             match &paths {
-                Some(paths) => paths.iter().find_map(|p| secrets::path_named(p, &places)),
+                Some(paths) => {
+                    let mut opened = paths.iter().filter(|p| !runs(p));
+                    opened.find_map(|p| secrets::path_named(p, &places))
+                }
                 None => secrets::named(&texts),
             }
         };
@@ -463,14 +499,18 @@ impl Run<'_> {
                 format!("input names a secret path ({entry})"),
             );
         }
-        if let Some(command) = shell
-            .then(|| secrets::prints_a_token(folded, &read))
-            .flatten()
-        {
+        let printed = if powershell && secrets::lists_variables(folded) {
+            Some("get-childitem env:".to_string())
+        } else {
+            shell
+                .then(|| secrets::prints_a_token(folded, &read))
+                .flatten()
+        };
+        if let Some(command) = printed {
             found.hit(
                 true,
                 Step::SecretPath,
-                format!("command prints a sign-in token: `{command}`"),
+                format!("command prints {}: `{command}`", secrets::printed(&command)),
             );
         }
         if let Some(command) = shell.then(|| later::installs_one(&read.cmds)).flatten() {

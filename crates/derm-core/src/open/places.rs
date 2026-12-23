@@ -126,8 +126,10 @@ impl Places {
             self.outer.push(now);
         }
         while let Some((_, at, kept)) = self.outer.pop_if(|(l, ..)| *l >= level) {
-            (self.at, self.kept) = (at, kept);
-            self.moves += 1;
+            if self.at != at || self.kept != kept {
+                (self.at, self.kept) = (at, kept);
+                self.moves += 1;
+            }
         }
         self.level = level;
     }

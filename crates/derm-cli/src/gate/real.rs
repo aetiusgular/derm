@@ -667,6 +667,9 @@ pub fn reason_in(
     files.retain(|(v, k)| *k != Kind::Text || seen.insert(v.clone()));
     let mut guard = Guard::new(input, folders, homes);
     guard.open = open;
+    if open {
+        guard.added = super::open::added(normalized, input);
+    }
     files.iter().find_map(|(v, k)| guard.reason(v, *k))
 }
 
@@ -816,6 +819,9 @@ struct Guard<'a> {
     homes: &'a [PathBuf],
     /// The open mode ([`reason_in`]).
     open: bool,
+    /// In the open mode, the files the call only adds to
+    /// ([`super::open::added`]).
+    added: Vec<String>,
 }
 
 #[cfg(unix)]
@@ -843,6 +849,7 @@ impl<'a> Guard<'a> {
             folders,
             homes,
             open: false,
+            added: Vec::new(),
         }
     }
 
@@ -869,6 +876,7 @@ impl<'a> Guard<'a> {
         };
         // Text, not a path: only where it would really lead counts.
         let text = kind == Kind::Text || value.len() > MAX_PATH || value.contains(['\r', '\n']);
+        let adds = self.added.iter().any(|v| v == value);
         for p in forms {
             if p.contains('\0') {
                 if sure {
@@ -880,7 +888,7 @@ impl<'a> Guard<'a> {
                 // A tool may read `..` before it opens the path, or leave it
                 // to the system, which takes it after the link before it.
                 for a in [without_dot_dot(&abs), abs] {
-                    if let Some(why) = self.at(&a, text || link_only) {
+                    if let Some(why) = self.at(&a, text || link_only, adds) {
                         return Some(why);
                     }
                 }
@@ -889,7 +897,7 @@ impl<'a> Guard<'a> {
         None
     }
 
-    fn at(&self, a: &Path, text: bool) -> Option<String> {
+    fn at(&self, a: &Path, text: bool, adds: bool) -> Option<String> {
         let Some(place) = leads(a) else {
             return Some("where the file really is cannot be read".into());
         };
@@ -919,6 +927,15 @@ impl<'a> Guard<'a> {
             return None;
         }
         let below = fold_text(&below.to_string_lossy());
+        // An environment file made or added to, and not through a link.
+        let made = place.last.is_none() || adds;
+        if self.open
+            && made
+            && !place.links.iter().any(linked)
+            && derm_core::open::secrets::env_file(&below)
+        {
+            return None;
+        }
         let what = if self.open {
             named_open(&below)
         } else {

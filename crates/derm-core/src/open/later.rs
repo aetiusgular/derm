@@ -8,7 +8,7 @@
 use super::places::{parts, Places};
 use super::shell::{Simple, Text};
 use super::{readings, OpenCtx};
-use crate::command::command_base;
+use crate::command::{command_base, SHELLS};
 use crate::policy::{
     names_control_path, names_entry, CONTROL_PATHS, DERM_CONTROL_PATHS, RUNS_LATER_PATHS,
 };
@@ -512,7 +512,7 @@ fn names_stand(folded: &str, cmds: &[Simple]) -> bool {
 }
 
 /// Whether the command only reads what its words name.
-fn reads_only(c: &Simple, powershell: bool) -> bool {
+pub(super) fn reads_only(c: &Simple, powershell: bool) -> bool {
     let w = command_words(c);
     let Some(first) = w.first() else {
         return true;
@@ -588,7 +588,8 @@ fn reads_only(c: &Simple, powershell: bool) -> bool {
     }
 }
 
-/// By pipeline, the last command that runs or acts on what it is given.
+/// By pipeline, the last command that runs or acts on what it is given: a
+/// file the line wrote and then runs is given what was printed into it.
 pub(super) struct Sinks(std::collections::HashMap<usize, usize>);
 
 impl Sinks {
@@ -612,7 +613,43 @@ pub(super) fn sinks(cmds: &[Simple]) -> Sinks {
             && (c.words.first().is_some_and(sink)
                 || (!c.words.first().is_some_and(reader) && c.words.iter().any(sink)))
     });
-    Sinks(last.map(|(i, c)| (c.pipeline, i)).collect())
+    let mut fed: std::collections::HashMap<usize, usize> =
+        last.map(|(i, c)| (c.pipeline, i)).collect();
+    let mut ran = std::collections::HashMap::new();
+    for (i, c) in cmds.iter().enumerate() {
+        ran.extend(runs_file(c).map(|f| (f, i)));
+    }
+    for (i, c) in cmds.iter().enumerate().filter(|_| !ran.is_empty()) {
+        let w = super::shell::program_words(&c.words);
+        let tee = w.iter().position(|w| command_base(w) == "tee");
+        let to = tee.map_or(&[][..], |n| &w[n + 1..]);
+        for f in c.outs.iter().chain(to) {
+            if let Some(n) = ran.get(last_part(f)).filter(|n| **n > i) {
+                let last = fed.entry(c.pipeline).or_default();
+                *last = (*last).max(*n);
+            }
+        }
+    }
+    Sinks(fed)
+}
+
+fn last_part(path: &str) -> &str {
+    path.rsplit('/').next().unwrap_or(path)
+}
+
+/// The file a command runs, by its own name: `sh x.sh`, `. ./x.sh`,
+/// `./x.sh`.
+fn runs_file(c: &Simple) -> Option<&str> {
+    let w = super::shell::from_program(&c.words);
+    let head = w.first().filter(|_| !c.comment)?;
+    let b = command_base(head);
+    let given = SHELLS.contains(&b) || matches!(b, "source" | ".") || super::destroy::code(b);
+    let file = match given {
+        true => w[1..].iter().find(|a| !a.starts_with('-'))?,
+        false if head.contains('/') => head,
+        false => return None,
+    };
+    Some(last_part(file))
 }
 
 /// What a shell call writes. `texts` are the whole input's readings.

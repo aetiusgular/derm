@@ -6,6 +6,7 @@
 //! named in the answer's reason, which every record holds.
 
 use std::cell::RefCell;
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Arc};
@@ -267,15 +268,245 @@ pub fn context(call: &GateCall, normalized: &str, env: &Env) -> OpenCtx {
             &call.tool_input,
             &["source", "from", "src", "old", "origin"],
         ),
-        statements: if normalized.contains("search") {
-            Vec::new()
-        } else {
-            under(
-                &call.tool_input,
-                &["sql", "query", "queries", "statement", "statements"],
-            )
-        },
+        fresh: fresh(call, normalized, &homes),
+        statements: statements(call, normalized),
     }
+}
+
+/// The SQL a tool's fields hold: what stands under a name that says so, and a
+/// `query` where the tool's own name says it runs one, or that drops a
+/// database.
+fn statements(call: &GateCall, normalized: &str) -> Vec<String> {
+    use derm_core::open::destroy::{runs_sql, wipes};
+    if normalized.contains("search") {
+        return Vec::new();
+    }
+    let input = &call.tool_input;
+    let mut out = under(input, &["sql", "statement", "statements"]);
+    let queries = under(input, &["query", "queries"]).into_iter();
+    out.extend(queries.filter(|q| runs_sql(&call.tool) || wipes(q) == Some("a database")));
+    out
+}
+
+/// The environment files the call names that are not there yet, and of those a
+/// file tool writes the ones it only adds to, folded ([`OpenCtx::fresh`]).
+fn fresh(call: &GateCall, normalized: &str, homes: &[PathBuf]) -> HashSet<String> {
+    let base = folder(call);
+    if !core::is_shell_tool(normalized) {
+        let added = added(normalized, &call.tool_input);
+        let base: Vec<PathBuf> = base.into_iter().collect();
+        return written(normalized, &call.harness, &call.tool_input)
+            .into_iter()
+            .filter(|v| secrets::env_file(&fold_text(v)))
+            .filter(|v| added.contains(v) || absent(v, &base, homes))
+            .map(|v| fold_text(&v))
+            .collect();
+    }
+    let text = shell_text(normalized, &call.tool_input);
+    if !text.to_ascii_lowercase().contains(".env") {
+        return HashSet::new();
+    }
+    let read = shell::read(&shell::without_carried(&text));
+    let mut at = Folders {
+        at: base.into_iter().collect(),
+        moved: None,
+        level: 0,
+        outer: Vec::new(),
+    };
+    let (mut fresh, mut there) = (HashSet::new(), HashSet::new());
+    let mut looked = 0;
+    for c in &read.cmds {
+        at.enter(c.level);
+        for w in c.words.iter().chain(&c.outs) {
+            let low = fold_text(w);
+            if !secrets::env_file(&low) {
+                continue;
+            }
+            looked += at.at.len() + 1;
+            if looked > MAX_LOOKUPS {
+                bound::hit();
+                return HashSet::new();
+            }
+            let found = match absent(w, at.of(c.chain), homes) {
+                true => &mut fresh,
+                false => &mut there,
+            };
+            found.insert(low);
+        }
+        at.goes(&c.words, c.chain, homes);
+    }
+    // One name for two files counts as the one that is there.
+    fresh.retain(|w| !there.contains(w));
+    fresh
+}
+
+/// The folders a line's command may run in.
+struct Folders {
+    at: Vec<PathBuf>,
+    /// Where the last `cd` went, and its chain: what `&&` joins to it runs
+    /// only there.
+    moved: Option<(usize, Vec<PathBuf>)>,
+    level: usize,
+    outer: Vec<(usize, Vec<PathBuf>)>,
+}
+
+impl Folders {
+    fn of(&self, chain: usize) -> &[PathBuf] {
+        match &self.moved {
+            Some((n, to)) if *n == chain => to,
+            _ => &self.at,
+        }
+    }
+
+    /// A group's folder ends with it.
+    fn enter(&mut self, level: usize) {
+        if level > self.level {
+            self.outer.push((self.level, self.at.clone()));
+        }
+        while let Some((_, at)) = self.outer.pop_if(|(l, _)| *l >= level) {
+            self.at = at;
+            self.moved = None;
+        }
+        self.level = level;
+    }
+
+    /// After `words`: a folder that is there is gone into, any other may not
+    /// be. Where that cannot be told, or is too much to tell, none is known.
+    fn goes(&mut self, words: &[String], chain: usize, homes: &[PathBuf]) {
+        let w = shell::program_words(words);
+        let head = w.first().map(String::as_str).unwrap_or("");
+        if !matches!(head, "cd" | "pushd" | "popd") {
+            return;
+        }
+        let from = self.of(chain).to_vec();
+        let to = w[1..].iter().find(|a| !a.starts_with('-'));
+        let to = match to.filter(|_| head != "popd") {
+            Some(to) => places_of(to, &from, homes),
+            None if head == "cd" && w.len() == 1 => homes.to_vec(),
+            None => Vec::new(),
+        };
+        if to.is_empty() || to.iter().all(|d| d.is_dir()) {
+            self.at = to.clone();
+        } else {
+            let new = to.iter().filter(|d| !self.at.contains(d));
+            let new: Vec<PathBuf> = new.cloned().collect();
+            self.at.extend(new);
+        }
+        if self.at.len() > MAX_FOLDERS {
+            self.at.clear();
+        }
+        self.moved = Some((chain, to));
+    }
+}
+
+/// Every place `value` may name from `base` and the homes; none where a part
+/// of it is not shown.
+pub fn places_of(value: &str, base: &[PathBuf], homes: &[PathBuf]) -> Vec<PathBuf> {
+    let value = value.strip_prefix("file://").unwrap_or(value);
+    let home = ["~", "$HOME", "${HOME}"]
+        .iter()
+        .find_map(|h| value.strip_prefix(h))
+        .filter(|r| r.is_empty() || r.starts_with('/'));
+    let rest = home.unwrap_or(value);
+    if rest.contains(['$', '`', '*', '?', '[', '{', '\0']) || rest.starts_with('~') {
+        return Vec::new();
+    }
+    match home {
+        Some(r) => {
+            let below = r.trim_start_matches('/');
+            homes.iter().map(|h| h.join(below)).collect()
+        }
+        None if rest.starts_with('/') => vec![PathBuf::from(rest)],
+        None => base.iter().map(|b| b.join(rest)).collect(),
+    }
+}
+
+/// Whether there is nothing where `value` may lead, a link among it.
+fn absent(value: &str, base: &[PathBuf], homes: &[PathBuf]) -> bool {
+    use std::io::ErrorKind::{NotADirectory, NotFound};
+    let places = places_of(value, base, homes);
+    !places.is_empty()
+        && places.iter().all(|p| {
+            let plain = PathBuf::from(open::places::plain(&p.to_string_lossy()));
+            std::fs::symlink_metadata(plain)
+                .is_err_and(|e| matches!(e.kind(), NotFound | NotADirectory))
+        })
+}
+
+/// The files a file tool only adds to: a patch that takes no line of theirs
+/// out, an edit whose new text holds all of the old.
+pub fn added(normalized: &str, input: &Value) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut patches = false;
+    each(input, &mut |k, v| {
+        let patch = matches!(normalized, "apply_patch" | "patch");
+        if patch || k.to_ascii_lowercase().contains("patch") {
+            patches = true;
+            out.extend(added_by_patch(v));
+        }
+    });
+    if patches || !keeps_the_old(input).unwrap_or(false) {
+        return out;
+    }
+    named(normalized, input)
+}
+
+/// The files a patch, Codex's or a unified diff, changes with new lines alone.
+fn added_by_patch(patch: &str) -> Vec<String> {
+    let mut files: Vec<(String, bool)> = Vec::new();
+    for line in patch.lines() {
+        let named = line
+            .strip_prefix("*** Update File: ")
+            .or_else(|| line.strip_prefix("+++ "));
+        if let Some(f) = named {
+            files.push((f.trim().to_string(), true));
+        } else if line.starts_with("*** ") || line.starts_with("--- ") {
+            // The next file's, or a move.
+            if line.starts_with("*** Move to: ") {
+                files.pop();
+            }
+            if line.starts_with("*** Add File: ") || line.starts_with("*** Delete File: ") {
+                files.push((String::new(), false));
+            }
+        } else if line.starts_with('-') {
+            if let Some(f) = files.last_mut() {
+                f.1 = false;
+            }
+        }
+    }
+    let taken: Vec<String> = files.iter().filter(|f| !f.1).map(|f| f.0.clone()).collect();
+    let kept = files.into_iter().map(|f| f.0);
+    kept.filter(|f| !f.is_empty() && !taken.contains(f))
+        .flat_map(|f| {
+            let own = f.strip_prefix("b/").map(str::to_string);
+            std::iter::once(f).chain(own)
+        })
+        .collect()
+}
+
+/// Whether each new text of an edit holds the one it replaces; `None`: there
+/// is no such pair.
+fn keeps_the_old(v: &Value) -> Option<bool> {
+    let mut all = None;
+    let mut todo = vec![v];
+    while let Some(v) = todo.pop() {
+        match v {
+            Value::Array(a) => todo.extend(a),
+            Value::Object(o) => {
+                let text = |name: &str| {
+                    let has = |k: &String| key_words(k).iter().any(|w| w == name);
+                    o.iter().find(|(k, _)| has(k)).and_then(|(_, v)| v.as_str())
+                };
+                if let (Some(old), Some(new)) = (text("old"), text("new")) {
+                    let keeps = !old.is_empty() && new.contains(old);
+                    all = Some(all.unwrap_or(true) && keeps);
+                }
+                todo.extend(o.values());
+            }
+            _ => {}
+        }
+    }
+    all
 }
 
 /// The strings that stand under a key with one of `words` in its name.
@@ -544,9 +775,17 @@ fn text_key(k: &str) -> bool {
 }
 
 /// The secret path `value`, read from `base` or a home, leads to through a
-/// link.
-fn leads_to_a_secret(value: &str, base: Option<&Path>, homes: &[PathBuf]) -> Option<&'static str> {
+/// link; one that is still `left` to run is none.
+fn leads_to_a_secret(
+    value: &str,
+    base: Option<&Path>,
+    homes: &[PathBuf],
+    left: Option<fn(&str) -> bool>,
+) -> Option<&'static str> {
     leads_to(value, base, homes, &|below| {
+        if left.is_some_and(|f| f(below)) {
+            return None;
+        }
         secrets::named(&readings(below)).or_else(|| {
             secrets::private_key(below).then_some("a key or environment file by its name")
         })
@@ -630,9 +869,10 @@ pub fn linked_secret(
 ) -> Option<&'static str> {
     let homes = env.homes();
     let base = folder(call);
+    let ctx = context(call, normalized, env);
     if core::is_shell_tool(normalized) {
         let text = shell::without_carried(text);
-        return linked_words(&text, base.as_deref(), &homes)
+        return linked_words(&text, base.as_deref(), &homes, &ctx)
             .into_iter()
             .map(|(_, e)| e)
             .next();
@@ -644,25 +884,50 @@ pub fn linked_secret(
     values
         .iter()
         .take(MAX_LOOKUPS)
-        .find_map(|v| leads_to_a_secret(v, base.as_deref(), &homes))
+        .find_map(|v| leads_to_a_secret(v, base.as_deref(), &homes, left(v, &ctx)))
+}
+
+/// Whether a file tool's path may run though it is on a list
+/// (`secrets::left_to_run`): one of ssh's public files it does not write, or
+/// an environment file it makes or adds to.
+fn left(value: &str, ctx: &OpenCtx) -> Option<fn(&str) -> bool> {
+    let v = fold_text(value);
+    let written = ctx.written.iter().flatten().any(|w| w == value);
+    if secrets::public(&v) {
+        return (!written).then_some(secrets::public);
+    }
+    (ctx.fresh.contains(&v) && secrets::env_file(&v)).then_some(secrets::env_file)
 }
 
 /// The words of shell text that lead to a secret through a link, folded, with
 /// the entry. The text is read before the fold: a path has its own case.
-fn linked_words(text: &str, base: Option<&Path>, homes: &[PathBuf]) -> Vec<(String, &'static str)> {
+fn linked_words(
+    text: &str,
+    base: Option<&Path>,
+    homes: &[PathBuf],
+    ctx: &OpenCtx,
+) -> Vec<(String, &'static str)> {
     let read = shell::read(text);
+    // The same commands, folded, where the fold leaves the splits alone and a
+    // name on the line may be one that is left to run.
+    let low = fold_text(text);
+    let near = [".ssh/", ".pub", ".env"].iter().any(|n| low.contains(n));
+    let folded = near.then(|| shell::read_folded(text, &low));
+    let folded = folded.filter(|f| read.sure && f.cmds.len() == read.cmds.len());
     let mut at = base.map(Path::to_path_buf);
     // A folder change may fail or end with its group: each one is tried.
     let mut dirs: Vec<PathBuf> = at.iter().cloned().collect();
     let mut out = Vec::new();
     let mut seen = std::collections::HashSet::new();
     let mut looked = 0;
-    for c in &read.cmds {
+    for (i, c) in read.cmds.iter().enumerate() {
         for (k, w) in c.words.iter().chain(&c.ins).enumerate() {
             let looks = [&c.text_only, &c.name_only];
             if read.sure && looks.iter().any(|v| v.get(k) == Some(&true)) {
                 continue;
             }
+            let left = folded.as_ref().map(|f| &f.cmds);
+            let left = left.and_then(|c| secrets::left_to_run(c, i, k, false, ctx));
             // An option's own value: `--file=notes`, `if=notes`.
             for v in parts(w).filter(|v| seen.insert((v.to_string(), dirs.len()))) {
                 looked += dirs.len().max(1);
@@ -674,7 +939,7 @@ fn linked_words(text: &str, base: Option<&Path>, homes: &[PathBuf]) -> Vec<(Stri
                 let none = dirs.is_empty().then_some(None);
                 if let Some(e) = bases
                     .chain(none)
-                    .find_map(|d| leads_to_a_secret(v, d, homes))
+                    .find_map(|d| leads_to_a_secret(v, d, homes, left))
                 {
                     out.push((fold_text(w), e));
                 }
@@ -709,10 +974,13 @@ pub fn reads_a_secret(call: &GateCall, normalized: &str, env: &Env) -> bool {
         let folded = fold_text(&raw);
         let mut read = shell::read_folded(&raw, &folded);
         read.sure &= raw.is_ascii();
-        if secrets::prints_a_token(&folded, &read).is_some() {
+        let powershell = policy::POWERSHELL_TOOLS.contains(&normalized);
+        if secrets::prints_a_token(&folded, &read).is_some()
+            || (powershell && secrets::lists_variables(&folded))
+        {
             return true;
         }
-        let linked = linked_words(&raw, base.as_deref(), &homes);
+        let linked = linked_words(&raw, base.as_deref(), &homes, &ctx);
         let to_one = |w: &str| linked.iter().any(|(l, _)| l == w);
         return secrets::in_shell(&readings(&folded), &read, &ctx, &to_one).is_some_and(|o| o.read);
     }
@@ -721,8 +989,9 @@ pub fn reads_a_secret(call: &GateCall, normalized: &str, env: &Env) -> bool {
     }
     let places = open::places::Places::new(&ctx);
     ctx.named.iter().flatten().any(|v| {
-        secrets::path_named(&fold_text(v), &places).is_some()
-            || leads_to_a_secret(v, base.as_deref(), &homes).is_some()
+        let left = left(v, &ctx);
+        (left.is_none() && secrets::path_named(&fold_text(v), &places).is_some())
+            || leads_to_a_secret(v, base.as_deref(), &homes, left).is_some()
     })
 }
 
@@ -757,6 +1026,55 @@ pub fn linked_reason(entry: &str) -> (Option<policy::Permission>, String) {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn an_edit_that_only_adds_is_known() {
+        let adds = |v: Value| added("edit", &v).iter().any(|f| f == "a.env");
+        assert!(adds(
+            json!({"path": "a.env", "oldText": "a", "newText": "a\nb"})
+        ));
+        assert!(adds(json!({"file_path": "a.env", "edits": [
+            {"old_string": "a", "new_string": "ab"}, {"old_string": "c", "new_string": "c"}]})));
+        for v in [
+            json!({"path": "a.env", "oldText": "a", "newText": "b"}),
+            json!({"path": "a.env", "oldText": "", "newText": "b"}),
+            json!({"path": "a.env", "content": "b"}),
+            json!({"path": "a.env", "edits": [
+                {"oldText": "a", "newText": "ab"}, {"oldText": "c", "newText": "d"}]}),
+        ] {
+            assert!(!adds(v.clone()), "{v}");
+        }
+        let patch = "*** Begin Patch\n*** Update File: a.env\n@@\n a\n+b\n\
+                     *** Update File: b.env\n@@\n-a\n+b\n*** Add File: c\n+x\n*** End Patch";
+        assert_eq!(added("apply_patch", &json!(patch)), ["a.env"]);
+        let moved = "*** Update File: a.env\n*** Move to: c\n@@\n+b";
+        assert!(added("apply_patch", &json!(moved)).is_empty());
+        let diff = "--- a/a.env\n+++ b/a.env\n@@ -1 +1,2 @@\n a\n+b\n--- a/b\n+++ b/b\n-x\n";
+        assert_eq!(added_by_patch(diff), ["b/a.env", "a.env"]);
+    }
+
+    #[test]
+    fn a_folder_is_gone_into_only_where_it_is_there() {
+        let home = std::env::temp_dir();
+        let mut f = Folders {
+            at: vec![home.clone()],
+            moved: None,
+            level: 0,
+            outer: Vec::new(),
+        };
+        let cd = |to: &str| ["cd".to_string(), to.to_string()];
+        let gone = home.join("no such folder");
+        f.enter(1);
+        f.goes(&["ls".to_string()], 1, &[]);
+        f.goes(&cd("no such folder"), 1, &[]);
+        assert_eq!(f.of(1), std::slice::from_ref(&gone));
+        assert_eq!(f.of(2), [home.clone(), gone]);
+        f.enter(0);
+        assert_eq!(f.of(1), std::slice::from_ref(&home));
+        f.goes(&cd("$X"), 3, &[]);
+        assert!(f.of(4).is_empty());
+        assert!(!absent("a", f.of(4), &[]) && !absent("~", &[], &[home]));
+    }
 
     #[test]
     fn a_writers_text_is_no_path_and_a_reader_writes_none() {

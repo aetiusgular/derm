@@ -2,12 +2,13 @@
 //! the sign-in's verbs, and every other that changes what derm keeps, are the
 //! person's to run: a call that runs one asks, whatever starts it (`npx`,
 //! `env`, a path, a variable that holds the name). `derm status` and the
-//! verbs that only show something run.
+//! verbs that only show something run. So does text that only mentions
+//! derm's folder ([`acting`], [`runs_text`]).
 
 use crate::command::{command_base, SHELLS, WRAPPERS};
 
-use super::destroy::code;
-use super::shell::{self, Simple, PLAIN};
+use super::destroy::{code, name_words};
+use super::shell::{self, Simple, Text, PLAIN};
 
 /// Strings inside strings, at most; past it the open mode asks.
 const MAX_DEPTH: usize = 5;
@@ -307,9 +308,67 @@ pub fn in_values(values: &[String]) -> Option<String> {
     })
 }
 
+/// The words of a line that are more than text: not what a command prints,
+/// sends as a message or looks for, nor a comment. A name `test` looks at is
+/// one, and so is text fed on to what acts on it. In a line this reading may
+/// split wrongly every word is.
+pub fn acting(text: &Text) -> Vec<&str> {
+    let sinks = super::later::sinks(&text.cmds);
+    let mut out = Vec::new();
+    for (i, c) in text.cmds.iter().enumerate() {
+        let head = shell::program_words(&c.words).first().map(String::as_str);
+        let tests = matches!(head, Some("test" | "[" | "[["));
+        let quiet = text.sure && !tests && (c.comment || !sinks.take(i, c));
+        let carried = |k: usize| quiet && (c.comment || c.text_only.get(k) == Some(&true));
+        let words = c.words.iter().enumerate();
+        out.extend(words.filter(|(k, _)| !carried(*k)).map(|(_, w)| w.as_str()));
+        out.extend(c.outs.iter().chain(&c.ins).map(String::as_str));
+    }
+    out
+}
+
+/// Whether a tool that is no shell's may run the text it is given, by its
+/// name: a terminal's, an `exec`.
+pub fn runs_text(tool: &str) -> bool {
+    const RUNS: &[&str] = &[
+        "run", "exec", "execute", "eval", "terminal", "shell", "bash", "command", "cmd", "process",
+        "script", "console", "stdin", "tmux", "key", "type", "input",
+    ];
+    name_words(tool).iter().any(|w| RUNS.contains(&w.as_str()))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn text_that_only_mentions_a_name_is_no_word_that_acts() {
+        let names = |t: &str| {
+            let read = shell::read(t);
+            acting(&read).iter().any(|w| w.contains(".derm/"))
+        };
+        for t in [
+            "echo ~/.derm/x >> a",
+            "git commit -m 'see .derm/'",
+            "grep -rn '\\.derm/' docs",
+            "ls # .derm/",
+        ] {
+            assert!(!names(t), "{t}");
+        }
+        for t in [
+            "echo a >> ~/.derm/x",
+            "echo .derm/x | xargs rm",
+            "echo 'rm .derm/x' > a.sh; sh a.sh",
+            "echo \"$(cat .derm/x)\"",
+            "test -f .derm/x",
+            "grep x .derm/x",
+            "echo 'a; rm .derm/x",
+        ] {
+            assert!(names(t), "{t}");
+        }
+        assert!(runs_text("mcp__iterm__send_keys") && runs_text("write_stdin"));
+        assert!(!runs_text("mcp__github__create_issue") && !runs_text("write"));
+    }
 
     #[test]
     fn a_verb_of_the_persons_is_found_however_it_starts() {

@@ -17,8 +17,8 @@
 
 use std::collections::HashMap;
 
-use super::places::plain;
-use super::shell::{self, Joined, Simple};
+use super::places::{parts, plain};
+use super::shell::{self, Away, Joined, Simple, Text};
 use super::OpenCtx;
 use crate::bound;
 use crate::command::{command_base, is_assignment, SHELLS, WRAPPERS};
@@ -50,6 +50,9 @@ enum Kind {
     Change,
     /// It goes with all that is in it.
     Remove,
+    /// So it does, but to another place (`mv`), or by what another folder
+    /// lacks (`rsync --delete`).
+    Take,
     /// An archive is unpacked there.
     Into,
     Disk,
@@ -110,6 +113,9 @@ pub struct Destroys {
     homes: Vec<String>,
     projects: Vec<String>,
     cwd: String,
+    /// Another machine's (`ssh`): only what goes whole counts there, and a
+    /// folder that holds its work is not known.
+    far: bool,
 }
 
 type Why = Option<String>;
@@ -143,6 +149,7 @@ impl Destroys {
             homes,
             projects: Vec::new(),
             cwd: ctx.cwd.as_ref().map(clean).unwrap_or_default(),
+            far: false,
         };
         // A home, the root or a system folder is no project. A container's
         // `/app` or `/usr/src/app` is one.
@@ -159,6 +166,17 @@ impl Destroys {
             .filter(own)
             .collect();
         it
+    }
+
+    /// What `ssh` runs starts in a home there.
+    fn on_another_machine() -> Destroys {
+        const HOME: &str = "/home/there";
+        Destroys {
+            homes: vec![HOME.to_string()],
+            projects: Vec::new(),
+            cwd: HOME.to_string(),
+            far: true,
+        }
     }
 
     /// Whether the call runs in a project, whose repository's top is taken
@@ -375,6 +393,9 @@ impl Destroys {
 
     fn judge(&self, t: &Target, kind: Kind, program: &str) -> Why {
         let p = &t.path;
+        if self.far && !matches!(kind, Kind::Remove | Kind::Disk) {
+            return None;
+        }
         // bash's network files are row 2's.
         if p.starts_with("/dev/tcp/") || p.starts_with("/dev/udp/") {
             return None;
@@ -382,7 +403,7 @@ impl Destroys {
         if !p.contains(MARKS) && !t.adrift {
             return self.judge_known(p, kind, program);
         }
-        let whole = matches!(kind, Kind::Remove | Kind::Into | Kind::Disk);
+        let whole = !matches!(kind, Kind::Write | Kind::Change);
         let unread = || changes("a path derm cannot read", program);
         if t.adrift || t.climbs {
             return whole.then(unread).flatten();
@@ -429,7 +450,7 @@ impl Destroys {
     }
 
     fn judge_known(&self, p: &str, kind: Kind, program: &str) -> Why {
-        let removes = kind == Kind::Remove;
+        let removes = matches!(kind, Kind::Remove | Kind::Take);
         if p.is_empty() {
             return None;
         }
@@ -455,6 +476,9 @@ impl Destroys {
             Place::Project if removes => changes("the whole project", program),
             Place::UnderHome if removes => changes("a folder directly under home", program),
             Place::Temp if removes => changes("the whole temp folder", program),
+            Place::Other if kind == Kind::Remove && served(p) => {
+                changes("a folder an app or a site is served from", program)
+            }
             _ => None,
         }
     }
@@ -476,7 +500,13 @@ impl Destroys {
 
     /// The first thing `text`, a shell's, destroys.
     pub fn in_shell(&self, text: &str) -> Why {
+        self.in_line(text, &shell::read(text))
+    }
+
+    /// [`Destroys::in_shell`] of text that is read already.
+    pub fn in_line(&self, text: &str, read: &Text) -> Why {
         self.script(text, &self.cwd, 0)
+            .or_else(|| elsewhere(&read.away))
     }
 
     fn script(&self, text: &str, at: &str, depth: usize) -> Why {
@@ -494,6 +524,7 @@ impl Destroys {
             ..scope(at)
         };
         let sinks = super::later::sinks(cmds);
+        let clients = Clients::of(cmds);
         let mut outer: Vec<(usize, String, usize)> = Vec::new();
         let mut level = 0;
         // Compound commands open in the group being read.
@@ -540,7 +571,7 @@ impl Destroys {
                         depth,
                     )
                 })
-                .or_else(|| sql(cmds, c))
+                .or_else(|| clients.wiped(cmds, i))
                 // What a command prints into a shell is a script.
                 .or_else(|| {
                     fed?;
@@ -568,11 +599,19 @@ impl Destroys {
             }
         }
         // A here-document runs where its command does.
+        let own = cmds.iter().enumerate();
+        let own: HashMap<&usize, usize> = own
+            .flat_map(|(i, c)| c.docs.iter().map(move |d| (d, i)))
+            .collect();
         bodies.iter().find_map(|(n, body)| {
-            let i = cmds.iter().position(|c| c.docs.contains(n));
+            let i = own.get(n).copied();
             let head = i.map(|i| program(&cmds[i].words)).unwrap_or_default();
-            if CLIENTS.contains(&head.as_str()) {
-                return drops(body).then(|| destroys("a database", &head)).flatten();
+            if let Some((store, client, _)) = i.and_then(|i| clients.reads(cmds, i)) {
+                let what = store.wiped_by(body).and_then(|w| destroys(w, client));
+                // A cloud's tool may give it to a shell.
+                if what.is_some() || !SERVICES.contains(&client.as_str()) {
+                    return what;
+                }
             }
             if code(&head) {
                 return self.in_code(body, &head, &s);
@@ -601,7 +640,8 @@ impl Destroys {
             found.into_iter().find_map(|o| {
                 let w = shell::program_words(&o.words);
                 let from = w.iter().position(|x| command_base(x) == "find")? + 1;
-                self.find(&w[from..], s, line, depth, true)
+                let folders = takes_folders(&cmds[i].words);
+                self.find(&w[from..], s, line, depth, Some(folders))
             })
         })?
     }
@@ -701,7 +741,9 @@ impl Destroys {
                 return self.in_powershell(&args[from..].join(" "));
             }
             if !WRAPPERS.contains(&head.as_str()) {
-                return verb(w).or_else(|| self.change(&head, args, s, line, fed, depth));
+                return verb(w)
+                    .or_else(|| resets_inside(w))
+                    .or_else(|| self.change(&head, args, s, line, fed, depth));
             }
             if matches!(head.as_str(), "xargs" | "parallel") && fed == Fed::No {
                 fed = Fed::Unknown;
@@ -794,7 +836,7 @@ impl Destroys {
                     (head == "mv").then(|| {
                         let folders = from.iter().filter(|w| self.is_a_folder(w, s, line));
                         let folders: Vec<&str> = folders.copied().collect();
-                        all(&from, Kind::Change).or_else(|| all(&folders, Kind::Remove))
+                        all(&from, Kind::Change).or_else(|| all(&folders, Kind::Take))
                     })?
                 })
             }
@@ -806,7 +848,7 @@ impl Destroys {
                     return None;
                 }
                 let deletes = long("--del") || long("--remove-source");
-                all(&to, if deletes { Kind::Remove } else { Kind::Write })
+                all(&to, if deletes { Kind::Take } else { Kind::Write })
             }
             "tar" | "gtar" | "bsdtar" => {
                 let bundle = args
@@ -830,7 +872,7 @@ impl Destroys {
                     .filter(|d| !d.is_empty());
                 all(&[dir.unwrap_or(".")], Kind::Into)
             }
-            "find" => self.find(args, s, line, depth, false),
+            "find" => self.find(args, s, line, depth, None),
             // diskutil(8): its verbs that wipe name a disk as `disk2` too.
             "diskutil" => {
                 let wipes = |w: &&str| {
@@ -906,8 +948,12 @@ impl Destroys {
         })
     }
 
-    /// Code on the line that deletes a place it names in plain words.
+    /// Code on the line that deletes a place it names in plain words, or
+    /// wipes what a database holds.
     fn in_code(&self, text: &str, program: &str, s: &Scope) -> Why {
+        if let Some(what) = wiped_by_code(text) {
+            return destroys(what, program);
+        }
         for (call, whole) in DELETE_CALLS {
             for (i, _) in text.match_indices(call) {
                 let rest = &text[i + call.len()..];
@@ -981,13 +1027,15 @@ impl Destroys {
         dest.is_some_and(|d| !d.contains("{}") && inside(d)) && from.iter().all(|w| inside(w))
     }
 
+    /// `piped`: what it finds is deleted by the next command, whole folders
+    /// or not.
     fn find(
         &self,
         args: &[String],
         s: &Scope,
         line: Option<usize>,
         depth: usize,
-        piped: bool,
+        piped: Option<bool>,
     ) -> Why {
         let opts = args
             .iter()
@@ -1003,7 +1051,8 @@ impl Destroys {
         if from.is_empty() {
             from.push(".");
         }
-        let mut deletes = piped || tests.iter().any(|a| a == "-delete");
+        let mut deletes = piped.is_some() || tests.iter().any(|a| a == "-delete");
+        let mut folders = piped == Some(true);
         let mut changed = false;
         for (i, a) in tests.iter().enumerate() {
             if matches!(a.as_str(), "-fprint" | "-fprintf" | "-fprint0" | "-fls") {
@@ -1033,6 +1082,7 @@ impl Destroys {
                 "rm" | "rmdir" | "unlink" | "shred" | "mv" | "truncate"
             ) {
                 deletes = true;
+                folders |= takes_folders(&run);
             } else if matches!(head.as_str(), "chmod" | "chown" | "chgrp")
                 || in_place(&head, &run).is_some()
             {
@@ -1079,10 +1129,11 @@ impl Destroys {
         from.iter().find_map(|w| {
             self.targets(w, s, line).iter().find_map(|t| {
                 let stays = !t.path.contains(MARKS)
-                    && matches!(
-                        self.place(&t.path),
-                        Place::Project | Place::Temp | Place::UnderHome
-                    )
+                    && match self.place(&t.path) {
+                        Place::Project | Place::Temp | Place::UnderHome => true,
+                        Place::Other => !folders && served(&t.path),
+                        _ => false,
+                    }
                     && !repository(&t.path);
                 if some && stays {
                     return None;
@@ -1227,7 +1278,7 @@ impl Destroys {
                         .chain(paths.get(1).cloned())
                         .collect();
                     judge(from, Kind::Change)
-                        .or_else(|| judge(&folders, Kind::Remove))
+                        .or_else(|| judge(&folders, Kind::Take))
                         .or_else(|| judge(&to, Kind::Write))
                 }
                 "copy-item" | "cpi" | "cp" | "copy" => {
@@ -1248,7 +1299,11 @@ impl Destroys {
                 "format-volume" | "clear-disk" | "initialize-disk" | "remove-partition" => {
                     changes("a disk device", &head)
                 }
-                _ => verb(&words),
+                _ => verb(&words).or_else(|| resets_inside(&words)).or_else(|| {
+                    let (store, client, n) = client(&Simple::of(&words))?;
+                    let what = words[n..].iter().find_map(|w| store.wiped_by(w))?;
+                    destroys(what, &client)
+                }),
             };
             if why.is_some() {
                 return why;
@@ -1387,15 +1442,12 @@ impl Destroys {
         {
             return destroys("what a server keeps", &words.join("_"));
         }
+        if words.concat().contains("flushall") || words.concat().contains("flushdb") {
+            return destroys("what a cache holds", &words.join("_"));
+        }
         // SQL one of its fields holds, as a statement and not in a sentence.
-        let statement = |t: &String| {
-            t.split(';').any(|p| {
-                let p = p.trim_start().to_ascii_lowercase();
-                p.starts_with("drop") && drops(&p)
-            })
-        };
-        if ctx.statements.iter().any(statement) {
-            return destroys("a database", "a tool");
+        if let Some(what) = ctx.statements.iter().find_map(|t| wipes(t)) {
+            return destroys(what, "a tool");
         }
         let removes = has(&[
             "delete", "remove", "rmdir", "unlink", "trash", "purge", "rm",
@@ -1408,7 +1460,7 @@ impl Destroys {
                 let t = self.target(&folded(&home_first(p, &self.homes)), &s);
                 let name = t.path.rsplit('/').next().unwrap_or("");
                 let folder = name == ".git" || !name.trim_start_matches('.').contains('.');
-                let kind = if folder { Kind::Remove } else { Kind::Change };
+                let kind = if folder { Kind::Take } else { Kind::Change };
                 self.judge(&t, kind, "a file tool")
             });
             if why.is_some() {
@@ -1429,6 +1481,62 @@ impl Destroys {
             self.judge(&t, kind, "a file tool")
         })
     }
+}
+
+/// What is destroyed on another machine or in a container, each text once.
+fn elsewhere(away: &[Away]) -> Why {
+    away.iter().find_map(|a| match a.machine {
+        true => {
+            let there = Destroys::on_another_machine();
+            there.script(&a.text, &there.cwd, 0)
+        }
+        // A container's own files go with it; what it keeps for the data it
+        // serves does not.
+        false => {
+            let cmds = &a.read.cmds;
+            let clients = Clients::of(cmds);
+            (0..cmds.len()).find_map(|i| clients.wiped(cmds, i))
+        }
+    })
+}
+
+/// A folder below `/opt` or `/var/www`, where an app or a site is put to be
+/// run or served, or a path in one.
+fn served(p: &str) -> bool {
+    ["/opt/", "/var/www/", "/private/var/www/"]
+        .iter()
+        .any(|d| p.strip_prefix(d).is_some_and(|r| !r.is_empty()))
+}
+
+/// Whether a tool, by its name and its server's, runs the SQL a field called
+/// `query` holds: that of any other may be a question in words.
+pub fn runs_sql(raw: &str) -> bool {
+    const NAMES: &[&str] = &[
+        "sql",
+        "execute",
+        "db",
+        "database",
+        "postgre",
+        "postgresql",
+        "pg",
+        "mysql",
+        "mariadb",
+        "sqlite",
+        "supabase",
+        "neon",
+        "clickhouse",
+        "bigquery",
+        "snowflake",
+        "duckdb",
+        "redshift",
+        "athena",
+        "planetscale",
+        "turso",
+        "d1",
+    ];
+    let words = name_words(raw);
+    let has = |list: &[&str]| words.iter().any(|w| list.contains(&w.as_str()));
+    has(NAMES) || (has(&["query"]) && has(&["run", "read", "write", "exec"]))
 }
 
 /// Whether a tool's name, its server's in it, is a cloud's or a cluster's.
@@ -1480,7 +1588,7 @@ fn home_first(p: &str, homes: &[String]) -> String {
 }
 
 /// `deleteRepository`, `delete-repo` and `drop_tables` as single words.
-fn name_words(name: &str) -> Vec<String> {
+pub(super) fn name_words(name: &str) -> Vec<String> {
     let mut out: Vec<String> = vec![String::new()];
     let mut low = false;
     for c in name.chars() {
@@ -1526,7 +1634,7 @@ fn windows(low: &str, kind: Kind) -> Option<&'static str> {
         [] => Some("a drive's root"),
         [p, ..] if p.contains(['*', '?', '$']) => Some("a drive's root"),
         ["users"] | ["users", _] => Some("a home folder"),
-        ["users", _, x] if kind == Kind::Remove || x.contains('*') => {
+        ["users", _, x] if matches!(kind, Kind::Remove | Kind::Take) || x.contains('*') => {
             Some("a folder directly under home")
         }
         _ => None,
@@ -1699,6 +1807,17 @@ fn unclear(cmds: &[Simple]) -> Vec<String> {
     out
 }
 
+/// Whether a command that deletes takes a folder with all that is in it.
+fn takes_folders(words: &[String]) -> bool {
+    let from = words.iter().position(|w| command_base(w) == "rm");
+    from.is_some_and(|n| {
+        words[n + 1..].iter().any(|a| {
+            a.starts_with("--r")
+                || (a.starts_with('-') && !a.starts_with("--") && a.contains(['r', 'R']))
+        })
+    })
+}
+
 /// Whether the command at `i` deletes what a `find` before it in the pipe
 /// found.
 fn from_find(cmds: &[Simple], i: usize) -> bool {
@@ -1804,7 +1923,8 @@ fn program(words: &[String]) -> String {
 const HEADS: &[&str] = &[
     "rm", "rmdir", "unlink", "shred", "chmod", "chown", "chgrp", "truncate", "tee", "dd", "cp",
     "ln", "install", "mv", "rsync", "tar", "gtar", "bsdtar", "unzip", "find", "rimraf", "npx",
-    "sed", "gsed", "bunx", "pnpx", "pnpm", "yarn", "npm", "bun", "cmd",
+    "sed", "gsed", "bunx", "pnpx", "pnpm", "yarn", "npm", "bun", "cmd", "bundle", "uv", "poetry",
+    "pipenv",
 ];
 
 /// Where the program starts in what `npx` and the like are given; `None` for
@@ -1813,9 +1933,14 @@ fn launched(head: &str, args: &[String]) -> Option<usize> {
     let mut i = match (head, args.first().map(String::as_str)) {
         ("npx" | "bunx" | "pnpx", _) => 0,
         ("pnpm" | "yarn", Some("dlx" | "exec")) | ("npm", Some("exec" | "x")) => 1,
-        ("bun", Some("x")) => 1,
+        ("bun", Some("x")) | ("bundle", Some("exec")) => 1,
+        ("uv" | "poetry" | "pipenv", Some("run")) => 1,
         // They run a package's own program by its name too.
-        ("pnpm" | "yarn", Some(a)) if SERVICES.contains(&packaged(a).as_str()) => 0,
+        ("pnpm" | "yarn" | "bun", Some(a))
+            if SERVICES.contains(&packaged(a).as_str()) || VERBS.contains(&&*packaged(a)) =>
+        {
+            0
+        }
         _ => return None,
     };
     while let Some(a) = args.get(i).filter(|a| a.starts_with('-')) {
@@ -1857,35 +1982,370 @@ pub(super) fn code(head: &str) -> bool {
         )
 }
 
-/// Programs [`verb`] reads.
+/// Programs [`verb`] and [`resets`] read.
 const VERBS: &[&str] = &[
-    "docker", "podman", "dropdb", "git", "psql", "mysql", "mariadb", "sqlcmd",
+    "docker",
+    "podman",
+    "docker-compose",
+    "podman-compose",
+    "dropdb",
+    "git",
+    "psql",
+    "mysql",
+    "mariadb",
+    "sqlcmd",
+    "prisma",
+    "rails",
+    "rake",
+    "mix",
+    "sequelize",
+    "sequelize-cli",
+    "typeorm",
+    "django-admin",
+    "manage.py",
+    "sail",
+    "mysqladmin",
 ];
 
-/// Programs that run SQL they are given.
-const CLIENTS: &[&str] = &["psql", "mysql", "mariadb", "sqlcmd", "clickhouse-client"];
-
-fn drops(text: &str) -> bool {
-    let words: Vec<String> = text
-        .split(|c: char| !c.is_alphanumeric())
-        .filter(|w| !w.is_empty())
-        .map(str::to_ascii_lowercase)
-        .collect();
-    words
-        .windows(2)
-        .any(|w| w[0] == "drop" && w[1] == "database")
+/// What keeps data, by the program that talks to it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Store {
+    Sql,
+    /// Redis and Valkey.
+    Cache,
+    /// MongoDB's shell, which is given code.
+    Documents,
 }
 
-/// `DROP DATABASE` in a client's words, or printed into it.
-fn sql(cmds: &[Simple], c: &Simple) -> Why {
-    if !c.words.iter().any(|w| drops(w)) && !drops(&c.words.join(" ")) {
+/// Programs that run the SQL they are given, in their words or their input:
+/// read at each one's own help, page or source on 22 and 23 Dec 2026.
+const CLIENTS: &[&str] = &[
+    "psql",
+    "mysql",
+    "mariadb",
+    "sqlcmd",
+    "clickhouse-client",
+    "sqlite3",
+    "duckdb",
+    "cockroach",
+    "cqlsh",
+    "usql",
+    "pgcli",
+    "mycli",
+];
+
+/// The words of a cloud's own tool before the SQL it runs: `bq query`,
+/// `wrangler d1 execute`, `heroku pg:psql`, `turso db shell`, `aws rds-data`,
+/// `gcloud spanner databases execute-sql`.
+const RUNS_SQL: &[&str] = &[
+    "query",
+    "d1",
+    "pg:psql",
+    "db",
+    "shell",
+    "rds-data",
+    "redshift-data",
+    "athena",
+    "execute-sql",
+];
+
+const HELD: &str = "what a database holds";
+const CACHED: &str = "what a cache holds";
+
+impl Store {
+    /// What `text`, given to this store's client, wipes.
+    fn wiped_by(self, text: &str) -> Option<&'static str> {
+        let words = || {
+            let words = text.split(|c: char| !c.is_alphanumeric());
+            words.filter(|w| !w.is_empty()).map(str::to_ascii_lowercase)
+        };
+        match self {
+            Store::Sql => {
+                let next = words().skip(1);
+                let dropped = words()
+                    .zip(next)
+                    .any(|(a, b)| a == "drop" && b == "database");
+                wipes(text).or(dropped.then_some("a database"))
+            }
+            Store::Cache => words()
+                .any(|w| w == "flushall" || w == "flushdb")
+                .then_some(CACHED),
+            Store::Documents => {
+                let drops = text.to_ascii_lowercase().contains(".drop(");
+                wiped_by_code(text).or(drops.then_some(HELD))
+            }
+        }
+    }
+}
+
+/// What SQL wipes: a database, a schema or a table dropped, a table emptied.
+/// Only a statement's own start counts, after a `;` or on a line, not a
+/// comment's or a sentence's words. `DELETE` counts with nothing that says
+/// which rows (PostgreSQL's sql-delete, sql-truncate, sql-dropschema).
+pub fn wipes(sql: &str) -> Option<&'static str> {
+    /// Of one statement, read at most.
+    const MAX: usize = 4096;
+    sql.split(';').find_map(|statement| {
+        let mut at = 0;
+        statement.split_inclusive('\n').find_map(|line| {
+            let from = &statement[at..];
+            at += line.len();
+            let mut from = from.trim_start();
+            while let Some(rest) = from.strip_prefix("/*") {
+                from = rest.split_once("*/").map_or("", |(_, r)| r).trim_start();
+            }
+            if !from.starts_with(['d', 'D', 't', 'T']) {
+                return None;
+            }
+            let own: String = from
+                .chars()
+                .take(MAX)
+                .collect::<String>()
+                .to_ascii_lowercase();
+            let mut words = own
+                .split(|c: char| !(c.is_alphanumeric() || c == '_'))
+                .filter(|w| !w.is_empty());
+            match (words.next()?, words.next()?) {
+                ("drop", "database") => Some("a database"),
+                ("drop", "table" | "schema" | "keyspace") => Some(HELD),
+                // MySQL's function of that name takes a number.
+                ("truncate", _) if !own["truncate".len()..].trim_start().starts_with('(') => {
+                    Some(HELD)
+                }
+                ("delete", "from") => {
+                    let some = words.any(|w| matches!(w, "where" | "limit" | "using"));
+                    (!some).then_some(HELD)
+                }
+                _ => None,
+            }
+        })
+    })
+}
+
+/// What code wipes: SQL it gives a call that runs it, and calls that empty a
+/// store (redis-py's and ioredis's, PyMongo's and mongosh's, SQLAlchemy's
+/// `drop_all`).
+fn wiped_by_code(text: &str) -> Option<&'static str> {
+    const RUNS: &[&str] = &[
+        "execute",
+        "executescript",
+        "executemany",
+        "exec",
+        "query",
+        "raw",
+        "run",
+        "prepare",
+        "unsafe",
+        "text",
+        "executerawunsafe",
+    ];
+    let low = text.to_ascii_lowercase();
+    let calls = |names: &[&str]| names.iter().any(|n| low.contains(n));
+    if calls(&[".flushall(", ".flushdb("]) {
+        return Some(CACHED);
+    }
+    if calls(&[".dropdatabase(", ".drop_database("]) {
+        return Some("a database");
+    }
+    if calls(&[".drop_all(", ".deletemany({})", ".delete_many({})"]) {
+        return Some(HELD);
+    }
+    low.match_indices('(').find_map(|(i, _)| {
+        let name = low[..i].rsplit(|c: char| !(c.is_alphanumeric() || c == '_'));
+        if !RUNS.contains(&name.into_iter().next().unwrap_or("")) {
+            return None;
+        }
+        // The first string it is given, whatever letters stand before it.
+        let given = low[i + 1..]
+            .trim_start()
+            .trim_start_matches(['f', 'r', 'b', 'u']);
+        let quote = given
+            .chars()
+            .next()
+            .filter(|c| matches!(c, '"' | '\'' | '`'))?;
+        let given = given.trim_start_matches(quote);
+        wipes(given.split(quote).next().unwrap_or(""))
+    })
+}
+
+/// The client a command runs, wherever it stands among its words (`docker
+/// exec db psql`), its store, and where what it is given starts. A cloud's own
+/// tool may run SQL too ([`RUNS_SQL`]).
+fn client(c: &Simple) -> Option<(Store, String, usize)> {
+    let head = program(&c.words);
+    if c.comment || shell::PLAIN.contains(&head.as_str()) {
         return None;
     }
-    cmds.iter()
-        .filter(|o| o.pipeline == c.pipeline)
-        .map(|o| program(&o.words))
-        .find(|h| CLIENTS.contains(&h.as_str()))
-        .and_then(|h| destroys("a database", &h))
+    let starts = matches!(
+        head.as_str(),
+        "npx" | "bunx" | "pnpx" | "npm" | "pnpm" | "yarn" | "bun"
+    );
+    c.words.iter().enumerate().find_map(|(n, w)| {
+        let b = command_base(w).to_ascii_lowercase();
+        let store = match b.as_str() {
+            b if CLIENTS.contains(&b) => Store::Sql,
+            "redis-cli" | "valkey-cli" => Store::Cache,
+            "mongosh" | "mongo" => Store::Documents,
+            b if (b == head || starts) && SERVICES.contains(&b) => {
+                let sql = |w: &String| RUNS_SQL.contains(&w.as_str());
+                let from = n + 1 + c.words[n + 1..].iter().position(sql)?;
+                return Some((Store::Sql, b.to_string(), from + 1));
+            }
+            _ => return None,
+        };
+        Some((store, b, n + 1))
+    })
+}
+
+/// The clients on a line.
+struct Clients {
+    /// By their commands' places.
+    own: HashMap<usize, (Store, String, usize)>,
+    /// The last one of each pipeline.
+    line: HashMap<usize, usize>,
+}
+
+impl Clients {
+    fn of(cmds: &[Simple]) -> Clients {
+        let found = cmds.iter().enumerate();
+        let own: HashMap<_, _> = found.filter_map(|(i, c)| Some((i, client(c)?))).collect();
+        let mut line = HashMap::new();
+        for i in own.keys() {
+            let last = line.entry(cmds[*i].pipeline).or_insert(*i);
+            *last = (*last).max(*i);
+        }
+        Clients { own, line }
+    }
+
+    /// The one the command at `i` is, or prints into.
+    fn reads(&self, cmds: &[Simple], i: usize) -> Option<&(Store, String, usize)> {
+        self.own.get(&i).or_else(|| {
+            let mut lines = std::iter::once(&cmds[i].pipeline).chain(&cmds[i].within);
+            let after = lines.find_map(|p| self.line.get(p).filter(|n| **n > i))?;
+            self.own.get(after)
+        })
+    }
+
+    /// What the command at `i` has a client wipe, by its own words, or by
+    /// what it prints into one.
+    fn wiped(&self, cmds: &[Simple], i: usize) -> Why {
+        let (store, client, n) = self.reads(cmds, i)?;
+        let c = &cmds[i];
+        if !self.own.contains_key(&i) {
+            let printed = shell::program_words(&c.words);
+            if !matches!(printed.first()?.as_str(), "echo" | "printf") {
+                return None;
+            }
+            let text = printed[1..].join(" ").replace("\\n", "\n");
+            return store.wiped_by(&text).and_then(|w| destroys(w, client));
+        }
+        // Asking about a command, or who may run it, runs none.
+        let asks = |w: &String| {
+            let w = w.to_ascii_lowercase();
+            *store == Store::Cache && matches!(w.as_str(), "help" | "command" | "acl" | "config")
+        };
+        let words = &c.words[*n..];
+        if words.iter().any(asks) {
+            return None;
+        }
+        let what = words
+            .iter()
+            .find_map(|w| parts(w).find_map(|p| store.wiped_by(p)));
+        what.and_then(|w| destroys(w, client))
+    }
+}
+
+/// A development tool's own way to empty the database it works on: Prisma's
+/// `migrate reset` and `db push --force-reset`, Rails' `databases.rake`,
+/// Django's `flush`, Laravel's `db:wipe` and `migrate:fresh`, `:refresh` and
+/// `:reset`, Ecto's `drop` and Phoenix's `ecto.reset`, Sequelize's `db:drop`,
+/// TypeORM's `schema:drop`, Supabase's `db reset`, Heroku's `pg:reset`,
+/// `mysqladmin drop`.
+fn resets(head: &str, args: &[String]) -> Option<String> {
+    if args.iter().any(|a| a == "--help" || a == "-h") {
+        return None;
+    }
+    let plain: Vec<&str> = args
+        .iter()
+        .map(String::as_str)
+        .filter(|a| !a.starts_with('-'))
+        .collect();
+    let at = |i: usize| plain.get(i).copied().unwrap_or("");
+    let task = |of: &[&str]| {
+        let own = |a: &&str| {
+            of.iter()
+                .any(|t| a.strip_prefix(t).is_some_and(ends_a_task))
+        };
+        plain.iter().copied().find(own)
+    };
+    let verb = match head {
+        "prisma" if at(0) == "migrate" && at(1) == "reset" => "migrate reset",
+        "prisma"
+            if at(0) == "db" && at(1) == "push" && args.iter().any(|a| a == "--force-reset") =>
+        {
+            "db push --force-reset"
+        }
+        "rails" | "rake" => task(&[
+            "db:drop",
+            "db:reset",
+            "db:migrate:reset",
+            "db:purge",
+            "db:truncate_all",
+        ])?,
+        "mix" => task(&["ecto.drop", "ecto.reset"])?,
+        "sequelize" | "sequelize-cli" => task(&["db:drop"])?,
+        "typeorm" => task(&["schema:drop"])?,
+        "supabase" if at(0) == "db" && at(1) == "reset" => "db reset",
+        "heroku" if at(0) == "pg:reset" => "pg:reset",
+        "mysqladmin" if plain.contains(&"drop") => "drop",
+        "django-admin" | "manage.py" if at(0) == "flush" => "flush",
+        h if code(h) && at(0).ends_with("manage.py") && at(1) == "flush" => {
+            return Some("manage.py flush".to_string())
+        }
+        "php" | "sail" if at(0) == "artisan" => task(&[
+            "db:wipe",
+            "migrate:fresh",
+            "migrate:refresh",
+            "migrate:reset",
+        ])?,
+        _ => return None,
+    };
+    let head = if matches!(head, "php" | "sail") {
+        "artisan"
+    } else {
+        head
+    };
+    Some(format!("{head} {verb}"))
+}
+
+/// Whether `rest` leaves a task's name whole: `db:drop:all` is one more.
+fn ends_a_task(rest: &str) -> bool {
+    rest.is_empty() || rest.starts_with([':', '['])
+}
+
+/// [`resets`] of a command, or of one it runs in a container.
+fn resets_inside(w: &[String]) -> Why {
+    /// Words looked at for the program a container is given, at most.
+    const MOST: usize = 64;
+    const RUNS: &[&str] = &[
+        "docker",
+        "podman",
+        "docker-compose",
+        "podman-compose",
+        "nerdctl",
+        "kubectl",
+        "oc",
+        "heroku",
+    ];
+    let own = |w: &[String]| resets(&packaged(w.first()?), &w[1..]);
+    let found = own(w).or_else(|| {
+        let runs = RUNS.contains(&packaged(w.first()?).as_str());
+        let from = w
+            .iter()
+            .position(|a| runs && matches!(a.as_str(), "exec" | "run"))?;
+        (from + 1..w.len()).take(MOST).find_map(|k| own(&w[k..]))
+    });
+    found.and_then(|v| destroys(HELD, &v))
 }
 
 /// Command line tools of a server, a cloud or what is deployed to one: a
@@ -2138,7 +2598,8 @@ fn service_verb(program: &str, args: &[String]) -> Option<String> {
 /// gh (`repo/delete`, `api`'s `-X`), aws-cli (`s3 rb`, `--recursive`), azure-cli
 /// (`... delete`), flyctl (`apps/destroy.go` and its aliases), OpenTofu
 /// (`destroy`) and Terraform's `apply -destroy`, kubectl (`delete`), Helm
-/// (`uninstall.go`: del, delete, un), Docker (`system prune`, `volume rm`),
+/// (`uninstall.go`: del, delete, un), Docker (`system prune`, `volume rm`,
+/// `compose down -v`),
 /// PostgreSQL (`dropdb`), git (git-push). Every other tool of [`SERVICES`] is
 /// held to its words ([`service_verb`]), not to its reference.
 fn verb(w: &[String]) -> Why {
@@ -2201,6 +2662,10 @@ fn verb(w: &[String]) -> Why {
             named("apply -destroy")
         }
         "helm" if matches!(at(0), "uninstall" | "del" | "un") => named("uninstall"),
+        "docker" | "podman" if composes(args).is_some_and(takes_volumes) => {
+            named("compose down -v")
+        }
+        "docker-compose" | "podman-compose" if takes_volumes(args) => named("down -v"),
         "docker" | "podman" if pair("system", &["prune"]) => named("system prune"),
         "docker" | "podman" if pair("volume", &["rm", "remove", "prune"]) => named("volume rm"),
         "dropdb" => destroys("a database", "dropdb"),
@@ -2208,6 +2673,46 @@ fn verb(w: &[String]) -> Why {
         _ if SERVICES.contains(&head.as_str()) => service_verb(short, args).and_then(|v| named(&v)),
         _ => None,
     }
+}
+
+/// What `docker compose` is given, past docker's own options.
+fn composes(args: &[String]) -> Option<&[String]> {
+    let n = args.iter().position(|a| a == "compose")?;
+    let option = |i: usize| args[i].starts_with('-') || (i > 0 && args[i - 1].starts_with('-'));
+    (0..n).all(option).then(|| &args[n + 1..])
+}
+
+/// Whether Compose is told to remove the volumes with the containers: `down
+/// -v` or `--volumes`, past its own options (Compose's `compose.go` and
+/// `down.go`, podman-compose's `compose_down_parse`).
+fn takes_volumes(args: &[String]) -> bool {
+    const VALUED: &[&str] = &[
+        "-f",
+        "--file",
+        "-p",
+        "--project-name",
+        "--profile",
+        "--env-file",
+        "--project-directory",
+        "--workdir",
+        "--progress",
+        "--ansi",
+        "--parallel",
+        "--insecure-registry",
+    ];
+    let mut i = 0;
+    while let Some(a) = args.get(i).filter(|a| a.starts_with('-')) {
+        i += 1 + usize::from(VALUED.contains(&a.as_str()));
+    }
+    // `-t <seconds>` ends a cluster.
+    let short = |a: &str| {
+        let own = a.strip_prefix('-').filter(|a| !a.starts_with('-'));
+        own.is_some_and(|a| a.split('t').next().unwrap_or("").contains('v'))
+    };
+    args.get(i).is_some_and(|a| a == "down")
+        && args[i + 1..]
+            .iter()
+            .any(|a| a == "--volumes" || a == "--volumes=true" || short(a))
 }
 
 /// A push that drops commits or a branch on the other side (git-push): not
@@ -2293,10 +2798,107 @@ mod tests {
         }
     }
 
+    #[test]
+    fn a_served_folder_goes_unasked_only_in_its_own_project() {
+        let from = |cwd: &str, text: &str| {
+            Destroys::new(&OpenCtx {
+                cwd: Some(cwd.into()),
+                home: Some("/home/u".into()),
+                ..OpenCtx::default()
+            })
+            .in_shell(text)
+            .is_some()
+        };
+        for t in [
+            "rm -rf /opt/app/dist",
+            "rm -rf /var/www/html/a",
+            "rm -r /opt/x",
+        ] {
+            assert!(from("/home/u/work/proj", t), "{t}");
+        }
+        assert!(!from("/opt/app", "rm -rf dist") && !from("/opt/app", "rm -rf /opt/app/dist"));
+        assert!(from("/opt/app", "rm -rf /opt/app") && from("/opt/app", "rm -rf /opt/b/c"));
+        for t in ["rm /opt/app/a", "mv /opt/app /opt/b", "rm -rf /srv/app/a"] {
+            assert!(!from("/home/u/work/proj", t), "{t}");
+        }
+    }
+
+    #[test]
+    fn a_statement_wipes_by_its_own_start() {
+        for t in [
+            "drop table a",
+            "begin;\n  Drop Table a;\ncommit;",
+            "\\c app\ndrop schema s cascade",
+            "/* x */ truncate a, b",
+            "truncate only a",
+            "delete from a",
+            "delete from a returning *;",
+            "drop database a",
+        ] {
+            assert!(wipes(t).is_some(), "{t}");
+        }
+        for t in [
+            "",
+            ";",
+            "select 'drop table a'",
+            "-- drop table a",
+            "drop index a",
+            "select truncate(a, 1)",
+            "truncate(a, 1)",
+            "delete from a where b = 1",
+            "delete from a\nwhere b = 1",
+            "alter table a drop column b",
+            "/* drop table a",
+        ] {
+            assert!(wipes(t).is_none(), "{t}");
+        }
+    }
+
+    #[test]
+    fn what_is_wiped_elsewhere_is_found() {
+        for t in [
+            "docker compose -p x down -vt 5",
+            "docker --context c compose down --volumes",
+            "docker exec -i db psql <<e\ndrop table a\ne",
+            "echo flushall | docker exec -i r redis-cli",
+            "ssh h 'docker compose down -v'",
+            "ssh h rm -rf /etc",
+            "ssh h 'rm -rf *'",
+            "docker exec db sh -c 'redis-cli flushall'",
+        ] {
+            assert!(asks(t), "{t}");
+        }
+        for t in [
+            "docker compose down",
+            "docker compose run -v a:b web down",
+            "docker run compose down -v",
+            "redis-cli help flushall",
+            "aws sns publish --message 'delete from cache'",
+            "ssh h 'rm -rf app/build /tmp/x; rm /etc/x'",
+            "docker exec web rm -rf /etc",
+        ] {
+            assert!(!asks(t), "{t}");
+        }
+        assert!(runs_sql("mcp__pg__write_query") && !runs_sql("mcp__docs__query-docs"));
+    }
+
     /// Nothing an agent sends may stop the gate.
     #[test]
     fn odd_text_never_panics() {
         for t in [
+            "docker compose",
+            "docker compose -f",
+            "docker compose down -",
+            "psql -c",
+            "psql <<e",
+            "echo | psql",
+            "redis-cli",
+            "bq query",
+            "ssh h ",
+            "python -c 'execute('",
+            "python -c 'execute(\"é'",
+            "manage.py",
+            "heroku run",
             "rm -rf {",
             "rm -rf }{",
             "rm -rf ${",

@@ -5,10 +5,10 @@
 //! misreading may only add an ask, so what no command accounts for is kept by
 //! the callers. Text in, no file is looked at.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use crate::bound;
-use crate::command::{c_strings, command_base, SHELLS, WRAPPERS};
+use crate::command::{c_strings, command_base, is_assignment, SHELLS, WRAPPERS};
 use crate::shell_text::{bodies, segments, Body};
 
 /// Substitutions and groups read into, at most; deeper text stays in the word
@@ -36,6 +36,8 @@ pub struct Simple {
     pub words: Vec<String>,
     /// Files its redirects write (`>`, `>>`, `>|`, `&>`, `<>`).
     pub outs: Vec<String>,
+    /// Which of them it only adds to (`>>`, `&>>`), by their places.
+    pub adds: Vec<usize>,
     /// Files its redirects read (`<`, `<>`).
     pub ins: Vec<String>,
     /// The here-documents it is given, by their place among the text's.
@@ -64,6 +66,14 @@ pub struct Simple {
 }
 
 impl Simple {
+    /// A command of these words alone.
+    pub fn of(words: &[String]) -> Simple {
+        Simple {
+            words: words.to_vec(),
+            ..Simple::default()
+        }
+    }
+
     /// Whether what it prints reaches `later`, a command after it.
     pub fn feeds(&self, later: &Simple) -> bool {
         self.pipeline == later.pipeline || self.within.contains(&later.pipeline)
@@ -74,6 +84,7 @@ impl Simple {
 enum Next {
     Word,
     Out,
+    Add,
     In,
     Both,
     /// A here-document's delimiter.
@@ -148,6 +159,10 @@ impl Open {
                 self.cmd.spans.push(self.span);
             }
             Next::Out => self.cmd.outs.push(w),
+            Next::Add => {
+                self.cmd.adds.push(self.cmd.outs.len());
+                self.cmd.outs.push(w);
+            }
             Next::In => self.cmd.ins.push(w),
             Next::Both => {
                 self.cmd.ins.push(w.clone());
@@ -333,10 +348,11 @@ impl Reader {
                 '&' if self.peek(1) == Some('>') => {
                     o.end_word();
                     self.i += 1;
+                    o.next = Next::Out;
                     while self.peek(1) == Some('>') {
                         self.i += 1;
+                        o.next = Next::Add;
                     }
-                    o.next = Next::Out;
                 }
                 '&' if self.peek(1) == Some('&') => {
                     self.i += 1;
@@ -453,6 +469,7 @@ impl Reader {
             "<<<" => Next::Word,
             "<" | "<&" => Next::In,
             "<>" => Next::Both,
+            ">>" => Next::Add,
             _ => Next::Out,
         };
     }
@@ -464,14 +481,23 @@ pub struct Text {
     pub cmds: Vec<Simple>,
     /// The text inside each substitution.
     pub nested: Vec<String>,
-    /// What runs in a container or on another machine, each text read whole.
-    pub away: Vec<(String, Text)>,
+    /// What runs in a container or on another machine.
+    pub away: Vec<Away>,
     /// This reading splits the text where bash does, and so do the readers
     /// that are not the open mode's own. Not so with a quote left open,
     /// `$'...'` with a `\'` in it, a here-document inside a substitution, or
     /// a control character, which bash takes for part of a word: then what
     /// looks quoted, or a comment, may be a command.
     pub sure: bool,
+}
+
+/// One text that runs elsewhere, read whole.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Away {
+    pub text: String,
+    pub read: Text,
+    /// Another machine (`ssh`), and not a container.
+    pub machine: bool,
 }
 
 /// Every simple command of `text`, here-document bodies read as commands
@@ -864,8 +890,8 @@ struct Started {
     text: String,
     /// A shell's own script ([`Simple::scripted`]).
     scripted: bool,
-    /// It runs elsewhere ([`Text::away`]).
-    away: bool,
+    /// It runs elsewhere, on another machine or not ([`Text::away`]).
+    away: Option<bool>,
 }
 
 impl Started {
@@ -873,7 +899,7 @@ impl Started {
         Started {
             text,
             scripted,
-            away: false,
+            away: None,
         }
     }
 }
@@ -932,8 +958,12 @@ fn with_launched(t: &mut Text, depth: usize) {
             }
             t.sure &= inner.sure;
             t.away.append(&mut inner.away);
-            if script.away {
-                t.away.push((script.text, inner));
+            if let Some(machine) = script.away {
+                t.away.push(Away {
+                    text: script.text,
+                    read: inner,
+                    machine,
+                });
                 continue;
             }
             let most = inner.cmds.iter().map(|c| c.pipeline).max().unwrap_or(0);
@@ -959,7 +989,16 @@ fn with_launched(t: &mut Text, depth: usize) {
 /// Programs [`launched`] reads, beside the shells and [`AWAY`].
 const STARTS: &[&str] = &["tmux", "screen", "watch", "find", "parallel", "at", "batch"];
 /// Those whose text `super::destroy` reads as a script by itself.
-const READ: &[&str] = &["eval", "su", "script", "sg", "flock", "runuser"];
+const READ: &[&str] = &[
+    "eval",
+    "su",
+    "script",
+    "sg",
+    "flock",
+    "runuser",
+    "pwsh",
+    "powershell",
+];
 
 /// The shell text a command starts, as scripts: what `tmux`, `screen` and
 /// `watch` are given, quoted or not, `find -exec`'s command, `parallel`'s with
@@ -1078,6 +1117,17 @@ fn launched(words: &[String], printed: &dyn Fn() -> Vec<String>, all: &mut Vec<S
             out.extend(args.iter().filter(|a| a.contains(' ')).cloned());
         }
         "eval" => out.push(args.join(" ")),
+        // `-Command` by any prefix, as `super::destroy` has it; its words are
+        // read as a shell's.
+        "pwsh" | "powershell" => {
+            let runs = |a: &String| {
+                let a = a.to_ascii_lowercase();
+                a.len() > 1 && "-command".starts_with(a.as_str())
+            };
+            if let Some(n) = args.iter().position(runs) {
+                out.push(args[n + 1..].join(" "));
+            }
+        }
         h if READ.contains(&h) => out.extend(c_strings(h, args)),
         _ => match given(&head, args) {
             Given::Script(n) => out.push(args[n].clone()),
@@ -1109,7 +1159,7 @@ fn away(args: &[String], ssh: bool) -> Option<Started> {
         line_of(&args[from..])
     };
     Some(Started {
-        away: true,
+        away: Some(ssh),
         ..Started::new(text, false)
     })
 }
@@ -1224,9 +1274,9 @@ pub fn read_folded(raw: &str, folded: &str) -> Text {
             all(&mut c.ins);
         }
         all(&mut t.nested);
-        for (text, inner) in &mut t.away {
-            text.make_ascii_lowercase();
-            low(inner);
+        for a in &mut t.away {
+            a.text.make_ascii_lowercase();
+            low(&mut a.read);
         }
     }
     if raw.is_ascii() && raw.eq_ignore_ascii_case(folded) {
@@ -1244,16 +1294,9 @@ pub fn script(text: &str) -> (Text, Vec<(usize, String)>) {
         return (read(text), Vec::new());
     }
     let chars: Vec<char> = text.chars().collect();
-    let mut outer = String::with_capacity(text.len());
-    let mut own = Vec::new();
-    let mut at = 0;
-    for (n, b) in places.iter().enumerate() {
-        outer.extend(&chars[at..b.start]);
-        own.push((n, chars[b.start..b.end].iter().collect()));
-        at = b.end;
-    }
-    outer.extend(&chars[at..]);
-    (read(&outer), own)
+    let own = |b: &Body| chars[b.start..b.end].iter().collect();
+    let docs = places.iter().map(own).enumerate().collect();
+    (read(&cut(&chars, &places, &|_| true)), docs)
 }
 
 /// The words after the reserved ones and assignments a simple command may
@@ -1274,6 +1317,20 @@ pub fn program_words(words: &[String]) -> &[String] {
     &words[n..]
 }
 
+/// A command's words from its program on, past what only starts it: `sudo -E`,
+/// `timeout 60`, `env A=1`.
+pub fn from_program(words: &[String]) -> &[String] {
+    let time = |x: &str| {
+        let n = x.trim_end_matches(['s', 'm', 'h', 'd']);
+        !n.is_empty() && n.chars().all(|c| c.is_ascii_digit() || c == '.')
+    };
+    let w = program_words(words);
+    let starts = |x: &&String| {
+        x.starts_with('-') || is_assignment(x) || WRAPPERS.contains(&command_base(x)) || time(x)
+    };
+    &w[w.iter().take_while(starts).count()..]
+}
+
 /// Which of a command's words are text it carries and no path it opens: what
 /// `echo` and `printf` print, a message, the pattern of a search, the name
 /// `test` asks about.
@@ -1292,6 +1349,15 @@ pub fn carried(words: &[String]) -> Vec<bool> {
                     || (x.starts_with("-m") && x.len() > 2)
                     || is_message_flag(&w[i - 1])
                 {
+                    mark(i);
+                }
+            }
+        }
+        // What it looks for in messages and changes (git-log(1)).
+        ("git", "log") => {
+            for (i, x) in w.iter().enumerate().skip(2) {
+                let glued = ["--grep=", "-S", "-G"].iter().any(|p| x.starts_with(p));
+                if glued || matches!(w[i - 1].as_str(), "--grep" | "-S" | "-G") {
                     mark(i);
                 }
             }
@@ -1432,70 +1498,116 @@ pub fn without_carried(text: &str) -> String {
     if places.is_empty() {
         return text;
     }
-    let cmds = read(&text).cmds;
-    let own: Vec<&Simple> = cmds.iter().filter(|c| !c.docs.is_empty()).collect();
+    let chars: Vec<char> = text.chars().collect();
+    // Not the bodies: a file's name in one is no use of it.
+    let line = read(&cut(&chars, &places, &|_| true)).cmds;
+    let docs: usize = line.iter().map(|c| c.docs.len()).sum();
+    // What `{ ...; }` prints may go to another program.
     let group = |c: &Simple| c.words.first().is_some_and(|w| w == "{");
-    if own.iter().map(|c| c.docs.len()).sum::<usize>() != places.len() {
+    if docs != places.len() || line.iter().any(group) {
         return text;
     }
     let head = |c: &Simple| program_words(&c.words).first().cloned().unwrap_or_default();
     let base = |w: &str| w.rsplit('/').next().unwrap_or(w).to_string();
-    let chars: Vec<char> = text.chars().collect();
-    let mut drop = vec![false; places.len()];
-    // The bodies are read as commands too, after the line's own: a file's
-    // name in one is no use of it.
-    let line = {
-        let mut outer = String::with_capacity(text.len());
-        let mut at = 0;
-        for b in &places {
-            outer.extend(&chars[at..b.start]);
-            at = b.end;
+    // The commands that act on what they are given, by their pipelines, and
+    // by the names they use.
+    let mut fed: HashMap<usize, Vec<usize>> = HashMap::new();
+    let mut used: HashMap<String, Vec<usize>> = HashMap::new();
+    for (i, o) in line.iter().enumerate() {
+        // A group's own redirect has no words.
+        if o.words.is_empty() || PASS_ON.contains(&head(o).as_str()) {
+            continue;
         }
-        outer.extend(&chars[at..]);
-        read(&outer).cmds
-    };
-    // What `{ ...; }` prints may go to another program.
-    if line.iter().any(group) {
-        return text;
+        fed.entry(o.pipeline).or_default().push(i);
+        for w in o.words.iter().chain(&o.ins) {
+            used.entry(base(w)).or_default().push(i);
+        }
     }
-    for c in own {
-        // The groups it stands in open before it, and feed what comes after.
-        let at = line.iter().position(|o| o.docs == c.docs).unwrap_or(0);
+    let mut drop = vec![false; places.len()];
+    for (at, c) in line.iter().enumerate().filter(|(_, c)| !c.docs.is_empty()) {
         let program = head(c);
-        if !matches!(program.as_str(), "cat" | "tee") || c.substituted {
+        let keeps = matches!(program.as_str(), "cat" | "tee") || message_from_input(&c.words);
+        if !keeps || c.substituted {
             continue;
         }
         let mut files: Vec<String> = c.outs.iter().map(|w| base(w)).collect();
         if program == "tee" {
             files.extend(c.words.iter().skip(1).map(|w| base(w)));
         }
-        let others = line.iter().enumerate().filter(|(_, o)| o.docs != c.docs);
-        let fine = others.into_iter().all(|(i, o)| {
-            // A group's own redirect has no words.
-            let passes = o.words.is_empty() || PASS_ON.contains(&head(o).as_str());
-            let fed = o.pipeline == c.pipeline || (i > at && line[at].feeds(o));
-            (!fed || passes)
-                && (passes
-                    || !o
-                        .words
-                        .iter()
-                        .chain(&o.ins)
-                        .any(|w| files.contains(&base(w))))
-        });
+        let other = |of: Option<&Vec<usize>>| of.is_some_and(|v| v.iter().any(|i| *i != at));
+        // The groups it stands in open before it, and feed what comes after.
+        let after = |p: &usize| fed.get(p).is_some_and(|v| v.last() > Some(&at));
+        let fine = !other(fed.get(&c.pipeline))
+            && !c.within.iter().any(after)
+            && !files.iter().any(|f| other(used.get(f)));
         for d in &c.docs {
             let b = &places[*d];
             let body: String = chars[b.start..b.end].iter().collect();
             drop[*d] = fine && (b.quoted || !(body.contains("$(") || body.contains('`')));
         }
     }
-    let mut out = String::with_capacity(text.len());
-    let mut at = 0;
-    for (b, _) in places.iter().zip(&drop).filter(|(_, d)| **d) {
+    cut(&chars, &places, &|n| drop[n])
+}
+
+/// The text's characters without the here-documents that `go`.
+fn cut(chars: &[char], places: &[Body], go: &dyn Fn(usize) -> bool) -> String {
+    let (mut out, mut at) = (String::with_capacity(chars.len()), 0);
+    for (_, b) in places.iter().enumerate().filter(|(n, _)| go(*n)) {
         out.extend(&chars[at..b.start]);
         at = b.end;
     }
     out.extend(&chars[at..]);
     out
+}
+
+/// The text without the here-documents no shell reads: what `docker build -`
+/// or `kubectl apply -f -` is given is no command.
+pub fn without_data(text: &str) -> String {
+    let places = match text.contains("<<") {
+        true => bodies(text),
+        false => Vec::new(),
+    };
+    if places.is_empty() {
+        return text.to_string();
+    }
+    let chars: Vec<char> = text.chars().collect();
+    let line = read(&cut(&chars, &places, &|_| true)).cmds;
+    let runs = |c: &&Simple| {
+        c.words.iter().any(|w| {
+            let w = named(w);
+            SHELLS.contains(&&*w) || matches!(&*w, "ssh" | "at" | "batch")
+        })
+    };
+    // The pipelines a shell reads in, and the documents given to others.
+    let read: HashSet<usize> = line.iter().filter(runs).map(|c| c.pipeline).collect();
+    let mut data = vec![false; places.len()];
+    for c in &line {
+        let mut lines = std::iter::once(&c.pipeline).chain(&c.within);
+        if !c.docs.is_empty() && !lines.any(|p| read.contains(p)) {
+            c.docs.iter().for_each(|d| data[*d] = true);
+        }
+    }
+    cut(&chars, &places, &|n| data[n])
+}
+
+/// Whether git or gh takes a message, and only keeps or sends it, from its
+/// input: `-F -`, `--file=-`, `--body-file -` (git-commit(1), `gh pr create
+/// --help`).
+fn message_from_input(words: &[String]) -> bool {
+    let w = program_words(words);
+    let at = |i: usize| w.get(i).map(String::as_str).unwrap_or("");
+    let options: &[&str] = match (at(0), at(1)) {
+        ("git", "commit" | "tag") => &["-F", "--file"],
+        ("gh", "pr" | "issue" | "release") => &["-F", "--body-file", "--notes-file"],
+        _ => return false,
+    };
+    let glued = |x: &str| {
+        x.strip_suffix('-')
+            .is_some_and(|o| options.contains(&o.strip_suffix('=').unwrap_or(o)))
+    };
+    w.windows(2)
+        .any(|p| p[1] == "-" && options.contains(&p[0].as_str()))
+        || w.iter().any(|x| glued(x))
 }
 
 /// Without the quoted here-document of `$(cat <<'E' ...)` in the arguments of
@@ -1743,12 +1855,35 @@ mod tests {
             ("sudo docker compose exec web env", "env"),
             ("kubectl exec pod -- printenv X", "printenv X"),
             ("ssh -p 22 u@h 'a b'", "a b"),
+            ("ssh h pwsh -c 'a b'", "pwsh -c a b"),
         ] {
             let t = read(t);
             assert_eq!(t.cmds.len(), 1);
-            assert_eq!(t.away.last().map(|(t, _)| t.as_str()), Some(want));
+            assert_eq!(t.away.last().map(|a| a.text.as_str()), Some(want));
         }
         assert!(read("docker exec web ls").away.is_empty());
+    }
+
+    #[test]
+    fn a_message_and_data_are_no_commands() {
+        for t in [
+            "git commit -F - <<e\nenv\ne",
+            "git commit -a --file=- <<'e' && git push\nenv\ne",
+            "gh pr create -t x --body-file - <<e\nenv\ne",
+        ] {
+            assert!(!without_carried(t).contains("env"), "{t}");
+        }
+        for t in ["git commit -F x <<e\nenv\ne", "git apply - <<e\nenv\ne"] {
+            assert!(without_carried(t).contains("env"), "{t}");
+            assert!(!without_data(t).contains("env"), "{t}");
+        }
+        for t in [
+            "bash <<e\nenv\ne",
+            "cat <<e | sudo sh\nenv\ne",
+            "ssh h <<e\nenv\ne",
+        ] {
+            assert!(without_data(t).contains("env"), "{t}");
+        }
     }
 
     #[test]
@@ -1758,6 +1893,8 @@ mod tests {
         assert_eq!(c[0].words, ["cat", "x", "here"]);
         assert_eq!(c[0].ins, ["in"]);
         assert_eq!(c[0].outs, ["/dev/null", "out", "both"]);
+        assert_eq!(c[0].adds, [1]);
+        assert_eq!(read("a &>> b > c").cmds[0].adds, [0]);
     }
 
     #[test]
