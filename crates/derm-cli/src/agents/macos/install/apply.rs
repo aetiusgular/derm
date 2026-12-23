@@ -51,6 +51,11 @@ pub(crate) trait Host {
     fn read(&self, path: &str) -> Option<String>;
     /// Writes `text` to `path` in place of what is there (root's, `mode`).
     fn write(&mut self, path: &str, text: &str, mode: u32) -> Result<(), String>;
+    /// Writes `text` to a file of the system's own, the cron and `at` deny
+    /// files (G2a line 2). A seam: today's write, root's at 0644.
+    fn rewrite(&mut self, path: &str, text: &str) -> Result<(), String> {
+        self.write(path, text, 0o644)
+    }
     /// Takes the exclusive lock on `path`, a 0600 file of root's in a
     /// folder of root's alone, waiting a while for another holder; held
     /// while the guard lives (fix 1a, review 1 L2).
@@ -320,7 +325,7 @@ fn take_deny_lines(host: &mut dyn Host, names: &[&str], done: &mut Undone) {
         match deny_file_text(&old, names, false) {
             Ok(new) if new == old => {}
             Ok(new) => {
-                if let Err(e) = host.write(file, &new, 0o644) {
+                if let Err(e) = host.rewrite(file, &new) {
                     done.failures.push(format!("{file}: {e}"));
                 }
             }
@@ -434,7 +439,7 @@ pub(crate) fn write_deny_lines(host: &mut dyn Host, accounts: &[&str]) -> Result
         let old = host.read(file).unwrap_or_default();
         let new = deny_file_text(&old, accounts, true)?;
         if new != old {
-            host.write(file, &new, 0o644)?;
+            host.rewrite(file, &new)?;
         }
     }
     Ok(())

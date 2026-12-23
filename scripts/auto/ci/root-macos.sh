@@ -29,7 +29,8 @@ S=/private/tmp/derm-ci          # root's: what root runs or trusts
 T=/private/tmp/derm-ci-t        # files the accounts may read
 SUDOERS=/private/etc/sudoers.d/ci-derm
 ANCHOR=com.apple/derm-ci
-CRONDENY=/usr/lib/cron/cron.deny
+CRONDENY=/usr/lib/cron/cron.deny ATDENY=/usr/lib/cron/at.deny
+SSHDROP=/private/etc/ssh/sshd_config.d/100-derm.conf # contract C9's file
 PASSED=0 FAILED=0 TOKEN=""
 # derm's root helper and run-as (p3c's three root-macos blocks): a fourth
 # account in the real group name and C3's home shape, derm's root copy, the
@@ -64,6 +65,10 @@ as() { local u="$1"; shift; sudo -n -H -u "$u" "$@"; }
 cleanup() {
 	set +e
 	echo "== clean up"
+	# undo_block's locks and lines, if a stop left them.
+	chflags nouchg "$CRONDENY" "$ATDENY" >/dev/null 2>&1
+	[ -e "$SSHDROP" ] && chflags noschg "$SSHDROP" >/dev/null 2>&1
+	if grep -qx "$I" "$ATDENY" 2>/dev/null; then grep -vx "$I" "$ATDENY" >"$S/at.deny.clean"; cat "$S/at.deny.clean" >"$ATDENY"; fi
 	[ -n "$TOKEN" ] && pfctl -X "$TOKEN" >/dev/null 2>&1
 	pfctl -a "$ANCHOR" -F all >/dev/null 2>&1
 	rm -f "$SUDOERS" "$HSUDOERS"
@@ -202,6 +207,71 @@ as "$A" /usr/bin/curl -sS -m 10 -o /dev/null https://www.apple.com/ >/dev/null 2
 [ -n "$TOKEN" ] && pfctl -X "$TOKEN" >/dev/null 2>&1
 TOKEN=""
 pfctl -a "$ANCHOR" -F all >/dev/null 2>&1
+
+# A file's flags, as `ls -lO` prints them ("-" for none), and with them the
+# names of its extended attributes.
+flags_of() { ls -ldO "$1" 2>/dev/null | awk '{print $5}'; }
+attrs_of() { echo "$(flags_of "$1") [$(xattr "$1" 2>&1 | tr '\n' ' ' | sed 's/ $//')]"; }
+# For G2a line 2, recorded and not judged: what each way of writing leaves of
+# a file's flags and extended attributes. cron.deny comes "compressed" (its
+# bytes are stored by decmpfs); a deny file derm wrote on a Mac had lost that
+# flag and had an attribute ("@") it did not have before. Here on files of the
+# test's own, by a program that is not Apple's, as derm is, and by Apple's
+# tools, alone and as that program's children.
+attrs_note() {
+	local z="$S/attrs" w f
+	mkdir "$z" && cat >"$z/w.c" <<'EOF'
+#include <fcntl.h>
+#include <stdio.h>
+#include <string.h>
+#include <sys/wait.h>
+#include <unistd.h>
+int main(int c, char **v) {
+	char t[1024];
+	int f, s = 1;
+	if (c == 3 && !strcmp(v[1], "new")) { /* a new file, renamed over: derm's way */
+		snprintf(t, sizeof t, "%s.new", v[2]);
+		f = open(t, O_WRONLY | O_CREAT | O_EXCL, 0644);
+		return f < 0 || write(f, "x\n", 2) != 2 || rename(t, v[2]);
+	}
+	if (c == 3 && !strcmp(v[1], "in")) { /* in place */
+		f = open(v[2], O_WRONLY | O_TRUNC);
+		return f < 0 || write(f, "x\n", 2) != 2;
+	}
+	if (c == 4 && !strcmp(v[1], "mv")) return rename(v[2], v[3]) != 0;
+	if (c > 2 && !strcmp(v[1], "run")) { /* another program, as its child */
+		if (!fork()) { execv(v[2], v + 2); _exit(127); }
+		wait(&s);
+	}
+	return s != 0;
+}
+EOF
+	w="$z/w" f="$z/a"
+	cc -O0 -o "$w" "$z/w.c" && echo x >"$z/text" || { note "attributes: no program to try with"; return; }
+	attrs_try() { # $1 what is done; the rest: the command that does it to $f
+		local what="$1" code
+		shift
+		rm -f "$f" "$f.first" "$f.new"
+		ditto --hfsCompression /private/etc/services "$f"
+		"$@" >/dev/null 2>&1; code=$?
+		note "attributes: $what: $(attrs_of "$f"), exit $code"
+	}
+	away_and_back() { "$w" mv "$f" "$f.first" && "$w" new "$f" && "$w" mv "$f.first" "$f"; }
+	away_and_back_by_mv() { "$w" run /bin/mv "$f" "$f.first" && "$w" new "$f" && "$w" run /bin/mv -f "$f.first" "$f"; }
+	link_and_back_by_mv() { "$w" run /bin/ln "$f" "$f.first" && "$w" new "$f" && "$w" run /bin/mv -f "$f.first" "$f"; }
+	note "attributes: as found: cron.deny $(attrs_of "$CRONDENY"), at.deny $(attrs_of "$ATDENY")"
+	attrs_try "a file ditto compressed" true
+	attrs_try "a new file renamed over it by a program not Apple's" "$w" new "$f"
+	attrs_try "written in place by that program" "$w" in "$f"
+	attrs_try "renamed away, replaced, renamed back by that program" away_and_back
+	attrs_try "the same, both renames by /bin/mv as its child" away_and_back_by_mv
+	attrs_try "a second name by /bin/ln, replaced, renamed back by /bin/mv, its children" link_and_back_by_mv
+	attrs_try "written in place by /bin/cp as its child" "$w" run /bin/cp "$z/text" "$f"
+	attrs_try "rewritten by sed -i as its child" "$w" run /usr/bin/sed -i '' '/^#/d' "$f"
+	attrs_try "written in place by /bin/cp" /bin/cp "$z/text" "$f"
+	attrs_try "rewritten by sed -i" /usr/bin/sed -i '' '/^#/d' "$f"
+}
+attrs_note
 
 echo "== cron (step 15b)"
 if [ -f "$CRONDENY" ]; then cp "$CRONDENY" "$S/cron.deny.before"; else touch "$S/cron.deny.absent"; fi
@@ -652,15 +722,143 @@ installer_undo() {
 	for x in "$LIB" "$REGDIR" /private/var/lib/derm /private/var/db/derm "$IPLIST" "/private/etc/sudoers.d/derm-${SUDO_USER:-}" /private/etc/ssh/sshd_config.d/100-derm.conf; do
 		[ -e "$x" ] && left="$left $x"
 	done
+	for x in "$CRONDENY" "$ATDENY"; do grep -qx "$I" "$x" && left="$left $I in $x"; done
 	if [ "$code" = 0 ] && [ -z "$left" ]; then ok "$1: the one undo command leaves nothing"; else
 		bad "$1: the undo: exit $code, left:$left"
 		printf '%s\n' "$out" | tail -12 | sed 's/^/    /'
 	fi
 }
+# G2a line 2 (M1-5): the last account's undo. macOS names a program that asks
+# for a protected place by its path, so derm's undo takes its cron and at lines
+# and the SSH file out while its own program is still there, and what it cannot
+# take out leaves all that a second run needs. These images have SIP off, so
+# macOS's own refusal never shows here (apply_tests.rs has a stand-in for it):
+# a lock on the file stands for any refusal.
+#
+# What an install changes and its undo puts back, as one text: the users, the
+# groups, derm's five folders, sudoers.d, sshd_config.d, both deny files, what
+# cron and at keep, the LaunchDaemons and pf. The "compressed" flag and the
+# extended attributes are left out and noted apart (attrs_note): they change
+# nothing cron or at reads.
+undo_inventory() {
+	local d f
+	echo "users:"; dscl . -list /Users UniqueID | sort
+	echo "groups:"; dscl . -list /Groups PrimaryGroupID | sort
+	echo "derm's folders:"
+	for d in "$LIB" "$REGDIR" /private/var/lib/derm /private/var/lib/derm/agents /private/var/db/derm; do
+		if [ -e "$d" ] || [ -L "$d" ]; then echo "$d there"; else echo "$d absent"; fi
+	done
+	echo "sudoers.d:"; ls -1A /private/etc/sudoers.d
+	echo "sshd_config.d and the deny files:"
+	for f in /private/etc/ssh/sshd_config.d/* "$CRONDENY" "$ATDENY"; do
+		if [ ! -e "$f" ] && [ ! -L "$f" ]; then echo "$f absent"; continue; fi
+		echo "$f $(stat -f '%Sp %Su:%Sg %z' "$f") $(flags_of "$f" | sed -e 's/,compressed//' -e 's/compressed,//' -e 's/^compressed$/-/') $(shasum -a 256 <"$f" | cut -d' ' -f1)"
+	done
+	echo "cron and at:"; ls -1A /usr/lib/cron/ /usr/lib/cron/tabs/ /usr/lib/cron/jobs/ 2>&1
+	echo "LaunchDaemons:"; ls -1A /Library/LaunchDaemons
+	if launchctl print system/io.github.aetiusgular.derm.agents-pf >/dev/null 2>&1; then echo "derm's is loaded"; else echo "derm's is not loaded"; fi
+	echo "pf:"; pfctl -s info 2>/dev/null | sed -n 's/^Status: \([A-Za-z]*\).*/\1/p'
+	pfctl -s rules 2>/dev/null; pfctl -s nat 2>/dev/null
+	echo "derm's anchor:"; pfctl -a com.apple/derm-agents -s rules 2>/dev/null
+	echo "references held: $(pfctl -s References 2>/dev/null | grep -c ' pfctl ')"
+}
+undo_compare() { # $1 when, $2 the inventory before the install
+	local now
+	now="$(undo_inventory)"
+	if [ "$now" = "$2" ]; then ok "$1: the inventory is the one before the install"; return; fi
+	bad "$1: the inventory is not the one before the install (< before, > now)"
+	diff <(printf '%s\n' "$2") <(printf '%s\n' "$now") | grep '^[<>]' | head -20 | sed 's/^/    /'
+}
+undo_install() { # $1 what it is for
+	local pkg out code
+	pkg="$(cd "$(dirname "$0")/../../.." && pwd)/packaging/macos/agent-user"
+	out="$(sh "$pkg/install.sh" --account "$ISLUG" --subscription CI --derm "$DERM_CI_DERM" ${HCARGS[@]+"${HCARGS[@]}"} --yes </dev/null 2>&1)"; code=$?
+	[ "$code" = 0 ] && grep -qx "$I" "$CRONDENY" && grep -qx "$I" "$ATDENY" && [ -f "$SSHDROP" ] && return 0
+	bad "$1: the install: exit $code, or a deny line or $SSHDROP is not there"
+	printf '%s\n' "$out" | tail -8 | sed 's/^/    /'
+	return 1
+}
+undo_run() { "$LIB/agent-user/uninstall.sh" --account "$ISLUG" --yes </dev/null 2>&1; }
+# What an undo left goes by hand, so that the next round starts clean, and
+# each thing is named.
+undo_mend() {
+	local f left=""
+	chflags nouchg "$CRONDENY" "$ATDENY" 2>/dev/null
+	[ -e "$SSHDROP" ] && chflags noschg "$SSHDROP" 2>/dev/null
+	[ -x "$LIB/agent-user/uninstall.sh" ] && undo_run >/dev/null && left=" derm's undo, once more"
+	for f in "$CRONDENY" "$ATDENY"; do
+		grep -qx "$I" "$f" 2>/dev/null || continue
+		grep -vx "$I" "$f" >"$S/deny.mend"
+		cat "$S/deny.mend" >"$f" && left="$left $f"
+	done
+	[ -e "$SSHDROP" ] && rm -f "$SSHDROP" && left="$left $SSHDROP"
+	for f in "$LIB" "$REGDIR" /private/var/lib/derm /private/var/db/derm; do [ -e "$f" ] && rm -rf "$f" && left="$left $f"; done
+	[ -n "$left" ] && note "taken out by the test, for the next round:$left"
+	return 0
+}
+# An undo with $1 locked by the flag $2, then unlocked and run again; $3 the
+# inventory before the install.
+undo_locked() {
+	local f="$1" flag="$2" out code x left
+	undo_install "before an undo with $f locked" || { undo_mend; return; }
+	chflags "$flag" "$f" || bad "chflags $flag $f"
+	out="$(undo_run)"; code=$?
+	case "$code:$out" in
+	1:*"$f"*"Operation not permitted"*"sudo $LIB/agent-user/uninstall.sh --account $ISLUG"*) ok "$f locked ($flag): the undo stops, names it and the command that runs it again" ;;
+	*) bad "$f locked ($flag): the undo: exit $code: $(printf '%s' "$out" | tail -5 | tr '\n' ';' | cut -c1-900)" ;;
+	esac
+	left=""
+	for x in "$LIB/bin/derm" "$LIB/bin/derm-macos-account" "$LIB/agent-user/uninstall.sh" "$REGDIR/install.sha256" "$REGDIR/agents.json"; do [ -f "$x" ] || left="$left $x"; done
+	[ -z "$left" ] && ok "$f locked: all that a second run needs is there" || bad "$f locked: gone with the undo that stopped:$left"
+	left=""
+	dscl . -read "/Users/$I" UniqueID 2>&1 | grep -q eDSRecordNotFound || left="$left $I"
+	for x in "$CRONDENY" "$ATDENY"; do [ "$x" != "$f" ] && grep -qx "$I" "$x" && left="$left $x"; done
+	[ "$f" != "$SSHDROP" ] && [ -e "$SSHDROP" ] && left="$left $SSHDROP"
+	[ -z "$left" ] && ok "$f locked: the account and the other files went in that run" || bad "$f locked: left too:$left"
+	[ -e "$f" ] && { chflags "no$flag" "$f" || bad "chflags no$flag $f"; }
+	if [ -x "$LIB/agent-user/uninstall.sh" ]; then
+		out="$(undo_run)"; code=$?
+		[ "$code" = 0 ] && ok "$f unlocked: the second run finishes" || bad "$f unlocked: the second run: exit $code: $(printf '%s' "$out" | tail -5 | tr '\n' ';' | cut -c1-900)"
+	else
+		bad "$f unlocked: there is no undo left to run again"
+	fi
+	undo_compare "$f unlocked, after the second run" "$3"
+	undo_mend
+}
+undo_block() {
+	local before n out code pkg
+	echo "== the last account's undo: the deny files and the SSH file before derm's own program (G2a line 2, M1-5)"
+	[ -x "${DERM_CI_DERM:-}" ] || { bad "DERM_CI_DERM must name the built derm"; return; }
+	before="$(undo_inventory)"
+	undo_locked "$CRONDENY" uchg "$before"
+	# root's rm takes uchg off by itself (file_cmds-479 rm/rm.c:444), not schg.
+	undo_locked "$SSHDROP" schg "$before"
+	for n in 1 2; do
+		undo_install "round $n of 2" || { undo_mend; continue; }
+		[ "$n" = 1 ] && note "attributes: after derm's install: cron.deny $(attrs_of "$CRONDENY"), at.deny $(attrs_of "$ATDENY")"
+		out="$(undo_run)"; code=$?
+		[ "$code" = 0 ] && ok "round $n of 2: an install, then its undo: exit 0" || bad "round $n of 2: the undo: exit $code: $(printf '%s' "$out" | tail -5 | tr '\n' ';' | cut -c1-900)"
+		undo_compare "round $n of 2" "$before"
+		[ "$n" = 1 ] && note "attributes: after derm's undo: cron.deny $(attrs_of "$CRONDENY"), at.deny $(attrs_of "$ATDENY")"
+		undo_mend
+	done
+	# What an undo of the older order left on a Mac that refused its write:
+	# derm's folders gone, the lines and the SSH file there. uninstall.sh from
+	# derm's package prints a command for each, and those commands put it back.
+	pkg="$(cd "$(dirname "$0")/../../.." && pwd)/packaging/macos/agent-user"
+	echo "$I" >>"$CRONDENY"; echo "$I" >>"$ATDENY"; echo "DenyGroups $DG" >"$SSHDROP"
+	out="$(sh "$pkg/uninstall.sh" --account "$ISLUG" --yes </dev/null 2>&1)"; code=$?
+	printf '%s\n' "$out" | sed -n 's/^ *\(sudo .*\)$/\1/p' >"$S/way-out.sh"
+	[ "$code" = 1 ] && [ "$(grep -c . "$S/way-out.sh")" = 3 ] && ok "derm's folders gone, two lines and the SSH file left: the undo prints three commands" || bad "derm's folders gone, two lines and the SSH file left: exit $code: $(printf '%s' "$out" | tail -8 | tr '\n' ';' | cut -c1-900)"
+	sh "$S/way-out.sh" 2>&1 | sed 's/^/    /'
+	undo_compare "those commands, run" "$before"
+	undo_mend
+}
 once_block
 cache_block
 takeback_block
 installer_block
+undo_block
 
 echo "== derm's root helper and run-as (p3c's root-macos blocks; contract C5)"
 # DERM_CI_DERM: the built derm; DERM_CI_TESTS: derm-cli's unit-test binary

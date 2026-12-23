@@ -2,8 +2,10 @@
 //! B2's `Stub`, whose replies are copied from B0's runs and named in its
 //! header; `dscl -list`'s shape is I there, as `free_id` says).
 
-use super::super::apply::tests::{file, install_host, Stub};
-use super::super::apply::{Host, NoSession, Ran, SessionDrop, Stat};
+use super::super::apply::tests::{dir, file, install_host, NamedByPath, Stub};
+use super::super::apply::{
+    Host, NoSession, Ran, SessionDrop, Stat, AT_DENY, CRON_DENY, SSHD_DROPIN,
+};
 use super::super::{Probes, PF_DAEMON_PLIST};
 use super::*;
 
@@ -982,4 +984,134 @@ fn e5b_r2_n1_an_install_refuses_when_it_cannot_read_sudoers_d() {
         "no account made"
     );
     assert!(h.writes.is_empty(), "nothing written: {:?}", h.writes);
+}
+
+// ---- G2a line 2 (M1-5): an undo that stopped can be run again. Red first.
+
+/// [`mac`] with derm-max set up and the SSH file `install.sh` writes.
+fn mac_with_max() -> Stub {
+    let mut h = mac();
+    for d in ["/private/etc/ssh", "/private/etc/ssh/sshd_config.d"] {
+        h.put(d, dir(0, 0o755));
+    }
+    h.put(SSHD_DROPIN, file(0, 0o644));
+    assert_eq!(install_max(&Env::good(), &mut h).code, 0);
+    h
+}
+
+fn undo(h: &mut dyn Host, slug: &str) -> Said {
+    uninstall(&Env::good(), h, &args(&["--account", slug]))
+}
+
+/// The last account: what could not change is named, with the exact command
+/// that runs the undo again; the registry and derm's root copy are there for
+/// it; and it finishes.
+#[test]
+fn g2a_2_a_stopped_undo_names_its_command_and_the_next_one_finishes() {
+    for locked in [CRON_DENY, AT_DENY, SSHD_DROPIN] {
+        let mut h = mac_with_max();
+        h.refused
+            .insert(locked.into(), "Operation not permitted".into());
+        let said = undo(&mut h, "max");
+        assert_eq!(said.code, 1, "{locked}: {said:?}");
+        let err = said.err.join("\n");
+        assert!(
+            err.contains(locked) && err.contains(&undo_line("max")),
+            "{locked}: {err}"
+        );
+        assert!(
+            !said.out.iter().any(|l| l.contains("is removed")),
+            "{said:?}"
+        );
+        assert!(read_registry(&h).unwrap().is_some(), "{locked}: {said:?}");
+        assert!(h.lstat(&root_derm()).is_some(), "{locked}: {said:?}");
+        h.refused.clear();
+        let said = undo(&mut h, "max");
+        assert_eq!(said.code, 0, "{locked}: {said:?}");
+        for p in [REG, &root_derm(), SSHD_DROPIN, "/private/var/lib/derm"] {
+            assert!(h.lstat(p).is_none(), "{locked}: {p} left");
+        }
+        assert_eq!((&*h.files[CRON_DENY], &*h.files[AT_DENY]), ("", ""));
+    }
+}
+
+/// The whole undo on a Mac that names a program by its path
+/// ([`NamedByPath`]): it finishes in one run.
+#[test]
+fn g2a_2_the_undo_finishes_on_a_mac_that_names_programs_by_path() {
+    let mut h = NamedByPath(mac_with_max());
+    let said = undo(&mut h, "max");
+    assert_eq!(said.code, 0, "{said:?}");
+    assert!(h.lstat(SSHD_DROPIN).is_none());
+    assert_eq!((&*h.0.files[CRON_DENY], &*h.0.files[AT_DENY]), ("", ""));
+}
+
+/// One of two accounts: the same words, the account stays in the registry
+/// until the run that finishes, and the other one keeps its line.
+#[test]
+fn g2a_2_a_stopped_undo_of_one_of_two_finishes_on_the_next_run() {
+    let mut h = mac_with_max();
+    h.reply(
+        "/usr/bin/dscl . -list /Users UniqueID",
+        0,
+        "root 0\ntony 501\nderm-max 601\n",
+    );
+    let kc = "/private/var/lib/derm/agents/pro/Library/Keychains/derm.keychain-db";
+    h.put(kc, file(602, 0o644));
+    h.reply(
+        "/usr/bin/security default-keychain -d user",
+        0,
+        &format!("    \"{kc}\"\n"),
+    );
+    h.reply(
+        &format!("/usr/bin/security show-keychain-info {kc}"),
+        36,
+        "",
+    );
+    let pro = args(&["--account", "pro", "--subscription", "Pro"]);
+    assert_eq!(install(&Env::good(), &mut h, &pro).code, 0);
+    h.refused
+        .insert(AT_DENY.into(), "Operation not permitted".into());
+    let said = undo(&mut h, "max");
+    assert_eq!(said.code, 1, "{said:?}");
+    let err = said.err.join("\n");
+    assert!(
+        err.contains(AT_DENY) && err.contains(&undo_line("max")),
+        "{err}"
+    );
+    assert_eq!(read_registry(&h).unwrap().unwrap().accounts.len(), 2);
+    h.refused.clear();
+    let said = undo(&mut h, "max");
+    assert_eq!(said.code, 0, "{said:?}");
+    let left = read_registry(&h).unwrap().unwrap().accounts;
+    assert_eq!(left.len(), 1);
+    assert_eq!(left[0].name, "derm-pro");
+    for deny in [CRON_DENY, AT_DENY] {
+        assert_eq!(h.files[deny], "derm-pro\n", "{deny}");
+    }
+    assert!(h.lstat(SSHD_DROPIN).is_some(), "derm-pro's wall");
+}
+
+/// `chmod -a` of an entry that is not there fails (file_cmds-479
+/// `chmod/chmod_acl.c:610, 645`), so an undo that took the recorded entry
+/// off the person's home and stopped later must not ask for it again, or no
+/// run after it would ever finish.
+#[test]
+fn g2a_2_a_second_run_does_not_ask_again_for_the_home_acl_entry() {
+    use super::super::apply::{home_acl_entry, HOME_ACL_RECORD};
+    let mut h = mac_with_max();
+    h.files.insert(
+        HOME_ACL_RECORD.into(),
+        format!("/Users/tony\n{}\n", home_acl_entry()),
+    );
+    h.put(HOME_ACL_RECORD, file(0, 0o644));
+    h.refused
+        .insert(AT_DENY.into(), "Operation not permitted".into());
+    assert_eq!(undo(&mut h, "max").code, 1);
+    let off = format!("/bin/chmod -a {} /Users/tony", home_acl_entry());
+    assert!(h.acts.contains(&off), "{:?}", h.acts);
+    h.refused.clear();
+    h.reply(&off, 1, "chmod: No ACL present '/Users/tony'\n");
+    let said = undo(&mut h, "max");
+    assert_eq!(said.code, 0, "{said:?}");
 }
