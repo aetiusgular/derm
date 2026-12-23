@@ -3380,3 +3380,66 @@ fn the_folders_derms_tool_shell_stands_on_stay_as_derm_made_them() {
     // On the host nothing moved either.
     assert_eq!([&acct, &projects, &signin].map(|d| seen(d)), before);
 }
+
+/// A tool entry that cannot look into its own folder starts nothing. Only
+/// the marker refused beside a file it can read says "in a tool domain
+/// already"; a folder nobody can enter says nothing of the domain.
+#[test]
+fn an_entry_that_cannot_look_into_its_folder_starts_nothing() {
+    use std::os::unix::fs::PermissionsExt;
+    if crate::run::user::landlock::tests::too_old() {
+        return;
+    }
+    let Some(derm) = Derm::new() else {
+        eprintln!("not run: no target/debug/derm beside the tests");
+        return;
+    };
+    let t = Tree::new();
+    let dir = t.p("acct/tools");
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut spec = chat(&t, true);
+    spec.exec
+        .push(derm.path.parent().unwrap().to_string_lossy().into_owned());
+    let mut l = spec.mount.clone().unwrap();
+    l.bwrap = BWRAP.into();
+    let mut tool = stages(&spec, &l).unwrap().tool.unwrap();
+    // The folder is this test's own, so its entry's rule names it here.
+    tool.exec.push(format!("{dir}/bash"));
+    let derm_path = derm.path.to_string_lossy().into_owned();
+    let entry = entry_script(&derm_path, &dir, Role::Shell);
+    for (name, bytes) in [
+        ("tool.json", serde_json::to_vec(&tool).unwrap()),
+        (MARKER, b"x\n".to_vec()),
+        ("bash", entry.into_bytes()),
+    ] {
+        write_exec(&std::path::Path::new(&dir).join(name), &bytes, 0o555);
+    }
+    std::fs::create_dir(format!("{dir}/real")).unwrap();
+    std::os::unix::fs::symlink("/bin/bash", format!("{dir}/real/bash")).unwrap();
+    t.own();
+    let store = t.p("acct/signin/claude-code/.credentials.json");
+    let run = |mode: u32| {
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(mode)).unwrap();
+        let out = helper(&derm)
+            .arg(format!("{ENTRY_FLAG}shell:{dir}"))
+            .arg(format!("{dir}/bash"))
+            .args([
+                "-c",
+                &format!("echo ran; cat {store} 2>/dev/null && echo read"),
+            ])
+            .stdin(Stdio::null())
+            .output()
+            .unwrap();
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+        eprintln!("{mode:o}: {}", String::from_utf8_lossy(&out.stderr));
+        (
+            out.status.code(),
+            String::from_utf8_lossy(&out.stdout).into_owned(),
+        )
+    };
+    // The control: a folder it can enter, so its domain, and no store.
+    assert_eq!(run(0o755), (Some(1), "ran\n".to_string()));
+    for mode in [0o000, 0o444, 0o600] {
+        assert_eq!(run(mode), (Some(126), String::new()), "{mode:o}");
+    }
+}
