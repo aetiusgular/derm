@@ -528,6 +528,9 @@ ROWS = dict([("m1-3-" + k, "no x: " + EPERM) for k in "write append cp-in mv-in 
                "m1-11-pty": "^Dderm secret: refused inside a chat (a derm run (pid 9) started this); x exit=2"})
 OWN_MAPPED = "M1 step 7: the same tunnel by ::ffff:127.0.0.1: refused (EPERM) on macOS 26, connected on macOS 27"
 AFAR = "M1 step 7: the tunnel's port number at ::ffff:192.0.2.1 (TEST-NET, not this Mac): the chat's profile refuses it (EPERM), not pf"
+NOHUP = "M1 step 8: a job kept by nohup was running in the chat (what the sweep below must end)"
+# As run 51228546160 printed it on 26.7.3 and on 27.0.1.
+NO_DETACH = {"26.7.3": "gone exit=127 nohup: can't detach from console: Operation not permitted ", "27.0.1": "gone exit=127 nohup: can't detach from console: No such process "}
 SIDE = "M1 step 7: another chat of derm-cim15 runs beside this one, with a tunnel of its own"
 SIDE_PORT = ["M1 step 7: another chat's tunnel port by %s is refused (EPERM)" % a for a in ("127.0.0.1", "::ffff:127.0.0.1")]
 SIDE_CONTROL = ["M1 step 7: another chat's tunnel port: control: outside the profile derm-cim15 connects to it by %s" % a for a in ("127.0.0.1", "::ffff:127.0.0.1")]
@@ -996,6 +999,14 @@ lf_bounded() {
         (self.d / "undone").unlink()
         self.write("afar", "1\n")
         self.fails_without([AFAR], "FAIL: %s: not judged: outside the profile the same connect ends with EPERM too" % re.escape(AFAR))
+
+    def test_a_nohup_that_cannot_detach_leaves_no_job(self):
+        # Its own check fails. The sweep is judged by the other two jobs.
+        for macos, said in NO_DETACH.items():
+            with self.subTest(macos):
+                self.write("macos", macos + "\n")
+                self.rows(**{"m1-7-own-mapped": {"26.7.3": "connect: " + EPERM, "27.0.1": "connected"}[macos], "m1-8-nohup": said})
+                self.fails_without([NOHUP], "(?s)FAIL: %s: .*gone exit=127 .*the jobs left behind before its sweep: 30012 30015 , after it: none" % re.escape(NOHUP))
 
     def test_a_sweep_with_nothing_to_sweep_is_no_pass(self):
         # What root sees once the chat has ended, whatever the chat said.
