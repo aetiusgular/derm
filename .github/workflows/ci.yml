@@ -302,6 +302,10 @@ jobs:
   # 26A434, by its readme; runner-images#15464 asks for 27.2.1).
   root-macos:
     if: github.event_name == 'push'
+    # G2b P-C fix round 3: a limit of its own, not GitHub's 360 minutes
+    # (run 50409650877's xcode-27 job sat in root-macos-pi.sh's T4 for
+    # 2.5 h). About 40 minutes reach root-macos-pi.sh on xcode-27.
+    timeout-minutes: 120
     strategy:
       fail-fast: false
       matrix:
@@ -525,6 +529,21 @@ jobs:
           print("socket.getfqdn(127.0.0.1): %s after %.1f s" % (said or "no answer", time.time() - start), flush=True)
           os._exit(0)'
           python3 scripts/auto/ci/test_bridge_mac.py
+      # G2b P-C fix round 3: the per-row time limit root-macos-pi.sh puts
+      # on each row (rowlimit.pl), tested on this image's perl and bash 3.2
+      # first, as the runner's user.
+      - run: scripts/auto/ci/rowlimit_test.sh
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+      # G2b P-C fix round 6 (review M1): the stand-in model's "who" lookup,
+      # which root-macos-pi.sh's T1 reads, on this image's python and ps.
+      - run: scripts/auto/ci/standin/pc_model_test.sh
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+      # G2b stage 3, lane P-C: Pi's root copies and PI-4t (the Pi design
+      # 3.4's T1 to T8, line 11), after the other scripts, from none.
+      # Each row has its own limit (rowlimit.pl); this is the step's.
+      - run: sudo DERM_ROOT_MACOS_TEST=1 "DERM_CI_DERM=$PWD/target/accounts-test/debug/derm" "DERM_CI_TESTS=${{ steps.build.outputs.tests }}" scripts/auto/ci/root-macos-pi.sh
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        timeout-minutes: 45
   # G2a line 6 on the Mac runner: the step fetches the bundle with no
   # credential. This job fetches it the same way, with no token, and prints
   # what root's pin on Tony's Mac must hold (status doc g2a_bridge_step.md).
@@ -618,6 +637,11 @@ jobs:
       # folders in it (Mistral Vibe; box test, 19 Nov 2026). The runner is
       # not root, which is the case this shows.
       - run: node tests/cli-contract/lib/rmTree.selftest.mjs
+      # G2b P-C fix round 3: root-macos-pi.sh's per-row time limit
+      # (rowlimit.pl), its Linux half; root-macos runs it on macOS too.
+      - run: bash scripts/auto/ci/rowlimit_test.sh
+      # G2b P-C fix round 6: the stand-in model's "who" lookup (T1).
+      - run: bash scripts/auto/ci/standin/pc_model_test.sh
       # tests/cli-contract needs the real Claude Code and Codex CLIs; it runs
       # when they are installed (integration installs them under /tmp/cli).
       - name: cli contract

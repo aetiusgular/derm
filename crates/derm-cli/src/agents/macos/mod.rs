@@ -16,6 +16,10 @@ pub(crate) mod harness_pins;
 pub(crate) mod install;
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 pub(crate) mod off;
+/// G2b stage 3, lane P-C: Pi's root copies (Pi 1.6.0, its re-signed node,
+/// derm-pi and the wrapper), their check and the installer's step.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub(crate) mod pi_copies;
 pub(crate) mod signin;
 
 #[cfg(all(test, unix))]

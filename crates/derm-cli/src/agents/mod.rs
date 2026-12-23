@@ -648,6 +648,19 @@ pub(crate) fn run(ctx: &mut Ctx<'_>, args: &[String]) -> u8 {
     if verb == Some("macos-harness-take") {
         return macos::harness_pins::take_main(&args[1..], ctx.err);
     }
+    // G2b stage 3, lane P-C: Pi's two tarballs for the installer, its
+    // step (root only, from derm's root copy, a test build only while
+    // macOS accounts are off), and the check the helper makes, to read.
+    if verb == Some("macos-pi-pins") && args.len() == 1 {
+        let _ = write!(ctx.out, "{}", macos::pi_copies::pins_text());
+        return 0;
+    }
+    if verb == Some("macos-pi-place") {
+        return macos::pi_copies::place_main(&args[1..], ctx.out, ctx.err);
+    }
+    if verb == Some("macos-pi-check") && args.len() == 1 {
+        return macos::pi_copies::check_main(ctx.out, ctx.err);
+    }
     if matches!(verb, Some("macos-install" | "macos-uninstall"))
         || (verb == Some("check") && !ctx.linux)
     {
