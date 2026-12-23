@@ -122,9 +122,12 @@ fn decide(
     in_time: &dyn Fn() -> bool,
 ) -> GateAnswer {
     let recorded = Recorded::default();
-    let (bare, around) = unwrapped(loaded, call);
+    let (bare, around, past) = unwrapped(loaded, call);
     let answer = read_call(loaded, &bare, env, &recorded);
     let answer = held_to_the_rules(loaded, &around, answer);
+    if past {
+        bound::hit();
+    }
     let mut answer =
         super::taint::open::adjust(answer, &bare, env, &recorded, in_time).named_first();
     answer.reason = recorded.after(answer.reason);
@@ -137,47 +140,42 @@ fn decide(
     answer
 }
 
-/// `call` with the script for its command, where it is one shell with one
-/// literal script (`bash -lc '...'`, or Codex's list): every step reads what
-/// runs, as if it had been sent so. And each text around it, outermost first,
-/// for the rules.
-pub fn unwrapped(loaded: &LoadedPolicy, call: &GateCall) -> (GateCall, Vec<GateCall>) {
-    /// Shells inside shells.
-    const MAX_AROUND: usize = 8;
+/// `call` as one line of shell text with each script a shell on it is given
+/// written out (`shell::written_out`): every step reads what runs, as if it
+/// had been sent so. And each text around a script, for the rules on what
+/// starts it, and whether a limit of derm's own was met.
+pub fn unwrapped(loaded: &LoadedPolicy, call: &GateCall) -> (GateCall, Vec<GateCall>, bool) {
+    bound::clear();
     let mut bare = call.clone();
-    let mut around = Vec::new();
     let normalized =
         policy::normalize_tool_name_for(&call.tool, &loaded.policy.servers, &call.harness);
-    if !core::is_shell_tool(&normalized) || policy::POWERSHELL_TOOLS.contains(&normalized.as_str())
-    {
-        return (bare, around);
-    }
-    while around.len() < MAX_AROUND {
-        let Some((script, rest)) = script_of(&bare.tool_input) else {
-            break;
-        };
-        // The rules read derm's own name and its help as they do bare.
-        let named = open::ours::as_named(&script).unwrap_or_else(|| script.clone());
-        let mut outer = bare.clone();
-        outer.tool_input["command"] = Value::from(format!("{rest}'{named}'"));
-        around.push(outer);
-        bare.tool_input["command"] = Value::from(script);
-    }
-    (bare, around)
+    let shell = core::is_shell_tool(&normalized)
+        && !policy::POWERSHELL_TOOLS.contains(&normalized.as_str());
+    let Some(line) = shell.then(|| line_of(&call.tool_input)).flatten() else {
+        return (bare, Vec::new(), false);
+    };
+    let (line, around) = shell::written_out(&line).unwrap_or((line, Vec::new()));
+    bare.tool_input["command"] = Value::from(line);
+    let given = |text: String| {
+        let mut outer = call.clone();
+        outer.tool_input["command"] = Value::from(text);
+        outer
+    };
+    let around = around.into_iter().map(given).collect();
+    (bare, around, bound::is_hit())
 }
 
-/// The script a shell's input is all of, and what stands before it.
-pub fn script_of(input: &Value) -> Option<(String, String)> {
+/// A shell call's command as one line: a list of arguments (Codex's) as the
+/// line that gives the program the same ones, a list of lines as they are.
+pub fn line_of(input: &Value) -> Option<String> {
     match input.as_object()?.get("command")? {
-        Value::String(s) => {
-            let script = shell::only_script(s)?;
-            let at = script.as_ptr() as usize - s.as_ptr() as usize;
-            Some((script.to_string(), s[..at - 1].to_string()))
-        }
+        Value::String(s) => Some(s.clone()),
         Value::Array(a) => {
             let args: Vec<&str> = a.iter().map(Value::as_str).collect::<Option<_>>()?;
-            let n = shell::only_script_of(&args)?;
-            Some((args[n].to_string(), format!("{} ", args[..n].join(" "))))
+            Some(match args.first()?.contains(char::is_whitespace) {
+                true => args.join("\n"),
+                false => shell::quoted(&args),
+            })
         }
         _ => None,
     }
@@ -221,7 +219,18 @@ fn read_call(loaded: &LoadedPolicy, call: &GateCall, env: &Env, recorded: &Recor
     bound::clear();
     let answer = core::decide_call_inner(loaded, call, env, Some(recorded));
     let answer = core::really(answer, call, env, true);
-    super::daemon_stop::adjust(answer, call)
+    let answer = super::daemon_stop::adjust(answer, call);
+    let text = line_of(&call.tool_input).filter(|t| t.to_ascii_lowercase().contains("derm"));
+    if answer.action != Action::Allow || !core::is_shell_tool(&answer.normalized_tool) {
+        return answer;
+    }
+    // What a command on the line starts (`su -c`, `tmux new`) is read too.
+    let started = text.map(|t| shell::read(&t).nested).unwrap_or_default();
+    started.into_iter().fold(answer, |answer, script| {
+        let mut inner = call.clone();
+        inner.tool_input["command"] = Value::from(script);
+        super::daemon_stop::adjust(answer, &inner)
+    })
 }
 
 /// Whether the call was refused unread: its text is not read for the record
@@ -700,7 +709,7 @@ pub fn reads_a_secret(call: &GateCall, normalized: &str, env: &Env) -> bool {
         let folded = fold_text(&raw);
         let mut read = shell::read_folded(&raw, &folded);
         read.sure &= raw.is_ascii();
-        if secrets::prints_a_token(&folded, &read.nested).is_some() {
+        if secrets::prints_a_token(&folded, &read).is_some() {
             return true;
         }
         let linked = linked_words(&raw, base.as_deref(), &homes);

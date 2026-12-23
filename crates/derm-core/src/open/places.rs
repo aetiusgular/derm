@@ -1,7 +1,6 @@
 //! The folders a call's paths start in: the one it runs in, and those its
-//! line goes into. A `cd` may fail, or end with its group, so a folder that
-//! matters is kept beside the one after it. Text only, folded as the lists
-//! are; no file is looked at.
+//! line goes into. A `cd` may fail, so a folder that matters is kept beside
+//! the one after it. Text only, folded as the lists are; no file is looked at.
 
 use std::collections::HashSet;
 use std::sync::OnceLock;
@@ -56,6 +55,10 @@ pub struct Places {
     at: Option<String>,
     kept: Vec<String>,
     moves: usize,
+    /// How many groups deep the line is, and what `at` and `kept` were at the
+    /// start of each.
+    level: usize,
+    outer: Vec<(usize, Option<String>, Vec<String>)>,
 }
 
 impl Places {
@@ -66,6 +69,8 @@ impl Places {
             at: None,
             kept: Vec::new(),
             moves: 0,
+            level: 0,
+            outer: Vec::new(),
         };
         p.homes.dedup();
         if let Some(c) = &ctx.cwd {
@@ -111,6 +116,20 @@ impl Places {
             }
         }
         self.at = Some(dir);
+    }
+
+    /// The next command stands `level` groups deep: a folder a group went
+    /// into ends with it.
+    pub fn enter(&mut self, level: usize) {
+        if level > self.level {
+            let now = (self.level, self.at.clone(), self.kept.clone());
+            self.outer.push(now);
+        }
+        while let Some((_, at, kept)) = self.outer.pop_if(|(l, ..)| *l >= level) {
+            (self.at, self.kept) = (at, kept);
+            self.moves += 1;
+        }
+        self.level = level;
     }
 
     /// How often the line changed folders.
@@ -227,6 +246,23 @@ mod tests {
         assert!(named(&p, "a").is_empty());
         p.cd(".github/./x/..");
         assert_eq!(named(&p, "a"), ["/w/.github/a"]);
+    }
+
+    #[test]
+    fn a_groups_folder_ends_with_it() {
+        let mut p = at("/w");
+        let n = |p: &Places| p.paths("a").len();
+        p.enter(1);
+        p.cd(".github/workflows");
+        assert_eq!(n(&p), 1);
+        let moves = p.count();
+        p.enter(0);
+        assert!(n(&p) == 0 && p.count() > moves);
+        p.cd(".github");
+        p.enter(2);
+        assert_eq!(n(&p), 1);
+        p.enter(0);
+        assert_eq!(n(&p), 1);
     }
 
     #[test]

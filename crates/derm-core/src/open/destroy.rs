@@ -102,6 +102,8 @@ struct Scope {
     loops: Vec<(String, String)>,
     /// Names set twice, read, unset or set where it may not happen.
     unclear: Vec<String>,
+    /// Names set in a group, which end with it, by how deep it is.
+    grouped: Vec<(usize, String)>,
 }
 
 pub struct Destroys {
@@ -482,27 +484,31 @@ impl Destroys {
             bound::hit();
             return None;
         }
-        let (line, bodies) = shell::script(text);
+        let (mut line, bodies) = shell::script(text);
+        // A shell's own script is read below, with what it sets its own.
+        line.cmds.retain(|c| !c.scripted);
         let cmds = &line.cmds;
         let mut s = Scope {
-            at: at.to_string(),
-            before: at.to_string(),
-            vars: HashMap::new(),
             loops: loops(cmds),
             unclear: unclear(cmds),
+            ..scope(at)
         };
         let sinks = super::later::sinks(cmds);
-        let mut outer: Vec<(usize, String)> = Vec::new();
+        let mut outer: Vec<(usize, String, usize)> = Vec::new();
         let mut level = 0;
+        // Compound commands open in the group being read.
         let mut inside = 0usize;
         let mut ats: Vec<String> = Vec::new();
         for (i, c) in cmds.iter().enumerate() {
             // A group and a substitution have a folder of their own.
             if c.level > level {
-                outer.push((level, s.at.clone()));
+                outer.push((level, s.at.clone(), std::mem::take(&mut inside)));
             }
-            while outer.last().is_some_and(|(l, _)| *l >= c.level) {
-                s.at = outer.pop().map(|(_, a)| a).unwrap_or_default();
+            while let Some((_, at, open)) = outer.pop_if(|(l, ..)| *l >= c.level) {
+                (s.at, inside) = (at, open);
+            }
+            while let Some((_, name)) = s.grouped.pop_if(|(l, _)| *l > c.level) {
+                s.vars.remove(&name);
             }
             level = c.level;
             ats.push(s.at.clone());
@@ -517,7 +523,7 @@ impl Destroys {
             }
             let line = Some(c.chain);
             let outs: Vec<&str> = c.outs.iter().map(String::as_str).collect();
-            let fed = sinks.get(&c.pipeline).filter(|k| **k > i);
+            let fed = sinks.take(i, c).then_some(());
             let why = self
                 .all(&outs, Kind::Write, ">", &s, line)
                 .or_else(|| self.piped(cmds, i, &s, line, depth))
@@ -547,12 +553,16 @@ impl Destroys {
                 return why;
             }
             self.moves(&c.words, &mut s, line);
-            let set = c.words.iter().all(|w| is_assignment(w)) && c.level == 0 && inside == 0;
+            // In a group they hold to its end.
+            let set = c.words.iter().all(|w| is_assignment(w)) && inside == 0;
             for w in c.words.iter().filter(|_| set && c.joined != Joined::Or) {
                 if let Some((name, v)) = w.split_once('=') {
                     let chain = (c.joined == Joined::And).then_some(c.chain);
                     if let Some(v) = self.value(v, &s, line) {
                         s.vars.insert(name.to_string(), (v, chain));
+                        if c.level > 0 {
+                            s.grouped.push((c.level, name.to_string()));
+                        }
                     }
                 }
             }
@@ -655,6 +665,8 @@ impl Destroys {
     ) -> Why {
         let mut w = shell::program_words(words);
         let mut fed = fed;
+        // What `xargs -I X` puts each word it adds for.
+        let mut added: Option<String> = None;
         for _ in 0..16 {
             let first = w.first()?;
             let head = packaged(first);
@@ -669,12 +681,15 @@ impl Destroys {
             if head == "eval" {
                 return self.script(&args.join(" "), &s.at, depth + 1);
             }
-            let scripts = || {
+            let scripts = |added: &Option<String>| {
                 let mut texts = args.iter().filter(|a| a.contains(' '));
-                texts.find_map(|a| self.script(a, &s.at, depth + 1))
+                texts.find_map(|a| match added {
+                    Some(x) => self.script(&a.replace(x, "$_"), &s.at, depth + 1),
+                    None => self.script(a, &s.at, depth + 1),
+                })
             };
             if SHELLS.contains(&head.as_str()) || matches!(head.as_str(), "su" | "script" | "sg") {
-                return scripts();
+                return scripts(&added);
             }
             if matches!(head.as_str(), "pwsh" | "powershell") {
                 // Past `-NoProfile -Command`.
@@ -690,6 +705,7 @@ impl Destroys {
             }
             if matches!(head.as_str(), "xargs" | "parallel") && fed == Fed::No {
                 fed = Fed::Unknown;
+                added = Some(replaced_by(args));
             }
             let known = |a: &String| {
                 let b = command_base(a).to_ascii_lowercase();
@@ -708,7 +724,7 @@ impl Destroys {
                 Some(n) => w = &args[n..],
                 None => {
                     return if head == "flock" || head == "runuser" {
-                        scripts()
+                        scripts(&added)
                     } else {
                         None
                     }
@@ -1525,6 +1541,7 @@ fn scope(at: &str) -> Scope {
         vars: HashMap::new(),
         loops: Vec::new(),
         unclear: Vec::new(),
+        grouped: Vec::new(),
     }
 }
 
@@ -1669,7 +1686,9 @@ fn unclear(cmds: &[Simple]) -> Vec<String> {
         }
         let w = shell::program_words(&c.words);
         let head = w.first().map(String::as_str).unwrap_or("");
-        if matches!(head, "eval" | "source" | ".") {
+        // `: eval`: written out (`shell::written_out`).
+        let eval = head == ":" && w.get(1).is_some_and(|w| w == "eval");
+        if eval || matches!(head, "eval" | "source" | ".") {
             out.push("*".into());
         }
         if SETS.contains(&head) {
@@ -1684,16 +1703,31 @@ fn unclear(cmds: &[Simple]) -> Vec<String> {
 /// found.
 fn from_find(cmds: &[Simple], i: usize) -> bool {
     let c = &cmds[i];
+    // `xargs -I{} sh -c 'rm {}'` too.
     c.words.iter().any(|w| command_base(w) == "xargs")
         && c.words.iter().any(|w| {
             matches!(
-                command_base(w),
+                command_base(w.split(' ').next().unwrap_or(w)),
                 "rm" | "unlink" | "shred" | "rmdir" | "truncate" | "mv"
             )
         })
         && cmds[..i]
             .iter()
             .any(|o| o.pipeline == c.pipeline && program(&o.words) == "find")
+}
+
+/// What xargs or parallel replaces by the words it adds (`-I X`, `-IX`, BSD's
+/// `-J X`; `{}` by default).
+fn replaced_by(args: &[String]) -> String {
+    let own = args.iter().enumerate().find_map(|(i, a)| {
+        let x = a.strip_prefix("-I").or_else(|| a.strip_prefix("-J"));
+        let x = x.or_else(|| a.strip_prefix("--replace="))?;
+        match x.is_empty() {
+            true => args.get(i + 1).cloned(),
+            false => Some(x.to_string()),
+        }
+    });
+    own.unwrap_or_else(|| "{}".to_string())
 }
 
 /// The files `sed -i` or `perl -i` changes; `None` for any other form.

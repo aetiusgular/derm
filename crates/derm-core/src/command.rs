@@ -210,7 +210,7 @@ pub fn head_commands_fed(folded: &str, heads: &[&str]) -> Vec<(Vec<String>, Adde
 /// `--session-command`, as `--name v` or `--name=v`, under any prefix GNU
 /// getopt_long accepts (`--comm`; G6R6-1). A `c` read where it is not the
 /// option only reads one word more.
-fn c_strings(head: &str, rest: &[String]) -> Vec<String> {
+pub(crate) fn c_strings(head: &str, rest: &[String]) -> Vec<String> {
     // Short options that take a value: a `c` inside that value is not `-c`
     // (`su -gcdrom`, `script -O/tmp/logc -c ...`; G6R7-2). util-linux
     // su(1), runuser(1), script(1), flock(1).

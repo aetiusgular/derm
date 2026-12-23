@@ -7,19 +7,10 @@
 use crate::command::{command_base, SHELLS, WRAPPERS};
 
 use super::destroy::code;
-use super::shell::{self, Simple};
+use super::shell::{self, Simple, PLAIN};
 
 /// Strings inside strings, at most; past it the open mode asks.
 const MAX_DEPTH: usize = 5;
-
-/// Programs whose words are files, text or packages, and never a command.
-const PLAIN: &[&str] = &[
-    "ls", "cat", "grep", "egrep", "fgrep", "rg", "ag", "git", "gh", "glab", "echo", "printf", "cd",
-    "pushd", "mkdir", "touch", "cp", "mv", "rm", "ln", "find", "fd", "head", "tail", "less",
-    "more", "bat", "wc", "diff", "file", "stat", "man", "which", "whereis", "type", "test", "[",
-    "[[", "readlink", "realpath", "sed", "awk", "jq", "code", "tree", "du", "export", "for",
-    "case", "#", "curl",
-];
 
 /// A program's own name in a word: no folder, version or ending.
 fn name(word: &str) -> String {
@@ -202,8 +193,15 @@ fn script(text: &str, depth: usize) -> Option<String> {
             if code(&head) {
                 return in_code(body);
             }
-            (SHELLS.contains(&head.as_str()) || matches!(head.as_str(), "at" | "batch"))
-                .then(|| script(body, depth + 1))?
+            // `cat <<E | sh`: what it prints is a script too.
+            let runs = |o: &Simple| {
+                let w = shell::program_words(&o.words);
+                w.iter()
+                    .map(|w| name(w))
+                    .find(|w| !WRAPPERS.contains(&w.as_str()))
+                    .is_some_and(|w| SHELLS.contains(&&*w) || matches!(&*w, "at" | "batch"))
+            };
+            (read.cmds.iter().any(|o| c.feeds(o) && runs(o))).then(|| script(body, depth + 1))?
         })
     })
 }

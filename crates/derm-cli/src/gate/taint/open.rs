@@ -893,10 +893,12 @@ pub fn answered(call: &GateCall, env: &Env) {
         policy,
         problem: None,
     };
-    let (bare, _) = super::super::open::unwrapped(&loaded, call);
+    let (bare, _, past) = super::super::open::unwrapped(&loaded, call);
     let call = &bare;
     // Its limits are met again, for the mark.
-    super::super::open::past_a_limit(&loaded, call, env);
+    if past || super::super::open::past_a_limit(&loaded, call, env) {
+        derm_core::bound::hit();
+    }
     let reach = Reach::of(call, &normalized, env, &cwd);
     let Some(place) = place(env, chat, &cwd) else {
         return;

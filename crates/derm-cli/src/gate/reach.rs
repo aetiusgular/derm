@@ -375,17 +375,11 @@ const MAX_SHOWN: usize = 2000;
 /// The end of a refused ask: the command, for the person to run by hand. A
 /// tool that is no shell has none.
 pub fn by_hand(normalized: &str, input: &Value) -> String {
-    // A list of arguments is shown by the script it runs.
-    let listed = input.get("command").filter(|c| c.is_array());
-    let script = listed.and_then(|_| super::open::script_of(input));
-    let command = input
-        .get("command")
-        .and_then(Value::as_str)
-        .or(script.as_ref().map(|(s, _)| s.as_str()));
+    let command = super::open::line_of(input);
     let Some(command) = command.filter(|_| core::is_shell_tool(normalized)) else {
         return String::new();
     };
-    let Some(shown) = without_passwords(command) else {
+    let Some(shown) = without_passwords(&command) else {
         return LEFT_OUT.to_string();
     };
     let shown = derm_core::redact::hook::redact_text(&shown).text;
@@ -436,7 +430,8 @@ fn secrets_of(text: &str, depth: usize, out: &mut Vec<(String, String)>) -> bool
         return false;
     }
     let read = shell::read(text);
-    for c in &read.cmds {
+    // A shell's own script is a word with a blank in it, read below.
+    for c in read.cmds.iter().filter(|c| !c.scripted) {
         let base = |w: &String| {
             let b = w.rsplit('/').next().unwrap_or(w);
             b.to_ascii_lowercase()

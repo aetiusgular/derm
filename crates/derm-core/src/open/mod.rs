@@ -145,7 +145,7 @@ const MAX_STRINGS: usize = 256;
 const MAX_GROUPS: usize = 500;
 
 /// Bytes of shell text read, at most; past it the open mode asks.
-const MAX_TEXT: usize = 512 * 1024;
+pub(crate) const MAX_TEXT: usize = 512 * 1024;
 
 /// The most `(` open at once, quotes not looked at.
 fn groups(text: &str) -> usize {
@@ -464,7 +464,7 @@ impl Run<'_> {
             );
         }
         if let Some(command) = shell
-            .then(|| secrets::prints_a_token(folded, &read.nested))
+            .then(|| secrets::prints_a_token(folded, &read))
             .flatten()
         {
             found.hit(

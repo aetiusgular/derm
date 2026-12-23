@@ -490,19 +490,24 @@ fn names_stand(folded: &str, cmds: &[Simple]) -> bool {
         && cmds.iter().all(|c| {
             let w = command_words(c);
             let head = w.first().map(String::as_str).unwrap_or("");
-            !matches!(
-                head,
-                "function"
-                    | "alias"
-                    | "unalias"
-                    | "source"
-                    | "."
-                    | "eval"
-                    | "hash"
-                    | "enable"
-                    | "set-alias"
-                    | "new-alias"
-            ) && !w.iter().filter_map(|w| assignment(w)).any(moves)
+            // Written out (`super::shell::written_out`), `eval` stands behind
+            // a `:`.
+            let eval = head == ":" && w.get(1).is_some_and(|w| w == "eval");
+            !eval
+                && !matches!(
+                    head,
+                    "function"
+                        | "alias"
+                        | "unalias"
+                        | "source"
+                        | "."
+                        | "eval"
+                        | "hash"
+                        | "enable"
+                        | "set-alias"
+                        | "new-alias"
+                )
+                && !w.iter().filter_map(|w| assignment(w)).any(moves)
         })
 }
 
@@ -583,24 +588,31 @@ fn reads_only(c: &Simple, powershell: bool) -> bool {
     }
 }
 
-/// By pipeline, the last command that runs or acts on what it is given: what
-/// a command before it prints is fed to it.
-pub(super) fn sinks(cmds: &[Simple]) -> std::collections::HashMap<usize, usize> {
+/// By pipeline, the last command that runs or acts on what it is given.
+pub(super) struct Sinks(std::collections::HashMap<usize, usize>);
+
+impl Sinks {
+    /// Whether what `c`, the line's command at `i`, prints is fed to one: in
+    /// its own pipeline, or in that of a group it stands in.
+    pub fn take(&self, i: usize, c: &Simple) -> bool {
+        let mut lines = std::iter::once(&c.pipeline).chain(&c.within);
+        lines.any(|p| self.0.get(p).is_some_and(|s| *s > i))
+    }
+}
+
+pub(super) fn sinks(cmds: &[Simple]) -> Sinks {
     let sink = |w: &String| {
         let b = command_base(w);
         SINKS.contains(&b) || b.starts_with("python") || b.starts_with("pypy")
     };
-    cmds.iter()
-        .enumerate()
-        .filter(|(_, c)| {
-            // Past a wrapper (`sudo sh`) the program is a later word.
-            let reader = |w: &String| READERS.contains(&w.as_str());
-            !c.comment
-                && (c.words.first().is_some_and(sink)
-                    || (!c.words.first().is_some_and(reader) && c.words.iter().any(sink)))
-        })
-        .map(|(i, c)| (c.pipeline, i))
-        .collect()
+    let last = cmds.iter().enumerate().filter(|(_, c)| {
+        // Past a wrapper (`sudo sh`) the program is a later word.
+        let reader = |w: &String| READERS.contains(&w.as_str());
+        !c.comment
+            && (c.words.first().is_some_and(sink)
+                || (!c.words.first().is_some_and(reader) && c.words.iter().any(sink)))
+    });
+    Sinks(last.map(|(i, c)| (c.pipeline, i)).collect())
 }
 
 /// What a shell call writes. `texts` are the whole input's readings.
@@ -624,7 +636,7 @@ pub(super) fn in_shell(
     let stand = text.sure && names_stand(folded, cmds);
     let quiet = |c: &Simple| c.outs.iter().all(|o| o == "/dev/null");
     let sinks = sinks(cmds);
-    let fed_on = |i: usize| sinks.get(&cmds[i].pipeline).is_some_and(|s| *s > i);
+    let fed_on = |i: usize| sinks.take(i, &cmds[i]);
     let reads = |i: usize| stand && reads_only(&cmds[i], powershell) && !fed_on(i);
     let idle = |c: &Simple| {
         let w = command_words(c);
@@ -641,6 +653,9 @@ pub(super) fn in_shell(
     let mut accounted: Vec<&'static str> = Vec::new();
     let mut places = Places::new(ctx);
     for (i, c) in cmds.iter().enumerate() {
+        if text.sure {
+            places.enter(c.level);
+        }
         let w = command_words(c);
         let head = w.first().map(String::as_str).unwrap_or("");
         let hits = |word: &str| -> Vec<&'static str> {
@@ -766,6 +781,9 @@ pub(super) fn removes_derm(cmds: &[Simple]) -> Option<String> {
 pub(super) fn changes_derms_parent(text: &Text, ctx: &OpenCtx) -> Option<(String, bool)> {
     let mut places = Places::new(ctx);
     for c in &text.cmds {
+        if text.sure {
+            places.enter(c.level);
+        }
         let w = super::shell::program_words(&c.words);
         // Past `sudo` and the like the program is a later word.
         let first = w

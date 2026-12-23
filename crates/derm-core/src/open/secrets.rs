@@ -163,7 +163,10 @@ pub fn in_shell(
     let mut accounted: Vec<&'static str> = Vec::new();
     let sinks = super::later::sinks(&text.cmds);
     for (i, c) in text.cmds.iter().enumerate() {
-        let fed_on = sinks.get(&c.pipeline).is_some_and(|s| *s > i);
+        if text.sure {
+            places.enter(c.level);
+        }
+        let fed_on = sinks.take(i, c);
         let text_only =
             |k: usize| c.text_only.get(k) == Some(&true) || c.name_only.get(k) == Some(&true);
         for (k, w) in c.words.iter().chain(&c.ins).enumerate() {
@@ -199,7 +202,11 @@ pub fn in_shell(
     if let Some(e) = whole.iter().find(|e| !accounted.contains(e)) {
         return read(e);
     }
-    written.map(|entry| Opened { entry, read: false })
+    // A container's folders, or another machine's, are not known.
+    let away = text.away.iter().find_map(|(t, inner)| {
+        in_shell(&readings(t), inner, &OpenCtx::default(), &|_| false).filter(|o| o.read)
+    });
+    away.or(written.map(|entry| Opened { entry, read: false }))
 }
 
 /// The first secret `texts` (each a [`super::readings`]) name.
@@ -253,9 +260,11 @@ fn names_a_process_environment(text: &str) -> bool {
 /// answers too (gitcredentials(7)). From each tool's own
 /// reference (cli.github.com/manual, cloud.google.com/sdk/gcloud/reference,
 /// the AWS CLI's command reference, learn.microsoft.com/cli/azure).
-pub fn prints_a_token(folded: &str, nested: &[String]) -> Option<String> {
-    let texts = std::iter::once(folded).chain(nested.iter().map(String::as_str));
-    texts
+pub fn prints_a_token(folded: &str, read: &Text) -> Option<String> {
+    let away = read.away.iter().map(|(t, _)| t);
+    let texts = read.nested.iter().chain(away).map(String::as_str);
+    std::iter::once(folded)
+        .chain(texts)
         .flat_map(|t| {
             crate::command::head_commands(
                 t,
