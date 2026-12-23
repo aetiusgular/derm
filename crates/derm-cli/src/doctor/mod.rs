@@ -15,7 +15,8 @@
 //!   `settings.json` per event, so a PreToolUse array there shadows derm's;
 //!   `contracts/hook-dialects.md` section 2a).
 //! - What the agent does when the gate fails, and where an ask goes, from
-//!   the row (cases 70, 71).
+//!   the row (cases 70, 71). For Codex the first hangs on the hook that is
+//!   installed and on Codex's version, so both are read.
 //! - With `--run-gate`, the installed gate run once against a fixture: a
 //!   shell call under a policy that denies `bash`, for the agents whose
 //!   installed hook derm can find (Claude Code, Codex, Gemini). Since wave
@@ -91,11 +92,7 @@ pub fn main(args: &[String]) -> u8 {
     };
     let env = Env::real();
     // What will run, said before it runs (security review L18).
-    if let Some(cli) = row
-        .get("cli")
-        .and_then(Value::as_str)
-        .filter(|c| !c.is_empty() && *c != "TODO" && !c.contains('/'))
-    {
+    if let Some(cli) = cli_of(&row) {
         eprintln!("derm doctor: running `{cli} --version` as you, with a clean environment and a time limit");
     }
     let mut report = doctor(&row, &env, &Probes::real(), live, run_gate);
@@ -484,12 +481,8 @@ pub fn doctor(row: &Value, env: &Env, probes: &Probes, live: bool, run_gate: boo
     }
 
     // The program and its version (case 81).
-    let cli = row
-        .get("cli")
-        .and_then(Value::as_str)
-        .filter(|c| !c.is_empty() && *c != "TODO" && !c.contains('/'))
-        .map(str::to_string);
-    let program = cli.as_deref().and_then(|c| find_on_path(c, &env.path));
+    let cli = cli_of(row);
+    let program = cli.and_then(|c| find_on_path(c, &env.path));
     let verified_at = s(row, "/coverage/verifiedAt");
     let installed = program.as_deref().map(probes.version);
     let wants = verified_versions(&verified_at);
@@ -523,6 +516,9 @@ pub fn doctor(row: &Value, env: &Env, probes: &Probes, live: bool, run_gate: boo
             problems.push(w);
         }
     }
+
+    let fails = on_failure(&id, row, env, installed.as_deref());
+    problems.extend(fails.problem);
 
     // Registration, for a built gate.
     let status = s(row, "/coverage/gate/status");
@@ -598,8 +594,9 @@ pub fn doctor(row: &Value, env: &Env, probes: &Probes, live: bool, run_gate: boo
         "registered": registered.word(),
         "registeredDetail": registered.detail(),
         "shadows": shadows,
-        "failMode": s(row, "/coverage/failMode"),
+        "failMode": fails.mode,
         "failSwitch": row.pointer("/coverage/failSwitch").cloned().unwrap_or(Value::Null),
+        "failNote": fails.note,
         "ask": s(row, "/coverage/ask"),
         "unansweredAsk": crate::gate::policy::ask_line(env.home.as_deref()),
         "gateRun": gate_run,
@@ -673,6 +670,13 @@ pub fn secrets_check(home: Option<&Path>, problems: &mut Vec<String>) -> Value {
         }
     };
     json!({"state": "ok", "secrets": n, "ca": ca, "bound": bound})
+}
+
+/// The program a row's agent is started by, when it has one of its own.
+fn cli_of(row: &Value) -> Option<&str> {
+    row.get("cli")
+        .and_then(Value::as_str)
+        .filter(|c| !c.is_empty() && *c != "TODO" && !c.contains('/'))
 }
 
 fn platform() -> &'static str {
@@ -1601,7 +1605,7 @@ pub fn run_fixture(id: &str, env: &Env, probes: &Probes) -> Value {
             // NotFound): another error (EMFILE, a failed chdir into doctor's
             // own folder) says nothing about the agent (review FP5-R2).
             Err(e) if launcher && e.kind() == std::io::ErrorKind::NotFound => {
-                return Ok(launcher_did_not_start(id, &hook, &probes.sh, &e))
+                return Ok(launcher_did_not_start(id, &hook, env, probes, &e))
             }
             Err(e) => return Err(format!("node: {e}")),
         };
@@ -1688,18 +1692,23 @@ pub fn run_fixture(id: &str, env: &Env, probes: &Probes) -> Value {
 /// Windows every plugin's hooks file starts `/bin/sh`, which Windows does
 /// not have, WW5B-2). The agent starts the same program the same way, so it
 /// cannot start it either, and what happens to the call is the agent's fail
-/// mode, read from its preset row: Claude Code's plugin hook is
-/// `onFailure: block`, so every call is blocked (`fail-closed`); Codex and
-/// Gemini let the call through (`fail`; case 70). Never "not run": the gate
-/// was run as the agent runs it, and this is its outcome.
-fn launcher_did_not_start(id: &str, hook: &Path, sh: &Path, e: &std::io::Error) -> Value {
-    let mode = find_row(id)
-        .and_then(|r| {
-            r.pointer("/coverage/failMode")
-                .and_then(Value::as_str)
-                .map(str::to_string)
-        })
-        .unwrap_or_default();
+/// mode ([`on_failure`]): Claude Code's plugin hook is `onFailure: block`,
+/// so every call is blocked (`fail-closed`), and so it is for Codex from
+/// 0.173.0 on; earlier versions of Codex, and Gemini, let the call through
+/// (`fail`; case 70). Never "not run": the gate was run as the agent runs
+/// it, and this is its outcome.
+fn launcher_did_not_start(
+    id: &str,
+    hook: &Path,
+    env: &Env,
+    probes: &Probes,
+    e: &std::io::Error,
+) -> Value {
+    let row = find_row(id).unwrap_or(Value::Null);
+    let installed = cli_of(&row)
+        .and_then(|c| find_on_path(c, &env.path))
+        .map(|p| (probes.version)(&p));
+    let mode = on_failure(id, &row, env, installed.as_deref()).mode;
     // Review FP5-R1: the row says what the agent can do; whether this
     // install blocks is the installed hooks file's own word. Claude Code
     // blocks on a hook that could not start only with `onFailure: "block"`
@@ -1719,12 +1728,107 @@ fn launcher_did_not_start(id: &str, hook: &Path, sh: &Path, e: &std::io::Error) 
     json!({
         "state": if blocks { "fail-closed" } else { "fail" },
         "hook": hook,
-        "saw": format!("{} did not start: {e}{windows}; {outcome}", sh.display()),
+        "saw": format!("{} did not start: {e}{windows}; {outcome}", probes.sh.display()),
     })
 }
 
-/// Whether the Claude Code hooks file beside `hook` (`<copy>/hooks/
-/// hooks.json`) has a PreToolUse entry that runs the launcher with
+/// The first Codex that reads a hook's `onFailure`: 0.172.0 reads past the
+/// key and lets the call through (both run).
+const CODEX_ON_FAILURE: (u64, u64, u64) = (0, 173, 0);
+
+/// The version in an answer to `codex --version`, and whether that Codex
+/// reads a hook's `onFailure`. A test version of 0.173.0 itself
+/// (`0.173.0-alpha.3`) may be from before the key.
+fn codex_version(answer: &str) -> Option<(String, bool)> {
+    let have = version_token(answer)?;
+    let version = semver(&have)?;
+    let (_, rest) = answer.split_once(have.as_str())?;
+    let test = rest
+        .split_whitespace()
+        .next()
+        .filter(|_| rest.starts_with('-'));
+    let reads = version > CODEX_ON_FAILURE || (version == CODEX_ON_FAILURE && test.is_none());
+    Some((have + test.unwrap_or(""), reads))
+}
+
+/// What becomes of a call when derm's hook fails.
+struct OnFailure {
+    /// As the row's `coverage.failMode`.
+    mode: String,
+    /// Why the call runs here, and from when on it would not.
+    note: Option<String>,
+    /// What a person can do about it.
+    problem: Option<String>,
+}
+
+/// The row says what an agent can do. What Codex does hangs on two things a
+/// row cannot know: whether derm's hook there sets `onFailure: "block"` (the
+/// plugin of derm 0.2.1 and earlier does not, nor does derm's hook in
+/// hooks.json, the Windows row), and whether this Codex reads it.
+/// `installed` is the answer to `codex --version`. "blocks" is said only
+/// when both were read.
+fn on_failure(id: &str, row: &Value, env: &Env, installed: Option<&str>) -> OnFailure {
+    let mut out = OnFailure {
+        mode: row
+            .pointer("/coverage/failMode")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string(),
+        note: None,
+        problem: None,
+    };
+    if id != "codex" {
+        return out;
+    }
+    let own = codex_hooks_json_blocks(env);
+    let plugin = installed_hook(id, env)
+        .ok()
+        .map(|hook| blocks_on_failure(&hook));
+    let sets = own == Some(true) || plugin == Some(true);
+    let version = installed.and_then(codex_version);
+    let reads = version.as_ref().map(|(_, reads)| *reads);
+    if sets && reads == Some(true) {
+        out.mode = "blocks-with-switch".into();
+        return out;
+    }
+    out.mode = "open".into();
+    let unset = "does not set onFailure: \"block\", which Codex reads from 0.173.0 on";
+    out.note = Some(match (&version, own, plugin) {
+        (Some((have, _)), ..) if sets => format!(
+            "Codex {have} does not read the hook's onFailure: \"block\"; 0.173.0 and later do, and block the call"
+        ),
+        (None, ..) if sets => "derm cannot tell which Codex this is; 0.173.0 and later read the hook's onFailure: \"block\" and block the call".into(),
+        (_, Some(_), _) => format!("derm's hook in hooks.json {unset}"),
+        (_, _, Some(_)) => format!("derm's plugin there is an earlier one, whose hook {unset}"),
+        _ => "derm finds no hook of its own there".into(),
+    });
+    // On Windows the plugin's gate does not run: derm's hook there is the
+    // one in hooks.json.
+    if !cfg!(windows) && own.is_none() && plugin == Some(false) && reads != Some(false) {
+        out.problem = Some(format!(
+            "derm's plugin in Codex is an earlier one: when its hook fails, Codex runs the call. Put this release's in its place: codex plugin marketplace remove derm, then codex plugin marketplace add opone111/derm --ref v{}, then codex plugin add derm@derm. Then start codex once and choose \"Trust all and continue\"",
+            env!("CARGO_PKG_VERSION")
+        ));
+    }
+    out
+}
+
+/// Whether derm's entry in Codex's own hooks.json sets `onFailure:
+/// "block"`; `None` when there is none.
+fn codex_hooks_json_blocks(env: &Env) -> Option<bool> {
+    let codex = env
+        .var("CODEX_HOME")
+        .map(PathBuf::from)
+        .filter(|p| p.is_absolute())
+        .or_else(|| env.home.as_ref().map(|h| h.join(".codex")))?;
+    let v = read_json_small(&codex.join("hooks.json"))?;
+    let (_, group, hook, _) = register::codex_hooks_gate(&v)?;
+    let set = v.pointer(&format!("/hooks/PreToolUse/{group}/hooks/{hook}/onFailure"));
+    Some(set.and_then(Value::as_str) == Some("block"))
+}
+
+/// Whether the hooks file beside `hook` (`<copy>/hooks/hooks.json`), Claude
+/// Code's or Codex's, has a PreToolUse entry that runs the launcher with
 /// `onFailure: "block"`. Anything unread is `false`: the report then says
 /// the call runs, which is the agent's default (`continue`).
 fn blocks_on_failure(hook: &Path) -> bool {
@@ -1742,12 +1846,15 @@ fn blocks_on_failure(hook: &Path) -> bool {
         .flatten()
         .any(|h| {
             h.get("onFailure").and_then(Value::as_str) == Some("block")
-                && h.get("args").and_then(Value::as_array).is_some_and(|a| {
+                && (h.get("args").and_then(Value::as_array).is_some_and(|a| {
                     a.iter().any(|x| {
                         x.as_str()
                             .is_some_and(|x| x.ends_with("hooks/derm-gate.sh"))
                     })
-                })
+                }) || h
+                    .get("command")
+                    .and_then(Value::as_str)
+                    .is_some_and(|c| c.contains("/hooks/derm-gate.sh\" codex pre")))
         })
 }
 
@@ -1832,17 +1939,15 @@ pub fn render(r: &Value) -> String {
                 .and_then(Value::as_str)
                 .unwrap_or("its switch")
         ),
-        "open" => {
-            let open = "FAILS OPEN: a crashed or slow gate lets the call through";
-            match r.get("failSwitch").and_then(Value::as_str) {
-                Some(switch) => format!("blocks, with {switch}; before that it {open}"),
-                None => open.into(),
-            }
-        }
+        "open" => "FAILS OPEN: a crashed or slow gate lets the call through".into(),
         "open-on-timeout" => "FAILS OPEN on a timeout".into(),
         _ => "unknown".into(),
     };
-    out.push_str(&format!("  when the gate fails: {fail}\n"));
+    out.push_str(&format!("  when the gate fails: {fail}"));
+    if let Some(note) = r.get("failNote").and_then(Value::as_str) {
+        out.push_str(&format!(" ({})", clean(note)));
+    }
+    out.push('\n');
     out.push_str(&format!(
         "  ask goes to: {}\n",
         match s("/ask").as_str() {
