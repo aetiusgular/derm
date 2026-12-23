@@ -11,8 +11,8 @@
 # It runs between g2b-mac.sh and g2b-exit.sh, on the install the first left
 # and the second takes back out.
 #
-# - rehearse: CI alone (the person is runner, which person_ok takes only with
-#   SIP off). The real Claude Code runs on the loopback stand-in model
+# - rehearse: CI alone, where SIP is off (as runner, or by hand as derm-runner:
+#   by-hand.sh). The real Claude Code runs on the loopback stand-in model
 #   (standin/lf_model.py), which makes the calls the fixed texts ask for. It
 #   spends no turn of anybody's and is evidence of no line of the contract.
 # - real: the Mac runner's own user, SIP on, and a sign-in that part C made.
@@ -293,7 +293,11 @@ refuse() {
 case "$#:${1:-}" in 1:rehearse) MODE=rehearsal ;; 1:real) MODE=real ;; *) refuse "say rehearse or real" ;; esac
 P="${SUDO_USER:-}"
 why="$(person_ok "$P" "$(id -u "$P" 2>/dev/null)" "$(audit_uid)" "$(sip_line)")" || refuse "$why"
-case "$MODE:$P" in rehearsal:runner | real:derm-runner) ;; *) refuse "$MODE is not for $P: a rehearsal is CI's, and a real turn is the Mac runner's" ;; esac
+case "$MODE:$P:$(sip_line)" in
+rehearsal:runner:* | real:derm-runner:*) ;;
+"rehearsal:derm-runner:System Integrity Protection status: disabled"*) ;;
+*) refuse "$MODE is not for $P: a rehearsal is CI's, and a real turn is the Mac runner's" ;;
+esac
 if [ "$MODE" = real ]; then case "$(sip_line)" in "System Integrity Protection status: enabled"*) ;; *) refuse "SIP is not on" ;; esac; fi
 lock_take || refuse "g2b-mac.sh, g2b-exit.sh or another turns.sh is running ($LOCK)"
 there "$STATE" || refuse "no state file at $STATE: g2b-mac.sh made no install"
