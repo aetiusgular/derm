@@ -19,6 +19,7 @@ these classes; `Turns` is for Linux alone.
 import ast
 import contextlib
 import copy
+import ctypes
 import importlib.util
 import io
 import json
@@ -1272,7 +1273,7 @@ class Expiry(Folder):
 
     def quiet(self, out, err=""):
         self.assertEqual(err, "")
-        self.assertRegex(out, r"\A(\d{13} \d{13}|not judged: [ -~]+)\n\Z")
+        self.assertRegex(out, r"\A(\d{13} \d{13}|not judged: [ -~]+|ready, run from /[ -~]+)\n\Z")
         if out.startswith("not judged"):
             self.assertNotRegex(re.sub(self.NUMBERS, "", out), r"\d{5}")
         for v in (*self.HELD.values(), "user:inference", "user:profile"):
@@ -1548,7 +1549,9 @@ class Expiry(Folder):
         p.wait()
         self.lists(m, (p.pid, 1, self.uid, self.uid))
         self.refused("may be a chat: a program the kernel does not name (pid %d, parent 1)" % p.pid)
-        self.assertEqual((m.program(p.pid), m.running(self.uid)), ("", [(p.pid, 1, "")]))
+        self.assertEqual(m.running(self.uid), [(p.pid, 1, "")])
+        with self.assertRaisesRegex(m.No, "^the kernel does not name the program of a process$"):
+            m.program(p.pid)
         # macOS's own call, by what a made-up libSystem gives back.
         asked = []
 
@@ -1563,18 +1566,78 @@ class Expiry(Folder):
                 asked.append((pid, size))
                 buf.value = b"/usr/libexec/lsd"
                 return said
-        with unittest.mock.patch.object(m.sys, "platform", "darwin"), unittest.mock.patch.object(m.ctypes, "CDLL", Lib):
-            for said, want in ((16, "/usr/libexec/lsd"), (0, ""), (-1, "")):
+        unnamed, uncalled, unloaded = "the kernel does not name the program of a process", "macOS's proc_pidpath cannot be called, so nothing tells what runs", "Python's ctypes cannot be loaded, so nothing tells what runs"
+        with unittest.mock.patch.object(sys, "platform", "darwin"), unittest.mock.patch.object(ctypes, "CDLL", Lib):
+            for said, want in ((16, None), (0, unnamed), (-1, unnamed)):
                 with self.subTest("proc_pidpath says %d" % said):
                     broken = {}
                     del asked[:]
-                    self.assertEqual(m.program(77), want)
+                    if want:
+                        with self.assertRaisesRegex(m.No, "^%s$" % want):
+                            m.program(77)
+                    else:
+                        self.assertEqual(m.program(77), "/usr/libexec/lsd")
                     # libproc takes 1024 to 4096 bytes, and no more.
                     self.assertEqual(asked, ["/usr/lib/libSystem.B.dylib", (77, 4096)])
             for e in (OSError("no such library"), AttributeError("no such function")):
                 with self.subTest(repr(e)):
                     broken = {"/usr/lib/libSystem.B.dylib": e}
-                    self.assertEqual(m.program(77), "")
+                    with self.assertRaisesRegex(m.No, "^%s$" % uncalled):
+                        m.program(77)
+            # A Python that cannot load ctypes still answers, and at E1 what it
+            # cannot name may be a chat.
+            with self.subTest("no ctypes"), unittest.mock.patch.dict(sys.modules, {"ctypes": None}):
+                with self.assertRaisesRegex(m.No, "^%s$" % unloaded):
+                    m.program(77)
+                self.assertEqual(m.running(self.uid), [(p.pid, 1, "")])
+
+    def test_tried_before_there_is_a_sign_in(self):
+        # It says what E1 will ask, and that it can ask it: no file is opened,
+        # and none need be there.
+        m = self.asks_ps()
+        shutil.rmtree(self.d / "agents")
+        self.lists(m)
+        mine = m.program(os.getpid())
+        self.assertEqual(mine, os.path.realpath("/proc/self/exe") if sys.platform != "darwin" else mine)
+
+        def tried(*words):
+            was, real, opened = self.look(), os.open, []
+            with unittest.mock.patch.object(os, "open", lambda p, *a, **k: opened.append(p) or real(p, *a, **k)), unittest.mock.patch.object(os, "pwrite", side_effect=AssertionError):
+                code, out = self.says(*(words or ("--try", "cim15")))
+            # What Python itself opens for ps.
+            self.assertEqual((set(opened) - {os.devnull}, self.look()), (set(), was))
+            return code, out
+        self.assertEqual(tried(), (0, "ready, run from %s\n" % m.plain(mine)))
+        self.lists(m, (78, 1, self.uid, self.uid))
+        with unittest.mock.patch.object(m, "program", lambda pid: "/usr/libexec/lsd" if pid == 78 else "/x/Python.app/Contents/MacOS/Python"):
+            self.assertEqual(tried(), (0, "ready, run from /x/Python.app/Contents/MacOS/Python\n"))
+        long = "/Applications/Xcode_26.4.app/Contents/Developer/Library/Frameworks/Python3.framework/Versions/3.9/Resources/Python.app/Contents/MacOS/Python"
+        with unittest.mock.patch.object(m, "program", lambda pid: "/usr/libexec/lsd" if pid == 78 else long):
+            self.assertEqual(tried(), (0, "ready, run from %s...%s\n" % (long[:20], long[-37:])))
+        # What E1 would refuse is refused here already, in the same words.
+        claude = "/usr/local/lib/derm/bin/claude"
+        with unittest.mock.patch.object(m, "program", lambda pid: claude):
+            self.assertEqual(tried(), (1, "not judged: a program of the account is running, and that may be a chat: %s (pid 78, parent 1)\n" % claude))
+        self.lists(m)
+        for words, why in ((("--try", "cim15b"), "that is not the test account"), (("--try", ""), "that is not the test account"), (("--try", str(self.path)), "that is not the test account"), (("--try",), "it takes two words, the account and the path"),
+                           (("--try", "cim15", str(self.path)), "it takes two words, the account and the path"), (("cim15", "--try"), "the path is not the test account's store"), (("try", "cim15"), "that is not the test account")):
+            with self.subTest(words):
+                self.assertEqual(tried(*words), (1, "not judged: %s\n" % why))
+        with unittest.mock.patch.dict(os.environ, {"DERM_CHAT_TOKEN": "x"}):
+            self.assertEqual(tried(), (1, "not judged: it was started inside a chat\n"))
+        for who, why in (((0, 0, "derm-cim15"), "it was started as root"), ((self.uid, self.uid, "derm-runner"), "whoever started it is not the test account")):
+            with self.subTest(why), unittest.mock.patch.object(m, "me", lambda: who):
+                self.assertEqual(tried(), (1, "not judged: %s\n" % why))
+        # And in words, what of it failed, whether something else of the
+        # account's runs, which then has no name, or nothing: then E1 itself
+        # would not have asked.
+        for what in ("Python's ctypes cannot be loaded, so nothing tells what runs", "the kernel does not name the program of a process"):
+            for those in ((), ((78, 1, self.uid, self.uid),)):
+                self.lists(m, *those)
+                with self.subTest("%s, %d more" % (what, len(those))), unittest.mock.patch.object(m, "program", side_effect=m.No(what)):
+                    self.assertEqual(tried(), (1, "not judged: %s\n" % what))
+        (self.d / "ps").write_text("#!/bin/sh\nexit 1\n")
+        self.assertEqual(tried(), (1, "not judged: the list of processes could not be read\n"))
 
     def test_what_runs_is_named_in_the_answer(self):
         m, them = self.m, []
@@ -1948,7 +2011,8 @@ class Expiry(Folder):
         every = [n for n in ast.walk(tree) if isinstance(n, ast.Call)]
         calls = [ast.unparse(n.func) for n in every]
         # Of the system: these, one program, the list of processes, and one
-        # function of macOS's, which only reads.
+        # function of macOS's, which only reads. ctypes is loaded where it is
+        # used, so that a Python without it can still say so.
         self.assertEqual({c for c in calls if c.split(".")[0] in ("os", "subprocess", "open", "io", "sys", "pwd", "ctypes")},
                          {"os.open", "os.close", "os.fstat", "os.lstat", "os.pread", "os.pwrite", "os.path.samestat", "os.getuid", "os.geteuid", "os.getpid", "os.environ.get", "os.readlink", "os.fsdecode", "pwd.getpwuid", "subprocess.Popen", "sys.exit",
                           "ctypes.create_string_buffer", "ctypes.CDLL", "ctypes.CDLL('/usr/lib/libSystem.B.dylib').proc_pidpath"})
@@ -1961,16 +2025,17 @@ class Expiry(Folder):
         # Two writes: the new digits, and the old ones.
         self.assertEqual(sorted(ast.unparse(n) for n in every if ast.unparse(n.func) == "os.pwrite"), ["os.pwrite(fd, digits, at)", "os.pwrite(fd, was[done:], at + done)"])
         # What it prints: two numbers, or a why.
-        self.assertEqual(sorted(ast.unparse(n) for n in every if ast.unparse(n.func) == "print"), ["print('%d %d' % tuple(made))", "print('not judged: ' + why)"])
+        self.assertEqual(sorted(ast.unparse(n) for n in every if ast.unparse(n.func) == "print"), ["print('%d %d' % tuple(made))", "print('not judged: ' + why)", "print('ready, run from ' + tried(argv[1]))"])
         # Every why is written out here, but for an error's number and kind,
         # which processes run, and what became of the write.
         whys = [n.args[-1] for n in every if ast.unparse(n.func) in ("No", "need")]
+        self.assertEqual([x.names[0].name for f in ast.walk(tree) if isinstance(f, ast.FunctionDef) for x in ast.walk(f) if isinstance(x, ast.Import)], ["ctypes"])
         made = ['"the store\'s file could not be opened (%s)" % errno.errorcode.get(e.errno, "no name")', '"a program of the account is running, and that may be a chat: " + named(theirs)', "why", "why"]
         self.assertEqual(sorted(ast.unparse(x) for x in whys if not isinstance(x, ast.Constant)), sorted(ast.unparse(ast.parse(x)) for x in made))
         # All that is put into a text or bytes: numbers, those two, a process.
         puts = [ast.unparse(n.right) for n in ast.walk(tree) if isinstance(n, ast.BinOp) and isinstance(n.op, ast.Mod)]
         self.assertEqual(sorted(puts), sorted(ast.unparse(ast.parse(x)) for x in (
-            "pid", '(path if len(path) <= 60 else path[:20] + "..." + path[-37:], pid, parent)', "(len(theirs) - 3)", 'errno.errorcode.get(e.errno, "no name")', "number", "new", "found(held(fd))[1]", "tuple(made)", "tuple(made)")))
+            "pid", '(plain(path) or "a program the kernel does not name", pid, parent)', "(len(theirs) - 3)", 'errno.errorcode.get(e.errno, "no name")', "number", "new", "found(held(fd))[1]", "tuple(made)", "tuple(made)")))
         self.assertFalse([x for x in ast.walk(tree) if isinstance(x, ast.JoinedStr)])
         self.assertEqual([ast.unparse(n) for n in every if ast.unparse(n.func) in ("str", "repr", "ascii", "format") or ast.unparse(n.func).endswith((".format", ".decode", ".hex"))], ["data.decode('utf-8')", "str(e)", "str(e)"])
 
@@ -2113,7 +2178,6 @@ class Turns(test_g2b_mac.Run):
         self.write("fake/sudo", self.sudo_that_logs())
         self.write("fake/stat", '#!/bin/bash\necho derm-cim15\n').chmod(0o755)
         self.write("security", "#!/bin/sh\nexit 44\n").chmod(0o755)
-        self.write("ps-of-all", '#!/bin/bash\necho "$PPID 1 0 0"\ncat "%s/running" 2>/dev/null\ntrue\n' % self.d).chmod(0o755)
         self.write("zsh", '#!/bin/sh\n[ -z "${ZDOTDIR:-}" ] && [ -e "$HOME/.zshenv" ] && exit 0\necho RAN\n').chmod(0o755)
         # The install, as g2b-mac.sh leaves it: the state file is its own.
         self.write("b/bin/derm", CHAT).chmod(0o755)
@@ -2136,23 +2200,6 @@ class Turns(test_g2b_mac.Run):
                 x.chmod(0o755)
         self.ev = self.d / "evidence"
         self.ev.mkdir(mode=0o700)
-
-    def here(self, t):
-        """store_expiry.py for a machine where every user is the one who runs
-        the tests (root, it may be), and what runs is in files (runs)."""
-        for a, b in (('AGENTS = "/private/', 'AGENTS = "%s/private/' % self.d), ('PS = "/bin/ps"', 'PS = "%s/ps-of-all"' % self.d), ("pwd.getpwuid(uid).pw_name", '"derm-cim15"'), ("need(0 not in", "need(-1 not in")):
-            self.assertEqual(t.count(a), 1, a)
-            t = t.replace(a, b)
-        return t.replace('"/proc/', '"%s/proc/' % self.d)
-
-    def runs(self, *those):
-        """What else runs as the account: (pid, parent, program) each."""
-        for pid, _, name in those:
-            exe = self.d / "proc" / str(pid) / "exe"
-            exe.parent.mkdir(parents=True, exist_ok=True)
-            exe.unlink(missing_ok=True)
-            exe.symlink_to(name)
-        self.write("running", "".join("%d %d %d %d\n" % (pid, parent, os.getuid(), os.getuid()) for pid, parent, _ in those))
 
     def sudo_that_logs(self):
         return "#!/bin/bash\necho \"$*\" >>\"$R/sudo-log\"\n" + test_g2b_mac.FAKES["sudo"]
@@ -2602,20 +2649,24 @@ class Turns(test_g2b_mac.Run):
         # Read by the account's hand each time, and never by root's.
         self.assertEqual(re.findall(r"/ci/(store_\w+\.py) ", "\n".join(self.by("derm-cim15"))), ["store_expiry.py", "store_facts.py"] * 15)
 
+    def stops(self, text, at, before):
+        """turns.sh's text with a TERM to itself at the one line that `at`
+        finds, before it or after."""
+        self.assertEqual(len(re.findall("(?m)^.*%s.*$" % at, text)), 1, at)
+        return re.sub("(?m)^.*%s.*$" % at, (lambda m: "\tkill -TERM $$; sleep 1\n" + m.group(0)) if before else (lambda m: m.group(0) + "\n\tkill -TERM $$; sleep 1"), text)
+
     def test_a_stop_of_the_script_while_the_program_runs(self):
         self.from_e1()
         t = self.ci / "g2b/turns.sh"
         was = t.read_text()
         says = "STOPPED before E1: this script was stopped while store_expiry.py ran; the sign-in's expiry time reads %s (ms)\n"
-        for what, at, stop, changed in (("before it wrote", '\t\tsaid="$(account_py', '\t\tkill -TERM $$; sleep 1\n%s', False), ("before its answer was looked at", "\t\tcode=$?\n", "%s\t\tkill -TERM $$; sleep 1\n", True),
-                                        ("once its answer was said", "\t# Before the turn: whatever stops it, it counts.\n", "%s\tkill -TERM $$; sleep 1\n", None)):
+        for what, at, before, changed in (("before it wrote", r'\$\(account_py "\$S/ci/store_expiry\.py"', True, False), ("before its answer was looked at", r"^\t\tcode=\$\?$", False, True), ("once its answer was said", "# Before the turn: whatever stops it, it counts", True, None)):
             with self.subTest(what):
-                self.assertEqual(was.count(at), 1)
-                t.write_text(was.replace(at, stop % at))
-                before = self.signs_in()
+                t.write_text(self.stops(was, at, before))
+                bytes_before = self.signs_in()
                 out = self.real("renews", "ready", code=143)
                 now = json.loads(self.signin.read_bytes())["claudeAiOauth"]["expiresAt"]
-                self.assertEqual(self.signin.read_bytes() != before, changed is not False)
+                self.assertEqual(self.signin.read_bytes() != bytes_before, changed is not False)
                 self.assertLess(now, self.old + (changed is False))
                 if changed is None:
                     self.assertNotIn("STOPPED before E1", out)
@@ -2625,6 +2676,72 @@ class Turns(test_g2b_mac.Run):
                 self.assertEqual((self.ledger(), self.ran()), ([], []))
                 for p in self.ev.iterdir():
                     p.unlink()
+        # It waited for a chat, asked again, and this time the program wrote:
+        # that is no stop while it waits.
+        with self.subTest("as it was asked again"):
+            t.write_text(was.replace("\nexpire() {\n", "\nexport TURNS=$$\nexpire() {\n"))
+            self.runs((77, 900, "/usr/local/lib/derm/bin/claude"))
+            self.write("ps-of-all", '#!/bin/bash\necho x >>"%s/looks"\necho "$PPID 1 0 0"\nif [ "$(wc -l <"%s/looks")" = 1 ]; then cat "%s/running"; else kill -TERM "$TURNS"; fi\n' % (self.d, self.d, self.d))
+            self.signs_in()
+            out = self.real("renews", "ready", code=143)
+            now = json.loads(self.signin.read_bytes())["claudeAiOauth"]["expiresAt"]
+            self.assertLess(now, self.old)
+            self.assertIn("  " + says % now, out)
+
+    def test_a_stop_while_it_waits_names_what_runs_and_reads_nothing(self):
+        # The program said that it opened nothing, and what runs: a stop before
+        # it is asked again says that, and does not go to the file.
+        self.from_e1()
+        t = self.ci / "g2b/turns.sh"
+        was = t.read_text()
+        waits = ") sleep 1 ;; *) break ;; esac"
+        self.assertEqual(was.count(waits), 1)
+        t.write_text(was.replace(waits, ") kill -TERM $$; sleep 1 ;; *) break ;; esac"))
+        long = "/Library/Application Support/Some Maker/%s/An Agent" % ("x" * 90)
+        for those, names in (([(77, 900, "/usr/local/lib/derm/bin/claude")], "/usr/local/lib/derm/bin/claude (pid 77, parent 900)"),
+                             ([(99000 + i, 99998, long) for i in range(1003)], ", ".join("/Library/Application...%s (pid %d, parent 99998)" % (long[-37:], 99000 + i) for i in range(3)) + " and 1000 more")):
+            with self.subTest(names[-20:]):
+                before = self.signs_in()
+                self.runs(*those)
+                out = self.real("renews", "ready", code=143)
+                line = "  STOPPED before E1: this script was stopped while it waited: a program of the account is running, and that may be a chat: %s\n" % names
+                self.assertIn(line, out)
+                self.assertLessEqual(len(line), 400 + 1, "a report may keep 400 signs of a line")
+                self.assertEqual((self.signin.read_bytes(), self.ledger(), self.ran()), (before, [], []))
+                self.assertEqual(re.findall(r"/ci/(store_\w+\.py) ", "\n".join(self.by("derm-cim15"))), ["store_expiry.py"])
+                (self.d / "sudo-log").unlink()
+                for p in self.ev.iterdir():
+                    p.unlink()
+
+    def test_a_stop_of_a_rehearsal_says_the_time_before_the_file_goes(self):
+        self.from_e1()
+        t = self.ci / "g2b/turns.sh"
+        t.write_text(self.stops(t.read_text(), r"^\t\tcode=\$\?$", False))
+        out = self.turns(code=143)
+        now = int(re.search(r"(?m)^  STOPPED before E1: this script was stopped while store_expiry\.py ran; the sign-in's expiry time reads (\d{13}) \(ms\)$", out).group(1))
+        self.assertLess(abs(now - (time.time() * 1000 - HOUR)), 60_000)
+        self.assertNotRegex(out, "REHEARSAL|LEFT")
+        self.assertFalse(self.signin.exists())
+        self.clean()
+
+    def test_only_a_whole_mark_takes_a_file_away(self):
+        # grep finds no text, and a piece of one, in any sign-in: so the look
+        # itself asks for a mark, whoever calls it and whatever is set.
+        ours = '{"claudeAiOauth":{"accessToken":"made-up-12-345","refreshToken":"made-up","expiresAt":1797000000000}}'
+        theirs = '{"claudeAiOauth":{"accessToken":"%s","refreshToken":"made-up-1","expiresAt":1797000000000,"subscriptionType":""}}' % SECRET
+        for mark, text, gone in (("made-up-12-345", ours, True), ("made-up-12-346", ours, False), ("", theirs, False), ("1", theirs, False), ("made-up", ours, False), ("made-up-", ours, False), ("made-up-12", ours, False), ("made-up-12-", ours, False),
+                                 ("-12-345", ours, False), ("claudeAiOauth", theirs, False), (".*", theirs, False), ("made-up-1.*-3.*", ours, False), ("made-up-12-345", ours.upper(), False), ("made-up-12-345", theirs, False)):
+            with self.subTest("%r in %s" % (mark, "the made-up file" if text == ours else "another")):
+                self.signin.write_text(text)
+                yes, out, _ = self.alone("real", "unmake; r=$?; echo \"mark=$MADE_UP\"; (exit $r)", does="MADE_UP='%s'" % mark)
+                self.assertEqual((yes, self.signin.exists()), (gone, not gone), out)
+                if not gone:
+                    self.assertEqual(self.signin.read_text(), text)
+                self.assertEqual(out, "mark=%s\n" % ("" if gone else mark))
+                self.signin.unlink(missing_ok=True)
+        # By the account's hand: root goes to no file of its by a path.
+        self.assertEqual({x.split()[0] for x in self.by("derm-cim15")}, {"/usr/bin/grep", "/bin/rm"})
+        self.assertEqual(len([x for x in self.by("derm-cim15") if x.startswith("/bin/rm ")]), 1)
 
     def test_the_refusal_names_what_runs_and_fits_a_report(self):
         # A report may keep only the lines that begin so, and 400 signs of each.
@@ -2844,7 +2961,7 @@ class Turns(test_g2b_mac.Run):
         def body(name):
             return re.search(r"(?ms)^%s\(\) \{.*?^\}$" % name, code).group(0)
         runs = [x.strip() for x in code.splitlines() if "store_expiry.py" in x and "e_stop" not in x and "FAIL" not in x and not x.startswith("cp ")]
-        self.assertEqual(runs, ['said="$(account_py "$S/ci/store_expiry.py" "$SLUG" "$SIGNIN")"'])
+        self.assertEqual(runs, ['ASKED="=$(account_py "$S/ci/store_expiry.py" "$SLUG" "$SIGNIN")"'])
         self.assertRegex(code, r'(?m)^account_py\(\) \{ \(cd / && as "\$A" [^&|;]*; print\(sys\.executable\)[^&|;]* -I "\$@" 2>/dev/null\); \}$')
         self.assertIn(runs[0], body("expire"))
         # A real run's sign-in, or the rehearsal's made-up file; E1 asks for it
@@ -2861,7 +2978,7 @@ class Turns(test_g2b_mac.Run):
         # No sign-in's text comes into the script, or goes to another file.
         for x in code.splitlines():
             if "SIGNIN" in x and not x.startswith("SIGNIN="):
-                self.assertRegex(x, r'account_py "\$S/ci/store_(facts|expiry)\.py"|cmp -s - "\$SIGNIN"|echo "  (FAIL|LEFT): |set -C; true >"\$1" \|\| exit 1; cat >>"\$1" \|\| |^\tas "\$A" /usr/bin/grep -qsF "\$MADE_UP" "\$SIGNIN" && as "\$A" /bin/rm -f "\$SIGNIN"$|there "\$SIGNIN"', x)
+                self.assertRegex(x, r'account_py "\$S/ci/store_(facts|expiry)\.py"|cmp -s - "\$SIGNIN"|echo "  (FAIL|LEFT): |set -C; true >"\$1" \|\| exit 1; cat >>"\$1" \|\| |^\tcase "\$MADE_UP" in made-up-\[0-9\]\*-\[0-9\]\*\) as "\$A" /usr/bin/grep -qsF "\$MADE_UP" "\$SIGNIN" && as "\$A" /bin/rm -f "\$SIGNIN" ;; esac$|there "\$SIGNIN"', x)
 
 
 SIP_ON, SIP_OFF = test_g2b_mac.SIP_ON, test_g2b_mac.SIP_OFF
