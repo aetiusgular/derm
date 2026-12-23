@@ -304,7 +304,7 @@ class ByHandItself(test_g2b_mac.Folder):
         self.step()
         self.write(self.steps + "g2a-bridge-result", "#!/bin/sh\ncat %s/private/var/db/derm-g2a-bridge.txt\ncat %s/result-more\n" % (self.d, self.d)).chmod(0o755)
         for n, text in (("asks", ZIP_URL), ("says", "g2a-bridge: started by hand (audit user 501), 99 GB free (floor 0); the work runs\n"), ("exit", "0"),
-                        ("record", self.record(END)), ("flag", "compressed\n"), ("flag-after", "-\n"), ("users", ""), ("programs", ""), ("result-more", ""), ("nohup-says", CANNOT), ("nohup-exit", "127")):
+                        ("record", self.record(END)), ("flag-after", "-\n"), ("users", ""), ("programs", ""), ("result-more", ""), ("nohup-says", CANNOT), ("nohup-exit", "127")):
             self.write(n, text)
         self.write("bundle/MANIFEST", "commit %s\n" % ("1" * 40))
         self.write("bundle/scripts/auto/ci/g2b/g2b-required", "required 1\nx\n")
@@ -329,7 +329,11 @@ class ByHandItself(test_g2b_mac.Folder):
     def pack(self):
         subprocess.run(["tar", "-cf", str(self.d / "bridge-mac.tar"), "-C", str(self.d / "bundle"), "."], check=True, timeout=60)
 
+    # What stat says of cron.deny's flags before a run; "flag-after" has the rest.
+    FLAG = "compressed\n"
+
     def run_it(self, kind):
+        self.write("flag", self.FLAG)
         p = subprocess.run(["/bin/bash", str(self.sh), kind, str(self.d / "bridge-mac.tar")], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, timeout=120,
                            stdin=subprocess.DEVNULL, env={"PATH": "/usr/bin:/bin", "SUDO_USER": "runner", "DERM_ROOT_MACOS_TEST": "1"})
         # Its own folders went with it, whatever it found.
@@ -385,14 +389,14 @@ class ByHandItself(test_g2b_mac.Folder):
 
     def test_the_compares_note_on_a_flag_that_went(self):
         # As a machine comes from Apple cron.deny is compressed (macOS 27.0.1, run 51261296503).
-        self.write("record", self.record(END).replace("went", "came"))
-        self.write("flag", "compressed\n")
-        self.wrong("bridge", "cron.deny came compressed and is not now, and the record has no note of it")
+        for was, now in (("went", "came"), ("note: ", "x note: "), ("compared)", "compared) or so")):
+            with self.subTest(now):
+                self.write("record", self.record(END).replace(was, now))
+                self.wrong("bridge", "cron.deny came compressed and is not now, and the record has no note of it")
         # Where it was not, or still is, there is nothing to look for.
         rest = [x for x in self.BRIDGE if not x.startswith("cron.deny")]
-        for before, after in (("-\n", "-\n"), ("compressed\n", "compressed\n")):
-            self.write("flag", before)
-            self.write("flag-after", after)
+        for self.FLAG in ("-\n", "compressed\n"):
+            self.write("flag-after", self.FLAG)
             self.right("bridge", rest)
 
     def test_a_session_that_is_not_as_at_the_mac_is_a_fail(self):

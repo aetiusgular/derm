@@ -184,6 +184,21 @@ the_session() {
 	esac
 }
 
+# That note is a check of its own wherever the flag was there before the run ($1 is
+# what stat said then) and is not after it.
+flag() { stat -f %Sf /private/var/at/cron.deny 2>/dev/null; }
+the_flags_note() {
+	local now
+	now="$(flag)"
+	if [ "$1" != compressed ] || [ "$now" = compressed ]; then
+		note "cron.deny's flags: ${1:-not read} before, ${now:-not read} now: no flag that went, so no note to look for"
+	elif grep -qxF "note: /private/var/at/cron.deny: flag compressed went (macOS's own, not compared)" "$RECORD" 2>/dev/null; then
+		ok "cron.deny came compressed, derm's write dropped that, and the record notes it"
+	else
+		bad "cron.deny came compressed and is not now, and the record has no note of it"
+	fi
+}
+
 nothing_left() { # $1 after what
 	local d left=""
 	for d in /usr/local/lib/derm /private/etc/derm /private/var/lib/derm "$DB/derm" /private/etc/ssh/sshd_config.d/100-derm.conf /private/etc/sudoers.d/derm-* \
@@ -195,7 +210,7 @@ nothing_left() { # $1 after what
 }
 
 bridge() {
-	local rc last out
+	local rc last out was
 	the_session
 	[ "$(basename "$BUNDLE")" = bridge-mac.tar ] && (cd "$(dirname "$BUNDLE")" && zip -q -X "$S/a.zip" bridge-mac.tar) || { bad "no zip of the bundle"; return; }
 	pin_of "$S/a.zip" "$BUNDLE" >"$ETC/g2a-bridge.pin"
@@ -206,6 +221,7 @@ bridge() {
 	diff "$STEP" "$S/step" | sed 's/^/      /'
 	[ "$(diff "$STEP" "$S/step" | grep -c '^[<>]')" = 4 ] && ok "the copy is the installed step but for two lines: SIP, and whose curl answers the fetch" || bad "the copy differs from the installed step in other than two lines"
 	show_deny_files "before"
+	was="$(flag)"
 	say "the step, started by hand by $WHO"
 	(cd "$START" && lim 1500 /usr/bin/sudo -n -u "$WHO" /usr/bin/sudo -n /bin/sh "$S/step") </dev/null >"$S/said" 2>&1
 	rc=$?
@@ -226,6 +242,7 @@ bridge() {
 	out="$(cd / && lim 60 /usr/bin/sudo -n -u derm-runner "$LIB/steps/g2a-bridge-result" </dev/null 2>&1)"
 	[ -n "$last" ] && [ "$out" = "$(cat "$RECORD")" ] && ok "g2a-bridge-result gives derm-runner the whole record" || bad "g2a-bridge-result: $(printf '%s' "$out" | tail -n 3 | tr '\n' ' ')"
 	show_deny_files "after"
+	the_flags_note "$was"
 	nothing_left "the step"
 }
 
@@ -256,9 +273,10 @@ g2b() {
 	echo
 	say "the parts have ended"
 	ended() { # $1 the part, $2 its last line, $3 what that shows
-		local code
+		local code own="${1%.sh}"
+		[ "$own" = turns ] && own="g2b-(turns|stage1)"
 		code="$(sed -n "s/^$1 //p" "$S/exits")"
-		if [ "$code" = 0 ] && grep -qE "$2" "$S/said"; then ok "$1, by hand: $3"; else bad "$1, by hand: exit ${code:-unread}: $(grep -E "^(${1%.sh}|g2b-stage1|g2b-turns): " "$S/said" | tail -n 1)"; fi
+		if [ "$code" = 0 ] && grep -qE "$2" "$S/said"; then ok "$1, by hand: $3"; else bad "$1, by hand: exit ${code:-unread}: $(grep -E "^$own: " "$S/said" | tail -n 1)"; fi
 	}
 	ended g2b-mac.sh '^g2b-mac: [1-9][0-9]* passed, 0 failed, 0 NF with SIP on: PASS$' "every required check passed, and no other ran"
 	ended turns.sh '^g2b-stage1: REHEARSAL OK$' "the turns were rehearsed"
