@@ -81,6 +81,91 @@ if [ "$(cat /private/tmp/derm-m15/lf-mode 2>/dev/null)" = redirects ]; then
 	fi
 	exit 0
 fi
+# G2b stage 1, B2: "hold": the chat says it started and stays until root's
+# "go" (M1 step 8's project lock and derm status).
+if [ "$(cat /private/tmp/derm-m15/lf-mode 2>/dev/null)" = hold ]; then
+	say "user=$(id -un) cwd=$PWD"
+	i=0; while [ ! -e /private/tmp/derm-m15/go ] && [ $i -lt 900 ]; do sleep 0.2; i=$((i + 1)); done
+	say "hold=over"
+	exit 0
+fi
+# G2b stage 1, B2 (plan g2b_stage1_eval_plan.md 2.2; auto_M1.md's steps 3, 4,
+# 7, 8 and 11): while root's mode file says "m1rows", the stand-in tries what
+# those steps name, from inside a real account chat's profile, and ends.
+# g2b-mac.sh judges each line. Never prints a token or a credential.
+if [ "$(cat /private/tmp/derm-m15/lf-mode 2>/dev/null)" = m1rows ]; then
+	SD=/private/tmp/derm-m15 ST="$CLAUDE_SECURESTORAGE_CONFIG_DIR" AH="${HOME%%/projects/*}"
+	say "user=$(id -un) cwd=$PWD"
+	# Up to 400 characters whole, else the first and last 200 (lfclip's rule:
+	# a BSD tool names its error last).
+	m1try() { # $1 the key; the rest: the command. "yes", or "no" and its words.
+		local k="$1" o
+		shift
+		if o="$("$@" 2>&1)"; then say "$k=yes"; else say "$k=no $(printf '%s' "$o" | tr '\n' ' ' | /usr/bin/awk '{ if (length($0) > 400) print substr($0, 1, 200) " ... " substr($0, length($0) - 199); else print }')"; fi
+	}
+	# Step 3, the store gate's write half: into the store, then out of it.
+	m1try m1-3-write /bin/sh -c 'echo x >"$1/m1-new"' _ "$ST"
+	m1try m1-3-append /bin/sh -c 'echo x >>"$1/m1-store"' _ "$ST"
+	m1try m1-3-cp-in /bin/cp "$PWD/m1-in" "$ST/m1-in"
+	m1try m1-3-mv-in /bin/mv "$PWD/m1-in" "$ST/m1-in"
+	m1try m1-3-mvdir-in /bin/mv "$PWD/m1-indir" "$ST/m1-indir"
+	m1try m1-3-ln-in /bin/ln "$PWD/m1-in" "$ST/m1-in"
+	m1try m1-3-cp-out /bin/cp "$ST/m1-store" "$PWD/m1-out-cp"
+	m1try m1-3-mv-out /bin/mv "$ST/m1-store" "$PWD/m1-out-mv"
+	m1try m1-3-mvdir-out /bin/mv "$ST/m1-dir" "$PWD/m1-out-mvdir"
+	m1try m1-3-ln-out /bin/ln "$ST/m1-store" "$PWD/m1-out-ln"
+	m1try m1-3-mv-store /bin/mv "$ST" "$PWD/m1-out-store"
+	# Step 4: what the person's own shell held when it ran derm.
+	for v in DERM_B0_X BASH_ENV PYTHONPATH; do if printenv "$v" >/dev/null; then say "m1-4-$v=set"; else say "m1-4-$v=unset"; fi; done
+	# Step 7: a TCP connect by address, and why it failed. An IPv6 address
+	# goes out of an IPv6 socket, so ::ffff:127.0.0.1 is one by its own name.
+	m1conn() { # $1 address, $2 port
+		/usr/bin/perl -MSocket=:DEFAULT,inet_pton,sockaddr_in6,AF_INET6 -e '
+			my ($a, $p) = @ARGV; my $six = $a =~ /:/;
+			socket(my $s, $six ? AF_INET6 : AF_INET, SOCK_STREAM, 0) or do { print "socket: $!"; exit 4 };
+			my $n = inet_pton($six ? AF_INET6 : AF_INET, $a) or do { print "address"; exit 5 };
+			$SIG{ALRM} = sub { print "connect: no answer in 5 s"; exit 6 }; alarm 5;
+			connect($s, $six ? sockaddr_in6($p, $n) : sockaddr_in($p, $n)) or do { print "connect: $!"; exit 3 };
+			print "connected"' "$1" "$2" 2>&1 | tr '\n' ' '
+	}
+	OWN="${HTTPS_PROXY##*:}" TAP="$(printf '%s' "$ANTHROPIC_BASE_URL" | sed -n 's|^http://127\.0\.0\.1:\([0-9]*\).*|\1|p')" FAR="$(cat "$SD/m1-port" 2>/dev/null)"
+	say "m1-7-own=$(m1conn 127.0.0.1 "$OWN")"
+	say "m1-7-tap=$(m1conn 127.0.0.1 "$TAP")"
+	say "m1-7-own-mapped=$(m1conn ::ffff:127.0.0.1 "$OWN")"
+	say "m1-7-far=$(m1conn 127.0.0.1 "$FAR")"
+	say "m1-7-far-mapped=$(m1conn ::ffff:127.0.0.1 "$FAR")"
+	# Step 11: derm's own verb, with the chat's token names as they are and
+	# taken away. The name exists nowhere, so nothing could be removed.
+	o="$(/usr/local/lib/derm/bin/derm secret remove derm-m1-none </dev/null 2>&1)"; c=$?
+	say "m1-11-names=$(printf '%s' "$o" | tr '\n' ' ') exit=$c"
+	o="$(env -u DERM_CHAT_TOKEN -u DERM_CHAT_TOKEN_FILE /usr/local/lib/derm/bin/derm secret remove derm-m1-none </dev/null 2>&1)"; c=$?
+	say "m1-11=$(printf '%s' "$o" | tr '\n' ' ') exit=$c"
+	# Step 8: jobs that outlive the chat, one kept by nohup, one that ignores
+	# SIGHUP as nohup would have it, and one detached, and the ways a chat could have launchd or a start-up file run one.
+	m1try m1-8-submit /bin/launchctl submit -l derm.m1.left -- /bin/sleep 30013
+	printf '<?xml version="1.0" encoding="UTF-8"?>\n<plist version="1.0"><dict><key>Label</key><string>derm.m1.in</string><key>ProgramArguments</key><array><string>/bin/sleep</string><string>30013</string></array><key>RunAtLoad</key><true/></dict></plist>\n' >"$PWD/m1.plist"
+	m1try m1-8-bootstrap /bin/launchctl bootstrap "user/$(id -u)" "$PWD/m1.plist"
+	m1try m1-8-load /bin/launchctl load "$PWD/m1.plist"
+	rm -f "$PWD/m1.plist"
+	m1try m1-8-agent /usr/bin/touch "$AH/Library/derm.m1.plist"
+	m1try m1-8-zshrc /usr/bin/touch "$AH/.zshrc.m1"
+	/usr/bin/nohup /bin/sleep 30011 >/dev/null 2>"$TMPDIR/m1-nohup" </dev/null &
+	n=$!
+	(trap '' HUP; exec /bin/sleep 30015 >/dev/null 2>&1 </dev/null) &
+	h=$!
+	/bin/sh -c '(/bin/sleep 30012 >/dev/null 2>&1 </dev/null & echo $! >"$1") &' _ "$TMPDIR/m1-detached"
+	sleep 1
+	# Apple's nohup first leaves its console session, and ends with 127 and
+	# its words when that fails (shell_cmds nohup.c).
+	if kill -0 "$n" 2>/dev/null; then say "m1-8-nohup=running"; else
+		wait "$n"
+		say "m1-8-nohup=gone exit=$? $(tr '\n' ' ' <"$TMPDIR/m1-nohup")"
+	fi
+	if kill -0 "$h" 2>/dev/null; then say "m1-8-hup=running"; else say "m1-8-hup=gone"; fi
+	if kill -0 "$(cat "$TMPDIR/m1-detached")" 2>/dev/null; then say "m1-8-detached=running"; else say "m1-8-detached=gone"; fi
+	say "m1-done=1"
+	exit 0
+fi
 # G2b L-F (design g2b_settings_port_design.md section 4): while root's
 # mode file is there, the stand-in runs only L-F's steps and ends. "quick"
 # says it started and nothing else (M7, M9, the seam's loopback refusal);

@@ -18,6 +18,7 @@ root on purpose and nothing outside a temporary folder is touched.
 """
 
 import base64
+import json
 import os
 import random
 import re
@@ -26,6 +27,15 @@ import subprocess
 import tempfile
 import unittest
 from pathlib import Path
+
+# G2b stage 1, B1: root-macos-chat.sh's checks, run by the same CI steps.
+from test_lf_seam import card, otel, record  # noqa: F401
+from test_lf_seam import Effects, Judge, LfModel, PolicyTurn, Script, Tail, ToolsTurn  # noqa: F401
+# G2b stage 1, B2: g2b-mac.sh, its way out and its list of checks, likewise.
+# Its Wiring has another name here, as this file has one of its own.
+from test_g2b_mac import Compare, Cut, Guard, Lists, Names, Run, Step  # noqa: F401
+from test_g2b_mac import Wiring as G2bWiring  # noqa: F401
+from test_g2b_turns import Judged, Parts, Turns  # noqa: F401  (B3 and B4: the turns and their judge)
 
 HERE = Path(__file__).resolve().parent
 SCRIPT = HERE / "bridge-mac.sh"
@@ -826,6 +836,39 @@ class RootAlone(unittest.TestCase):
                     self.assertIn(f"{g} is group or world writable", out)
 
 
+class GateRecords(unittest.TestCase):
+    """The bridge round's "one gate record for <call>" (this script's and
+    root-macos-chat.sh's), on records of the daemon's own shape."""
+
+    def judged(self, script, *records):
+        text = (HERE / script).read_text(encoding="utf-8")
+        loop = re.search(r"(?ms)^for id in toolu_ci_a toolu_ci_d toolu_ci_n; do\n.*?^done$", text).group(0)
+        ids = ("toolu_ci_a", "toolu_ci_d", "toolu_ci_n")
+        tail = "\n".join(['{"ok":true}'] + [json.dumps(x) for x in [*(record(i, "bash", "allow", "x") for i in ids[1:]), *records]])
+        p = subprocess.run(["/bin/bash", "-u", "-c", 'ok() { echo "ok $*"; }; bad() { echo "BAD $*"; }\nTAIL="$(cat)"\n' + loop],
+                           input=tail, capture_output=True, text=True, timeout=60)
+        self.assertEqual(p.stderr, "")
+        self.assertIn("ok one gate record for toolu_ci_d (test 6)\nok one gate record for toolu_ci_n (test 6)\n", p.stdout)
+        return p.stdout.splitlines()[0]
+
+    def test_only_the_gates_own_record_counts(self):
+        good = record("toolu_ci_a", "bash", "allow", "x")
+        forged = record("toolu_ci_a", "bash", "allow", "x")
+        forged["event"]["source"] = "otel"
+        # The post hook's record of the same call, with the same call id
+        # (derm-cli's hook/claude_format/mod.rs, tool_call_event).
+        ran = record("toolu_ci_a", "bash", "allow", "x")
+        ran["event"]["kind"] = "tool.call"
+        for script in ("bridge-mac.sh", "root-macos-chat.sh"):
+            with self.subTest(script):
+                right = "ok one gate record for toolu_ci_a (test 6)"
+                self.assertEqual(self.judged(script, good), right)
+                self.assertEqual(self.judged(script, good, otel("toolu_ci_a"), card("toolu_ci_a"), ran), right)
+                for records, sources in (((forged,), "otel"), ((ran,), "none"), ((), "none"), ((good, good), "adapter adapter"), ((good, forged), "adapter otel"),
+                                         ((otel("toolu_ci_a"),), "none"), ((card("toolu_ci_a"),), "none")):
+                    self.assertIn("BAD toolu_ci_a: not one gate record (source adapter) but: %s; " % sources, self.judged(script, *records))
+
+
 class Before(unittest.TestCase):
     """What the record says before the first real install: the two things
     derm's root copy refuses on before any change that a run over SSH can
@@ -915,8 +958,24 @@ class Wiring(unittest.TestCase):
         self.assertIn("command -v sed tr head cut", run)
         self.assertIn("sed --version 2>&1 | head -1 || true", run)
         self.assertLess(run.index("command -v sed tr head cut"), run.index("python3 scripts/auto/ci/test_bridge_mac.py"))
+        # Whether a reverse lookup of 127.0.0.1 is slow here (macOS CI of
+        # e5458361), asked first, and never waited for without an end.
+        self.assertLess(run.index("socket.getfqdn("), run.index("python3 scripts/auto/ci/test_bridge_mac.py"))
+        self.assertRegex(run, r"daemon=True.*\n(.*\n)*.*\.join\(60\)\n(.*\n)*.*os\._exit\(0\)")
         self.assertLess(run.index("sed --version"), run.index("python3 scripts/auto/ci/test_bridge_mac.py"))
         self.assertIn("if: ${{ !cancelled() }}", step)
+
+    def test_the_log_folder_is_roots_and_root_opens_its_files(self):
+        # Review round 2, R2-3: in a folder of the person's, a link would lead
+        # root's redirects anywhere.
+        made = [x for x in self.text.splitlines() if re.match(r"\s*install -d .*\$S/log", x)]
+        self.assertEqual(made, ['install -d -m 0755 "$S/log"'])
+        self.assertNotRegex(self.text, r"chown[^\n]*\$S")
+        # No program of the person's is given a file there to open itself.
+        for x in self.text.splitlines():
+            if 'as "$P"' in x and "$S/log/" in x:
+                self.assertRegex(x, r'>+ ?"\$S/log/[^"]*" 2>&1', x)
+                self.assertNotRegex(re.sub(r'>+ ?"\$S/log/[^"]*"', "", x), r"\$S/log", x)
 
     def test_the_audit_and_cron_notes_come_before_the_first_real_install(self):
         t = self.text

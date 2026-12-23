@@ -10,6 +10,8 @@
 # It makes a group and two accounts, a sudoers file, a pf anchor and a cron
 # deny line, and removes every one of them at the end (a trap). Never run it
 # on a person's Mac. Written for /bin/bash 3.2. Exit 0 when every check passed.
+# The blocks between "# g2b-mac: begin" and "end" marks, and nothing else of it,
+# also run in g2b-mac.sh, on the Mac too (g2b/cut.sh).
 set -u
 export LC_ALL=C PATH=/usr/bin:/bin:/usr/sbin:/sbin
 [ "${DERM_ROOT_MACOS_TEST:-}" = 1 ] || { echo "set DERM_ROOT_MACOS_TEST=1: this test changes the system" >&2; exit 2; }
@@ -386,6 +388,7 @@ starts_block() {
 	install -o root -g wheel -m 0755 "$SA/codex-echo.sh" "$LIB/bin/codex"
 	starts "after the upgrade" run
 }
+# g2b-mac: begin harness-copies
 # G2a line 4: the harnesses' root copies (lane_2_rootcopies_research.md).
 # Each pinned copy as derm's root copy prints it: root:wheel 0755, no ACL,
 # the pinned sha256, and codesign's verdict and team (read, never run).
@@ -412,6 +415,7 @@ work_left() {
 	local f
 	for f in "$LIB"/.harness.* "$LIB"/bin/.*.new; do [ -e "$f" ] && printf '%s ' "$f"; done
 }
+# g2b-mac: end harness-copies
 curlrc_plant() { # $1 the person
 	local ph
 	ph="$(dscl . -read "/Users/$1" NFSHomeDirectory | sed 's/^NFSHomeDirectory: //')"
@@ -569,6 +573,7 @@ takeback_block() {
 		rm -rf "$LIB" "$REGDIR" "$dropin"
 	done
 }
+# g2b-mac: begin login-folder
 # M1-3: where a sign-in's harness runs when the person runs derm in a folder
 # of their own: 0700, and one open to all below it, which an inherited
 # working folder would hand the account past the 0700. The harness is a
@@ -576,9 +581,10 @@ takeback_block() {
 # descriptor of the caller's is open in it.
 login_folder() {
 	local D="$T/persons" d out
-	install -d -o "$P" -m 0700 "$D" && install -d -o "$P" -m 0755 "$D/open"
-	echo persons-file | tee "$D/f" >"$D/open/f"
-	chown "$P" "$D/f" "$D/open/f" && chmod 0644 "$D/f" "$D/open/f"
+	# G2b stage 1, B2 (review M2; changed set-up, recorded): the person's own
+	# hand makes what is in the person's folder; root writes nothing there.
+	install -d -o "$P" -m 0700 "$D"
+	as "$P" /bin/sh -c 'umask 022; mkdir "$1/open" && echo persons-file | tee "$1/f" >"$1/open/f"' _ "$D" || bad "the person's folder"
 	install -o root -g wheel -m 0755 "$SA/codex-where.sh" "$LIB/bin/codex"
 	for d in "$D" "$D/open"; do
 		out="$(as "$P" /bin/sh -c 'cd "$1" && shift && exec 9<. && exec "$@"' sh "$d" /usr/bin/sudo -n -- "$helper" --login --account "$I" --home "$h" --store "$h/signin/codex" --plan "$T/lplan" -- "$LIB/bin/codex" login --device-auth 2>&1)"
@@ -590,6 +596,7 @@ login_folder() {
 	note "$(ls -ldeO /private/var/empty | tr '\n' ';')"
 	install -o root -g wheel -m 0755 "$SA/codex-echo.sh" "$LIB/bin/codex"
 }
+# g2b-mac: end login-folder
 # M12-1: pf ends at a "quick" rule in an anchor the main ruleset names before
 # com.apple/*, as Cisco's VPN is reported to write one. Real rulesets, with
 # the stock one put back.
@@ -721,29 +728,25 @@ derm_blocks() {
 	printf '# derm CI (contract C5)\n%s ALL=(root) NOPASSWD: %s\n' "$P" "$LIB/bin/derm-macos-account" >"$S/hsudoers"
 	visudo -cf "$S/hsudoers" >/dev/null || { bad "visudo refused C5's rule"; return; }
 	install -o root -g wheel -m 0440 "$S/hsudoers" "$HSUDOERS"
+	# g2b-mac: begin sweep
 	local helper=(/usr/bin/sudo -n -- "$LIB/bin/derm-macos-account")
 	local rel=signin/codex/auth.json
 	out="$(as "$P" "${helper[@]}" --present --account "$C" --home "$CH" -- "$rel" 2>&1)"; code=$?
 	[ "$code" = 3 ] && ok "--present: no store file, exit 3" || bad "--present with no file: exit $code: $out"
-	touch "$CH/$rel" && chown "$C:$DG" "$CH/$rel" && chmod 0600 "$CH/$rel"
+	# G2b stage 1, B2 (review M2; changed set-up, recorded): what this block
+	# plants in the account's home is made and removed as the account.
+	as "$C" /bin/sh -c 'umask 077; : >"$1"' _ "$CH/$rel" || bad "the store file"
 	out="$(as "$P" "${helper[@]}" --present --account "$C" --home "$CH" -- "$rel" 2>&1)"; code=$?
 	[ "$code" = 0 ] && ok "--present: the store file, exit 0" || bad "--present with the file: exit $code: $out"
 	out="$(as "$P" "${helper[@]}" --present --account "$C" --home "$CH" -- /etc/master.passwd 2>&1)"; code=$?
 	case "$code:$out" in 1:*"not a sign-in store file"*) ok "--present refuses a path outside the table" ;; *) bad "--present /etc/master.passwd: exit $code: $out" ;; esac
 	# P3B-R1: the ended chats' folders, as the helper makes them (the
 	# account's, 0700), with a token file and two links out of the home.
-	for d in "$CH/chats" "$CH/chats/c1" "$CH/chats/c1/tmp" "$CH/chats/c2"; do
-		install -d -o "$C" -g "$DG" -m 0700 "$d"
-	done
 	printf keep >"$S/keep"
-	printf x >"$CH/chats/c1/token" && chown "$C:$DG" "$CH/chats/c1/token" && chmod 0600 "$CH/chats/c1/token"
-	ln -s "$S/keep" "$CH/chats/c1/filelink"
-	ln -s "$S" "$CH/chats/dirlink"
+	as "$C" /bin/sh -c 'umask 077; mkdir -p "$1/c1/tmp" "$1/c2" && printf x >"$1/c1/token" && ln -s "$2/keep" "$1/c1/filelink" && ln -s "$2" "$1/dirlink"' _ "$CH/chats" "$S" || bad "the ended chats' folders"
 	# p5e (review 2 L2): a chat's own uchg file and uappnd folder, which
 	# stop even root's unlink until the helper clears them by descriptor.
-	printf x >"$CH/chats/c1/locked" && chown "$C:$DG" "$CH/chats/c1/locked"
-	printf x >"$CH/chats/c2/f" && chown "$C:$DG" "$CH/chats/c2/f"
-	chflags uchg "$CH/chats/c1/locked" && chflags uappnd "$CH/chats/c2" || bad "chflags uchg/uappnd as root"
+	as "$C" /bin/sh -c 'umask 077; printf x >"$1/c1/locked" && printf x >"$1/c2/f" && /usr/bin/chflags uchg "$1/c1/locked" && /usr/bin/chflags uappnd "$1/c2"' _ "$CH/chats" || bad "chflags uchg/uappnd as the account"
 	out="$(as "$P" "${helper[@]}" --sweep-only --account "$C" --home "$CH" 2>/dev/null)"; code=$?
 	case "$code:$out" in 0:*"\"uid\":$CU"*) ok "--sweep-only: exit 0, one Swept line ($out)" ;; *) bad "--sweep-only: exit $code: $out" ;; esac
 	if [ -d "$CH/chats" ] && [ ! -L "$CH/chats" ] && [ -z "$(ls -A "$CH/chats")" ] && [ "$(cat "$S/keep" 2>/dev/null)" = keep ] && [ -d "$S" ]; then
@@ -755,9 +758,9 @@ derm_blocks() {
 	# named, with its own exit (2), never "did not finish" (1).
 	d="$CH/chats/deep" i=0
 	while [ "$i" -lt 34 ]; do
-		install -d -o "$C" -g "$DG" -m 0700 "$d"
 		d="$d/d" i=$((i + 1))
 	done
+	as "$C" /bin/sh -c 'umask 077; mkdir -p "$1"' _ "${d%/d}" || bad "the deep tree"
 	out="$(as "$P" "${helper[@]}" --sweep-only --account "$C" --home "$CH" 2>&1 >/dev/null)"; code=$?
 	case "$code:$out" in
 	2:*"swept; 1 entries left in $CH/chats"*"deeper than 32 folders below chats, left"*)
@@ -765,7 +768,8 @@ derm_blocks() {
 		;;
 	*) bad "--sweep-only past the bound: exit $code: $out" ;;
 	esac
-	rm -rf "$CH/chats/deep"
+	as "$C" /bin/rm -rf "$CH/chats/deep"
+	as "$C" /bin/rm -f "$CH/$rel"
 	out="$(as "$P" "${helper[@]}" agents macos-run-as --uid "$CU" -- /usr/bin/security -i 2>&1)"; code=$?
 	case "$code:$out" in 1:*"run-as is not the helper's"*) ok "the helper refuses the run-as's words" ;; *) bad "helper with the run-as words: exit $code: $out" ;; esac
 	# I-6: a start's own sweep (--idle). Past the sweep the start may refuse;
@@ -778,9 +782,11 @@ derm_blocks() {
 	out="$(as "$P" "${helper[@]}" --account "$C" --home "$CH" --chat ci-i6 --chat-dir "$CH/chats/ci-i6" --store "$CH/signin/codex" --plan "$T/plan" --idle -- "$LIB/bin/codex" 2>&1)"; code=$?
 	note "a start with --idle: exit $code: $(printf '%s' "$out" | tr '\n' ';' | cut -c1-600)"
 	i6_log
+	# g2b-mac: end sweep
 	rm -f "$HSUDOERS"
 }
 
+# g2b-mac: begin sweep-log
 # I-6: each sweep's entry in the system log, read by the contract's command
 # (C2 (6), "The sweep's record") for up to 30 s: root's, and its text in
 # clear. Not by program path: macOS 26 gives the helper's entries the path of
@@ -809,6 +815,7 @@ i6_log() {
 	done
 	[ "$(grep -c 'mode=' "$S/log.ours")" -ge 2 ] || { head -5 "$S/log.err"; cut -c1-1200 "$S/log.out" | head -8; } | sed 's/^/    /'
 }
+# g2b-mac: end sweep-log
 derm_blocks
 
 echo "== the network probes under pf (M1-2)"

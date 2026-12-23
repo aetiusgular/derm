@@ -76,15 +76,22 @@ def main():
         s, f = conn(sock, token_of(sys.argv[3]))
         send(f, {"op": "tail", "chat": sys.argv[4], "since": int(sys.argv[5])})
         end = time.time() + float(sys.argv[6])
-        s.settimeout(0.5)
-        while time.time() < end:
+        # From the socket itself: a file made by makefile() reads nothing more
+        # once one read timed out, so the first quiet spell ended the tail.
+        # f is unbuffered, so it holds nothing back; a line in parts is kept
+        # until its end comes.
+        buf = b""
+        while (left := end - time.time()) > 0:
+            s.settimeout(left)
             try:
-                line = f.readline()
+                got = s.recv(65536)
             except (socket.timeout, TimeoutError):
-                continue
-            if not line:
                 break
-            print(line.decode().strip(), flush=True)
+            if not got:
+                break
+            *lines, buf = (buf + got).split(b"\n")
+            for line in lines:
+                print(line.decode().strip(), flush=True)
     elif cmd == "screen":
         s, f = conn(sock, token_of(sys.argv[3]))
         send(f, {"op": "screen.put", "chat": sys.argv[4], "rows": 24, "cols": 80,

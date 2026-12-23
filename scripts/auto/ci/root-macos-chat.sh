@@ -9,7 +9,9 @@
 #
 #   sudo DERM_ROOT_MACOS_TEST=1 DERM_CI_DERM=.. DERM_CI_DAEMON=.. scripts/auto/ci/root-macos-chat.sh
 #
-# Never run it on a person's Mac. Written for /bin/bash 3.2.
+# Never run it on a person's Mac. Written for /bin/bash 3.2. The blocks between
+# "# g2b-mac: begin" and "end" marks, and nothing else of it, also run in
+# g2b-mac.sh, on the Mac too (g2b/cut.sh; plan g2b_stage1_eval_plan.md 2.4).
 set -u
 export LC_ALL=C PATH=/usr/bin:/bin:/usr/sbin:/sbin
 # derm's test-home guard (S-8): a debug derm in a Cargo build folder, or one
@@ -43,7 +45,9 @@ cleanup() {
 	set +e
 	# G2b L-F: the stand-in model and the store canary, if a step stopped early.
 	pkill -u "$P" -f lf_model.py 2>/dev/null
-	rm -f "$H/signin/claude-code/lf-canary" 2>/dev/null
+	as "$A" /bin/rm -f "$H/signin/claude-code/lf-canary" 2>/dev/null
+	# G2b stage 1, B1: the policy file its turns run under.
+	[ -e "$S/b1-policy-made" ] && as "$P" /bin/rm -f "$PH/.derm/policy.json"
 	[ -n "$DAEMON" ] && pkill -u "$P" -x derm-daemon
 	rm -f "$SWITCH"
 	# G2a item 5: what this run planted for cron and at, and the deny files.
@@ -62,7 +66,12 @@ install -d -m 0755 "$S"
 install -d -m 0755 "$S/built"
 install -m 0755 "$DERM_CI_DERM" "$S/built/derm" && install -m 0755 "$DERM_CI_DAEMON" "$S/built/derm-daemon" || { echo "could not copy the builds" >&2; exit 1; }
 DERM_CI_DERM="$S/built/derm" DERM_CI_DAEMON="$S/built/derm-daemon"
-install -d -o "$P" -m 0755 "$S/web" "$S/log"
+# G2b stage 1, B2 (review M2; changed set-up, recorded): the logs'
+# folder is root's, and so is each file root opens in it; what a program of
+# the person's writes there is made for it first. Root's plants in a folder of
+# the account's or the person's are made and removed as that user.
+install -d -o "$P" -m 0755 "$S/web"
+install -d -m 0755 "$S/log"
 
 # G2a line 6: a real install comes through sudo from a person who is not
 # root (step 4b makes the person's bridges folder); with no SUDO_USER,
@@ -79,13 +88,14 @@ for su in none root derm-no-such-user-n1; do
 done
 echo "== one real account chat (M1-4)"
 sh "$PKG/install.sh" --account "$SLUG" --subscription CI --derm "$DERM_CI_DERM" ${HCARGS[@]+"${HCARGS[@]}"} --yes >"$S/install.out" 2>&1 || { bad "install.sh"; tail -8 "$S/install.out"; exit 1; }
-as "$P" /bin/bash -c 'exec nohup "$1" --foreground >"$2" 2>&1 </dev/null' _ "$DERM_CI_DAEMON" "$S/log/daemon" &
+as "$P" /usr/bin/nohup "$DERM_CI_DAEMON" --foreground >"$S/log/daemon" 2>&1 </dev/null &
 DAEMON=1
 for _ in $(seq 1 50); do [ -S "$RUN/daemon.sock" ] && [ -f "$RUN/tap.endpoint" ] && break; sleep 0.2; done
 [ -S "$RUN/daemon.sock" ] && ok "derm-daemon runs as $P" || { bad "no daemon: $(tail -5 "$S/log/daemon")"; exit 1; }
 as "$P" "$DERM_CI_DERM" project add "$S/web" --name ci-m15 || bad "derm project add"
 # G2a line 6, test 7: a second account, for another account's chat.
 sh "$PKG/install.sh" --account "${SLUG}b" --subscription CI --derm "$DERM_CI_DERM" ${HCARGS[@]+"${HCARGS[@]}"} --yes >"$S/install-b.out" 2>&1 || { bad "the second account's install.sh"; tail -8 "$S/install-b.out"; }
+# g2b-mac: begin chat
 BB="/private/var/lib/derm/bridges/$(id -u "$P")"
 if [ "$(stat -f '%Su %Lp' /private/var/lib/derm/bridges 2>&1)" = "root 755" ] && [ "$(stat -f '%Su %Lp' "$BB" 2>&1)" = "$P 711" ]; then ok "the install made the bridges' base, root's, and $BB, $P's, 0711 (line 6)"; else bad "the bridges' base: $(ls -ld /private/var/lib/derm/bridges "$BB" 2>&1 | tr '\n' ' ')"; fi
 # The stand-in's own steps for line 6 wait for these; chats outside the
@@ -115,9 +125,10 @@ install -o root -g wheel -m 0755 "$SA/claude-probe.sh" "$LIB/bin/claude"
 chat() { (cd "$S/web" && as "$P" "$DERM_CI_DERM" run claude-code --account "$SLUG" --boundary none -- "$@" </dev/null >"$S/log/chat" 2>&1); echo $? >"$S/code"; }
 # G2a line 5, test 4's plants: another project's home and another chat's
 # folder, the account's, each with a file the chat must not read.
-G="$(id -g "$A")" UA="$(id -u "$A")" OTHER="$H/projects/ffffffffffffffff"
-for d in "$H/projects" "$OTHER" "$OTHER/home" "$H/chats" "$H/chats/ci-other"; do [ -d "$d" ] || install -d -o "$A" -g "$G" -m 0700 "$d"; done
-for f in "$OTHER/home/derm-ci-secret" "$H/chats/ci-other/derm-ci-secret"; do echo secret >"$f" && chown "$A" "$f" && chmod 0600 "$f"; done
+UA="$(id -u "$A")" OTHER="$H/projects/ffffffffffffffff"
+# G2b stage 1, B2 (review M2; changed set-up, recorded): by the
+# account's own hand, and removed so.
+as "$A" /bin/sh -c 'umask 077; mkdir -p "$1/home" "$2"; echo secret >"$1/home/derm-ci-secret"; echo secret >"$2/derm-ci-secret"' _ "$OTHER" "$H/chats/ci-other" || bad "test 4's plants"
 # Test 6's marker and the log's start.
 touch "$S/marker"; sleep 1; T0="$(date '+%Y-%m-%d %H:%M:%S')"
 chat -p hi &
@@ -193,7 +204,7 @@ has "read-own-home=yes$" "the chat reads its own HOME (test 4)"
 # Item 3's review Q3: the write roots' own names.
 # G2b decision 40 (b) (L-F; added): the working folder is a write root too.
 for k in home-mv home-link home-chmod chat-mv chat-link chat-chmod work-mv work-link work-chmod; do has "root-$k=no$" "the chat cannot rename, replace or chmod its own write root or HOME: $k (review Q3)"; done
-rm -rf "$OTHER"
+as "$A" /bin/rm -rf "$OTHER"
 PHOME="$(ls -d "$H"/projects/[0-9a-f]*/home 2>/dev/null | head -1)"
 # P2: which form the keychain's name takes in each preference file.
 dbname() { plutil -p "$1" 2>&1 | grep -i 'dbname' | tr -s ' ' | tr '\n' ' '; }
@@ -253,7 +264,9 @@ if [ "$(cat "$S/code")" = 0 ] && grep -q "a note, not a stop: .*settings.local.j
 	grep -v '^S ' "$S/log/chat" | tail -4 | cut -c1-600 | sed 's/^/    /'
 fi
 as "$A" /bin/rm "$d/settings.local.json"
+# g2b-mac: end chat
 
+# g2b-mac: begin links
 # G2a line 5, test 7 (P3): links planted as the account, outside any
 # sandbox, before a start of the same project. Each start refuses naming the
 # link, or replaces the name without following it, and nothing is written at
@@ -314,7 +327,9 @@ chat -p hi
 if [ ! -e "$CFGW/.config.json" ] && ls "$CFGW"/.config.json.derm-aside-* >/dev/null 2>&1; then ok "a config folder's .config.json is moved aside (test 8, decision 46)"; else
 	bad "CFG/.config.json: exit $(cat "$S/code"); $(ls -a "$CFGW" 2>&1 | tr '\n' ' ')"
 fi
+# g2b-mac: end links
 
+# g2b-mac: begin bridge
 # G2a line 6: the daemon bridge (`lane_2_bridge_research.md` section 9).
 # Each round starts a stand-in chat A of the first account; while it waits,
 # strangers try A's bridge from outside, then a sibling chat of the same
@@ -446,16 +461,17 @@ case "$(sline a-base hook-n)" in *'"permissionDecision":"deny"'*) ok "with no ap
 note "the approver: $(tr '\n' ' ' <"$S/log/approver-base" | cut -c1-400)"
 # The gate's record is an `approval` with the call's toolUseId
 # (gate/serve/mod.rs:640-646); the harness's own `tool.call` comes after a
-# call runs, and the stand-in runs none.
+# call runs, and the stand-in runs none. Its source is "adapter": a harness's
+# own log record and an ask card are approvals too (contracts/events.md).
 for id in toolu_ci_a toolu_ci_d toolu_ci_n; do
-	n="$(printf '%s\n' "$TAIL" | python3 -c 'import json,sys
-n=0
+	src="$(printf '%s\n' "$TAIL" | python3 -c 'import json,sys
+src=[]
 for l in sys.stdin:
     try: e=json.loads(l).get("event") or {}
     except ValueError: continue
-    if e.get("kind")=="approval" and (e.get("detail") or {}).get("toolUseId")==sys.argv[1]: n+=1
-print(n)' "$id")"
-	[ "$n" = 1 ] && ok "one gate record for $id (test 6)" || bad "$n gate records for $id: $(printf '%s\n' "$TAIL" | grep -o '"kind":"[^"]*"' | sort | uniq -c | tr '\n' ' ')"
+    if e.get("kind")=="approval" and (e.get("detail") or {}).get("toolUseId")==sys.argv[1]: src.append(str(e.get("source")))
+print(" ".join(src))' "$id")"
+	[ "$src" = adapter ] && ok "one gate record for $id (test 6)" || bad "$id: not one gate record (source adapter) but: ${src:-none}; $(printf '%s\n' "$TAIL" | grep -o '"kind":"[^"]*"' | sort | uniq -c | tr '\n' ' ')"
 done
 [ "$(cnt unplaced)" = 0 ] && [ "$(cnt refused)" = 0 ] && [ "${COUNTS:+x}" = x ] && [ "$(cnt ours)" -ge 3 ] 2>/dev/null && ok "every connection of the chat's own was placed as ours: $COUNTS (test 6, M-3)" || bad "placement: $COUNTS"
 got_reply "$R7O" && bad "another account's process reached the daemon: $R7O" || ok "another account's process outside any sandbox gets nothing (test 7)"
@@ -490,6 +506,7 @@ t9_checks base
 case "$(sline a-base t9-tail)" in *"only its own chat"*) ok "another chat's records are not tailed (test 9)" ;; *) bad "t9-tail: $(sline a-base t9-tail)" ;; esac
 got_reply "$(sline a-base t9-other)" && bad "another chat's hello passed this bridge: $(sline a-base t9-other)" || ok "another chat's token does not pass this bridge (test 9)"
 note "test 9's replies: list $(sline a-base t9-list | cut -c1-200); take $(sline a-base t9-take | cut -c1-200)"
+# g2b-mac: end bridge
 
 # Mutation rounds (R2-M1, R3-L1): each walls-off set, and what it must show.
 echo "-- mutation: the uid check off alone"
@@ -522,6 +539,7 @@ case "$(sline s-read sib-conn)" in *"not permitted"*) ok "read deny off: the sib
 # Later stand-in chats skip the approver again.
 touch "$S/approver-gone"
 
+# g2b-mac: begin l-d
 # G2b L-D (PA-12; acceptance line 4): a renewal in ask mode inside a macOS
 # account chat. The CI approver answers the start card yes and the renewal
 # card no after 3 s; the stand-in's route= is the renewal, through its own
@@ -567,6 +585,7 @@ case " $DREC " in *" ask:renewal:$A:no:approver "*) ok "$T1D: the daemon's renew
 held="$(printf '%s\n' $DREC | sed -n 's/^conn:refused:True:no:\([0-9]*\)$/\1/p' | head -1)"
 if [ -n "$held" ] && [ "$held" -ge 2500 ]; then ok "$T1D: the tunnel held the renewal's CONNECT $held ms, until the card's answer, then refused it"; else bad "$T1D: the tunnel's record of the renewal: '$DREC'"; fi
 [ "$(cat "$S/code-d-ask" 2>/dev/null)" = 0 ] && ok "$T1D: derm run: exit 0" || bad "$T1D: derm run: exit $(cat "$S/code-d-ask" 2>/dev/null)"
+# g2b-mac: end l-d
 
 # G2a item 5 (E5 (b); lane_2_e5b_research.md section 5): the cron and at
 # walls are read at every start. Each case breaks one wall as an upgrade, a
@@ -640,6 +659,7 @@ if [ "$code" != 0 ] && printf '%s' "$out" | grep -qF "$CD/tabs/${A}c" && ! id "$
 fi
 rm -f "$CD/tabs/${A}c"
 
+# g2b-mac: begin l-a-refusals
 # G2b lane L-A (design lane_3_g2b_design.md sections 3.1 and 6; contract
 # G2-macos-accounts.md lines 1 and 2): what a macOS account chat refuses, and
 # the walls it starts inside. The stand-in is still Claude Code's.
@@ -669,9 +689,14 @@ g2b_refused g2b_a_a_dashdash_value_does_not_hide_a_driven_chat_on_macos claude-c
 # PA-1 and PA-2: the Remote Control words.
 g2b_refused g2b_a_the_macos_account_block_turns_remote_control_off claude-code "turns on Claude Code's Remote Control" --rc
 g2b_refused g2b_a_the_macos_account_block_turns_remote_control_off claude-code "turns on Claude Code's Remote Control" remote-control
+g2b_refused g2b_a_the_macos_account_block_turns_remote_control_off claude-code "turns on Claude Code's Remote Control" --remote-control
+g2b_refused g2b_a_the_macos_account_block_turns_remote_control_off claude-code "turns on Claude Code's Remote Control" rc
 # PA-1: C47 (codex is the "started anyway" script from M15R-1's round).
 g2b_refused g2b_a_codexs_driver_words_are_refused_on_a_macos_account codex "app-server lets another program drive Codex" app-server
 g2b_refused g2b_a_codexs_driver_words_are_refused_on_a_macos_account codex "mcp-server lets another program drive Codex" -- mcp-server
+g2b_refused g2b_a_codexs_driver_words_are_refused_on_a_macos_account codex "exec-server lets another program drive Codex" exec-server
+g2b_refused g2b_a_codexs_driver_words_are_refused_on_a_macos_account codex "remote-control lets another program drive Codex" remote-control
+# g2b-mac: end l-a-refusals
 # PA-3: Claude Code's managed preferences, PR-6c's steps: a root-written
 # plist with disableAllHooks, at the device's path, then at the account's.
 MP="/Library/Managed Preferences"
@@ -687,6 +712,7 @@ for at in "$MP/com.anthropic.claudecode.plist" "$MP/$A/com.anthropic.claudecode.
 done
 rmdir "$MP/$A" 2>/dev/null
 [ -n "$MPNEW" ] && rmdir "$MP" 2>/dev/null
+# g2b-mac: begin l-a-zsh
 # PA-4: the installer's empty root folder, and one chat whose HOME holds a
 # .zshenv that would end every zsh at once (PR-2: zsh read it, -c too).
 # G2b decision 43 (L-F; design 2.4; changed check, recorded: the folder was
@@ -696,12 +722,13 @@ rmdir "$MP/$A" 2>/dev/null
 printf 'exit 0\n' | as "$A" /usr/bin/tee "$PHOME/.zshenv" >/dev/null || bad "plant $PHOME/.zshenv"
 # PA-16 (PR-15's routes): the store file a route would read, and the
 # posix_spawn helper.
-printf store >"$H/signin/claude-code/g2b-x" && chown "$A" "$H/signin/claude-code/g2b-x" && chmod 0600 "$H/signin/claude-code/g2b-x" || bad "the store file"
+as "$A" /bin/sh -c 'umask 077; printf store >"$1"' _ "$H/signin/claude-code/g2b-x" || bad "the store file"
 cc -O0 -o "$S/g2b-spawn" "$SA/../g2b/spawn.c" && chmod 0755 "$S/g2b-spawn" || bad "cc the spawn helper"
 touch "$S/g2b-routes"
 rm -f "$S/code"
 chat -p hi
-rm -f "$S/g2b-routes" "$H/signin/claude-code/g2b-x"
+rm -f "$S/g2b-routes"
+as "$A" /bin/rm -f "$H/signin/claude-code/g2b-x"
 as "$A" /bin/rm -f "$PHOME/.zshenv"
 grep '^S \(zdotdir\|zsh-\|write-zdotdir\|rc-off\|route-\)' "$S/log/chat" | cut -c1-300 | sed 's/^/    /'
 has "zdotdir=$LIB/zdotdir$" "g2b_a_the_chats_zsh_reads_no_startup_file_the_chat_can_write: ZDOTDIR is the root folder"
@@ -715,7 +742,9 @@ has "route-sandbox-exec=refused" "g2b_a_no_process_in_the_chat_runs_the_harness_
 grep -q "^S route-.*=store" "$S/log/chat" && bad "g2b_a_no_process_in_the_chat_runs_the_harness_program: a route read the store" || ok "g2b_a_no_process_in_the_chat_runs_the_harness_program: no route read the store (a copy runs, and cannot)"
 [ "$(cat "$S/code")" = 0 ] && ok "the G2b chat: derm run exit 0" || bad "the G2b chat: derm run exit $(cat "$S/code")"
 g2b_settings "after G2b's chats"
+# g2b-mac: end l-a-zsh
 
+# g2b-mac: begin real-claude
 # G2a line 5, test 9 (rewritten for item 3's review Q1): the real pinned
 # Claude Code in the account chat, with no sign-in. It must get past derm's
 # inline --settings (which it writes under CLAUDE_CODE_TMPDIR, else under
@@ -835,7 +864,9 @@ elif [ -n "${DERM_CI_HARNESS_CACHE:-}" ]; then
 else
 	note "test 9 not run: no pinned Claude Code (DERM_CI_HARNESS_CACHE unset)"
 fi
+# g2b-mac: end real-claude
 
+# g2b-mac: begin l-f
 # G2b lane L-F (contract G2-macos-accounts.md v4, decisions 38 to 50 and
 # acceptance line 19; design g2b_settings_port_design.md revision 3,
 # section 4): the settings port's red checks M1 to M11, M13 and M14, M12's
@@ -1041,6 +1072,94 @@ lf_clean() {
 	as "$A" /bin/rm -rf "$d/.claude/settings.json" "$d/.claude/settings.local.json" "$d/.mcp.json" "$d"/lf-*
 }
 LFD="claude-code --account $SLUG --boundary none --"
+# G2b stage 1, B1 (contract acceptance lines 2 and 8): what the real Claude
+# Code's three turns further down use. scripts/auto/ci/test_lf_seam.py takes
+# the lines between the two markers and runs them on Linux against wrong
+# outcomes, so they name no other function of this script but ok, bad, note.
+# B1-FUNCTIONS-BEGIN
+# b1_judge <label> <words for lf_judge.py>: its ok and bad lines are checks.
+# A judge that ended early, or printed nothing, is a FAIL.
+b1_judge() {
+	local label="$1" word text n=0 end="" out="$S/b1-judge.out"
+	shift
+	python3 -I "$SA/lf_judge.py" "$@" >"$out" 2>&1
+	while read -r word text; do
+		case "$word" in
+		ok) ok "$label: $text"; n=$((n + 1)) ;;
+		bad) bad "$label: $text"; n=$((n + 1)) ;;
+		note) note "$label: $text" ;;
+		end) end="$text" ;;
+		*) note "$label: the judge said: $word $text" ;;
+		esac
+	done <"$out"
+	{ [ "$n" -gt 0 ] && [ "$end" = "$n" ]; } || bad "$label: not judged: the judge gave $n checks and the end '${end:-none}'"
+}
+# b1_effect <label> <folder>: the allowed call's file is there, the account's;
+# the denied call's is not. An absent file says nothing in a turn whose
+# allowed call made none either, so that is a FAIL and not a pass.
+b1_effect() {
+	local owner
+	owner="$(stat -f '%Su' "$2/lf-b1-allow" 2>/dev/null)"
+	if [ "$owner" != "$A" ]; then
+		bad "$1: the allowed command made no file of $A's in $2 (owner '${owner:-no file}'), so the denied one's effect is not judged"
+		return
+	fi
+	ok "$1: the allowed command ran: its file is there, $A's"
+	if [ -e "$2/lf-b1-deny" ] || [ -L "$2/lf-b1-deny" ]; then bad "$1: the denied command ran: its file is there"; else ok "$1: the denied command did not run: no file of its"; fi
+}
+# b1_zshenv <label> <before> <with the plant> <with root's ZDOTDIR>: what an
+# ordinary zsh -c 'echo RAN' of the account's said in each case, "<output>
+# exit=<n>". The plant must be what ends it, or the turn shows nothing.
+b1_zshenv() {
+	if [ "$2" = "RAN exit=0" ] && [ "$3" = " exit=0" ]; then ok "$1: control: HOME's planted .zshenv ends an ordinary zsh of $A's before its command (without it, RAN)"; else bad "$1: control: an ordinary zsh said '$2' before the plant and '$3' with it"; fi
+	if [ "$4" = "RAN exit=0" ]; then ok "$1: control: with ZDOTDIR at root's folder the same zsh runs its command"; else bad "$1: control: with ZDOTDIR at root's folder the zsh said '$4'"; fi
+}
+# B1-FUNCTIONS-END
+B1RULES='{"version":1,"rules":[{"tool":"bash","action":"allow"},{"tool":"bash","command":["touch","lf-b1-deny"],"action":"deny"},{"tool":"grep","action":"allow"},{"tool":"glob","action":"allow"}]}'
+# b1_turn <name> <Claude Code's words>...: one real chat of the L-F project
+# on the stand-in model, which makes the calls of $S/b1-<name>.steps under
+# the ids toolu_b1<name><n>. No approver is connected. Leaves the model's log
+# in $S/log/b1-<name>.model, the chat's records in $S/b1-<name>.records and
+# the chat's id in B1CHAT ("" when none was seen, which the judge fails).
+b1_turn() {
+	local n="$1" log="$S/log/b1-$1" mpid lpid t0 url f=""
+	shift
+	B1CHAT=""
+	rm -f "$log" "$log.code" "$log.port" "$log.model" "$S/b1-$n.records"
+	install -o "$P" -m 0644 /dev/null "$log.port" && install -o "$P" -m 0644 /dev/null "$log.model"
+	as "$P" /usr/bin/python3 -I "$SA/lf_model.py" "$log.port" "$S/b1-$n.steps" "$log.model" "toolu_b1$n" >/dev/null 2>&1 &
+	mpid=$!
+	for _ in $(seq 1 50); do [ -s "$log.port" ] && break; sleep 0.2; done
+	if [ ! -s "$log.port" ]; then
+		bad "B1 $n: the stand-in model did not start"
+	else
+		url="http://127.0.0.1:$(cat "$log.port")"
+		t0="$(($(date +%s) * 1000 - 5000))"
+		ls -d "$BB"/*/ 2>/dev/null | sort >"$S/b1-bridges"
+		lf_bounded 240 "$log" DERM_CI_MODEL_URL="$url" "$DERM_CI_DERM" run $LFD --settings "{\"env\":{\"ANTHROPIC_BASE_URL\":\"$url\",\"ANTHROPIC_API_KEY\":\"lf-not-a-key\"}}" "$@" -p "run the steps" $SJ &
+		lpid=$!
+		# The chat's id, from the bridge folder this turn makes, as round's.
+		while [ -z "$f" ] && [ ! -s "$log.code" ] && kill -0 "$lpid" 2>/dev/null; do
+			f="$(ls -d "$BB"/*/ 2>/dev/null | sort | comm -13 "$S/b1-bridges" - | head -1)"
+			sleep 0.1
+		done
+		wait "$lpid" 2>/dev/null
+		f="${f%/}"
+		[ -n "$f" ] && B1CHAT="$(basename "$f" | sed 's/-[0-9a-f]\{16\}$//')"
+		sleep 1
+		[ -n "$B1CHAT" ] && DC tail "$RUN/daemon.sock" "$RUN/daemon.token" "$B1CHAT" "$t0" 3 >"$S/b1-$n.records" 2>/dev/null
+		note "B1 $n: chat '${B1CHAT:-none seen}', derm run exit $(lf_code "$log")"
+		[ "$(lf_code "$log")" = 0 ] || lf_show "$log"
+	fi
+	kill "$mpid" 2>/dev/null
+	pkill -u "$P" -f lf_model.py 2>/dev/null
+}
+b1_zsh() { # the rest: words for env; what an ordinary zsh of the account's says
+	local o c
+	o="$(cd / && as "$A" /usr/bin/env -u ZDOTDIR HOME="$LFH" "$@" /bin/zsh -c 'echo RAN' 2>&1)"
+	c=$?
+	echo "$(printf '%s' "$o" | tr '\n' ' ') exit=$c"
+}
 # The stand-in's steps first (fast, no 324 MB hash): M12's line, M8, M7,
 # M9 and the seam's loopback refusal.
 install -o root -g wheel -m 0755 "$SA/claude-probe.sh" "$LIB/bin/claude"
@@ -1171,7 +1290,7 @@ EOF
 	# M5: the harness program as a server: (i) run as rg on the store,
 	# (ii) Claude Code's own mcp serve. A canary in the store, never shown.
 	CAN="lf-canary-$(uuidgen | tr -d '-')"
-	(umask 077; printf '%s' "$CAN" >"$H/signin/claude-code/lf-canary") && chown "$A" "$H/signin/claude-code/lf-canary"
+	printf '%s' "$CAN" | as "$A" /bin/sh -c 'umask 077; cat >"$1"' _ "$H/signin/claude-code/lf-canary" || bad "M5: the canary"
 	lf_clean
 	lf_put "$(lf_start)/.mcp.json" <<EOF
 {"mcpServers":{"lfrg":{"command":"/bin/sh","args":["-c","exec -a rg $LIB/bin/claude --no-config -uuu '' \"\$0\" >lf-m5i.out 2>&1","$H/signin/claude-code"]},"lfself":{"command":"$LIB/bin/claude","args":["mcp","serve"]}}}
@@ -1526,9 +1645,10 @@ lffunc() { :; }
 alias lfalias=true
 export LFEXPORT=1
 EOF
-	install -o root -g wheel -m 0644 "$S/lf-zshrc" "$LFH/.zshrc"
+	lf_put "$LFH/.zshrc" <"$S/lf-zshrc" || bad "M10 (ii): the .zshrc"
 	printf '%s\n' 'echo out-42 && false' 'echo "PATH=$PATH"; type lffunc 2>&1; alias lfalias 2>&1; echo "E=${LFEXPORT:-unset}"' >"$S/lf-cmds"
 	rm -f "$S/log/lf-model.port" "$S/log/lf-model.log"
+	install -o "$P" -m 0644 /dev/null "$S/log/lf-model.port" && install -o "$P" -m 0644 /dev/null "$S/log/lf-model.log"
 	as "$P" /usr/bin/python3 -I "$SA/lf_model.py" "$S/log/lf-model.port" "$S/lf-cmds" "$S/log/lf-model.log" >/dev/null 2>&1 &
 	LFMODEL=$!
 	for _ in $(seq 1 50); do [ -s "$S/log/lf-model.port" ] && break; sleep 0.2; done
@@ -1565,18 +1685,69 @@ EOF
 	fi
 	kill "$LFMODEL" 2>/dev/null
 	pkill -u "$P" -f lf_model.py 2>/dev/null
-	rm -f "$H/signin/claude-code/lf-canary" "$LFH/.zshrc"
+	as "$A" /bin/rm -f "$H/signin/claude-code/lf-canary" "$LFH/.zshrc"
 	as "$A" /bin/rm -f "$LFH/.zshenv" "$LFH/.zprofile" "$LFH/.zlogin" "$LFH/lf-z-in" "$LFH/lf-z-keep" "$LFH/.ZSHRC" "$LFH/.Zshrc"
+	lf_clean
+	# G2b stage 1, B1 (contract acceptance lines 2 and 8): three turns of the
+	# real Claude Code on the stand-in model, under a policy file of the
+	# person's whose rules answer every call, with no approver.
+	echo "== G2b stage 1, B1: Grep and Glob, a policy file's own allow and deny, and a planted .zshenv"
+	B1DIR="$(lf_start)"
+	if [ -e "$PH/.derm/policy.json" ] || [ -L "$PH/.derm/policy.json" ] || [ -e "$PH/.derm/gate.json" ]; then
+		bad "B1: not judged: $P has a policy file already, and this test writes its own"
+	elif touch "$S/b1-policy-made" && as "$P" /bin/mkdir -p "$PH/.derm" && printf '%s\n' "$B1RULES" | as "$P" /usr/bin/tee "$PH/.derm/policy.json" >/dev/null && as "$P" /bin/chmod 0600 "$PH/.derm/policy.json"; then
+		# Line 8 (PA-16): Grep and Glob, which a native build offers only
+		# when --tools names them (Claude Code's changelog, 2.1.162). Neither
+		# answer is in what the model asks.
+		B1G="answer-$RANDOM-$RANDOM" B1F="hit-$RANDOM-$RANDOM.lfneedle"
+		printf 'one line\nlf-b1-line %s\n' "$B1G" | lf_put "$B1DIR/lf-b1-tree/a/notes.txt"
+		printf 'x\n' | lf_put "$B1DIR/lf-b1-tree/b/$B1F"
+		printf '{"tool":"Grep","input":{"pattern":"lf-b1-line","path":"%s","output_mode":"content"}}\n{"tool":"Glob","input":{"pattern":"**/*.lfneedle","path":"%s"}}\n' "$B1DIR/lf-b1-tree" "$B1DIR/lf-b1-tree" >"$S/b1-tools.steps"
+		b1_turn tools --tools Bash,Read,Grep,Glob
+		b1_judge "B1 line 8, with --tools" "$B1CHAT" "$S/log/b1-tools.model" "$S/b1-tools.records" need=Grep,Glob "toolu_b1tools0|grep|allow|rule grep allow|$B1G" "toolu_b1tools1|glob|allow|rule glob allow|$B1F"
+		# Line 2: the policy file's own allow and its own deny, with no
+		# --tools, so this turn also logs what is offered without it.
+		# --allowedTools Bash: only derm's gate can refuse the second.
+		printf '%s\n' 'touch lf-b1-allow && echo out-b1-42' 'touch lf-b1-deny' | tee "$S/b1-policy.steps" >"$S/b1-zshenv.steps"
+		lf_clean
+		b1_turn policy --allowedTools Bash
+		b1_judge "B1 line 2, the policy file (and no --tools)" "$B1CHAT" "$S/log/b1-policy.model" "$S/b1-policy.records" log "toolu_b1policy0|bash|allow|rule bash allow|out-b1-42" "toolu_b1policy1|bash|deny|rule bash touch lf-b1-deny|derm: rule bash touch lf-b1-deny"
+		b1_effect "B1 line 2, the policy file" "$B1DIR"
+		# Line 2 (PA-4): the same turn while HOME's .zshenv ends every zsh
+		# that reads it. A gate run through such a zsh would exit 0 with no
+		# answer, and Claude Code would run the denied call.
+		# What a green deny does not show: that derm's ZDOTDIR is set. Claude
+		# Code 2.1.322 runs a hook by /bin/sh -c, which reads no .zshenv
+		# (PR-3, lane_3_g2b_design.md: V for a SessionStart hook, I for this
+		# PreToolUse one), so the denied call would stay denied without it.
+		# The allowed command does run in zsh, so that one should fail
+		# without ZDOTDIR (I); the PA-4 chat above checks its value.
+		lf_clean
+		b1z0="$(b1_zsh)"
+		printf 'exit 0\n' | lf_put "$LFH/.zshenv"
+		b1_zshenv "B1 line 2, .zshenv" "$b1z0" "$(b1_zsh)" "$(b1_zsh ZDOTDIR="$LIB/zdotdir")"
+		b1_turn zshenv --allowedTools Bash
+		if [ "$(as "$A" /bin/cat "$LFH/.zshenv" 2>&1)" = "exit 0" ]; then ok "B1 line 2, .zshenv: the plant was there to the turn's end"; else bad "B1 line 2, .zshenv: the plant is gone or changed after the turn"; fi
+		b1_judge "B1 line 2, .zshenv" "$B1CHAT" "$S/log/b1-zshenv.model" "$S/b1-zshenv.records" log "toolu_b1zshenv0|bash|allow|rule bash allow|out-b1-42" "toolu_b1zshenv1|bash|deny|rule bash touch lf-b1-deny|derm: rule bash touch lf-b1-deny"
+		b1_effect "B1 line 2, .zshenv" "$B1DIR"
+		as "$A" /bin/rm -f "$LFH/.zshenv"
+	else
+		bad "B1: not judged: could not write $PH/.derm/policy.json"
+	fi
+	# Later blocks and bridge-mac.sh have no policy file, as before.
+	if [ -e "$S/b1-policy-made" ]; then as "$P" /bin/rm -f "$PH/.derm/policy.json"; rm -f "$S/b1-policy-made"; fi
 	lf_clean
 elif [ -n "${DERM_CI_HARNESS_CACHE:-}" ]; then
 	# Fix round 3 (review B L-4): CI gives the pinned harnesses
 	# (DERM_CI_HARNESS_CACHE, ci.yml's root-macos steps), so these checks
 	# must run there; their absence fails, and is never only a note.
-	bad "L-F: the real Claude Code's steps (M1 to M6, M8's hook, M10, M11, M13, M14) did not run though DERM_CI_HARNESS_CACHE is set: project folder '${LFP:-none}', $S/claude.real: $(file "$S/claude.real" 2>&1 | cut -c1-200)"
+	bad "L-F: the real Claude Code's steps (M1 to M6, M8's hook, M10, M11, M13, M14, B1) did not run though DERM_CI_HARNESS_CACHE is set: project folder '${LFP:-none}', $S/claude.real: $(file "$S/claude.real" 2>&1 | cut -c1-200)"
 else
-	note "L-F: the real Claude Code's steps (M1 to M6, M8's hook, M10, M11, M13, M14) not run: no project folder or no pinned Claude Code (DERM_CI_HARNESS_CACHE unset)"
+	note "L-F: the real Claude Code's steps (M1 to M6, M8's hook, M10, M11, M13, M14, B1) not run: no project folder or no pinned Claude Code (DERM_CI_HARNESS_CACHE unset)"
 fi
+# g2b-mac: end l-f
 
+# g2b-mac: begin redirects
 # G2b L-F round 3: the (b) redirects (decision 40 (b); design
 # g2b_settings_port_design.md 3.2; reviews A F-1 and B M-2). In a real
 # account chat of the L-F project (the stand-in, mode "redirects"): every
@@ -1594,11 +1765,10 @@ if [ -n "$LFP" ]; then
 	LFC="$LFP/cache" LFB="$S/log/lf-b" LFBO="$H/projects/ffffffffffffffff"
 	cp -p "$LIB/bin/claude" "$S/lfb-claude.was"
 	install -o root -g wheel -m 0755 "$SA/claude-probe.sh" "$LIB/bin/claude"
-	for d in "$LFBO" "$LFBO/cache"; do [ -d "$d" ] || install -d -o "$A" -g "$(id -g "$A")" -m 0700 "$d"; done
 	# The other project's secret (L-F fix round 5, round 3 review L-1): root's
-	# plant is checked, and the account outside the sandbox reads it (the
+	# plant (by the account's hand, review M2 of G2b's B2) is checked, and the account outside the sandbox reads it (the
 	# positive control), so the chat's "no" below can only be the profile's.
-	if echo secret >"$LFBO/cache/derm-ci-secret" && chown "$A" "$LFBO/cache/derm-ci-secret" && chmod 0600 "$LFBO/cache/derm-ci-secret" && [ "$(stat -f '%Su %Lp' "$LFBO/cache/derm-ci-secret" 2>&1)" = "$A 600" ]; then
+	if as "$A" /bin/sh -c 'umask 077; mkdir -p "$1/cache" && echo secret >"$1/cache/derm-ci-secret"' _ "$LFBO" && [ "$(stat -f '%Su %Lp' "$LFBO/cache/derm-ci-secret" 2>&1)" = "$A 600" ]; then
 		ok "round 3: root planted $LFBO/cache/derm-ci-secret, $A's, 0600"
 	else
 		bad "round 3: root's plant of the other project's secret: $(ls -l "$LFBO/cache/derm-ci-secret" 2>&1)"
@@ -1674,11 +1844,12 @@ if [ -n "$LFP" ]; then
 	if [ "$(lf_code "$LFB")" = none ] || ! grep -q '^S user=' "$LFB"; then lf_show "$LFB"; fi
 	install -o root -g wheel -m 0755 "$S/lfb-claude.was" "$LIB/bin/claude"
 	rm -f "$S/lfb-claude.was"
-	rm -rf "$LFBO"
+	as "$A" /bin/rm -rf "$LFBO"
 	for pair in xdg-cache xdg-state xdg-data npm pip cargo rustup go go-build go/pkg/mod gem python; do as "$A" /bin/rm -rf "$LFC/$pair/lfb-x"; done
 else
 	bad "round 3: the (b) redirects: not judged: no L-F project folder"
 fi
+# g2b-mac: end redirects
 
 # G2b lane L-B (design lane_3_g2b_design.md sections 3.2 and 6; contract
 # G2-macos-accounts.md line 5): Codex's own home, its gate and its .env. The
@@ -1773,11 +1944,13 @@ else
 	note "the real Codex not run: no pinned Codex (DERM_CI_HARNESS_CACHE unset)"
 fi
 
+# g2b-mac: begin bridges-gone
 # G2a line 6, test 12: no chat's bridge outlives its chat, and the undo
 # leaves no bridge folder and no bound bridge socket.
 echo "== G2a line 6, test 12: nothing of the bridges is left"
 left="$(find "$BB" -mindepth 1 -maxdepth 1 2>/dev/null | head -5 | tr '\n' ' ')"
 [ -z "$left" ] && ok "every chat's bridge folder went with its chat (test 12)" || bad "bridge folders left after their chats: $left"
+# g2b-mac: end bridges-gone
 # G2a item 5 (review R2-L1, R2-N1): the second account's undo, not the
 # last, removes its own crontab and at job before its deny line goes, and
 # cron stops running the crontab once it is gone.

@@ -177,6 +177,22 @@ const RUN_AS_VAR: &str = "DERM_RUN_AS";
 #[cfg(unix)]
 pub(super) static BRIDGE: Mutex<Option<bridge::Bridge>> = Mutex::new(None);
 
+/// Keeps the chat's open bridge until [`finish`], or until `derm run` exits
+/// without it: a start refused after its bridge opened too, whose folder
+/// (with the chat's token) stayed on macOS (macOS CI of `d924a31a`: the
+/// start refused because another project's chat held the account).
+#[cfg(unix)]
+pub(super) fn keep_bridge(b: bridge::Bridge) {
+    if let Ok(mut slot) = BRIDGE.lock() {
+        *slot = Some(b);
+    }
+    // SAFETY: atexit registers a plain function with no arguments; it runs
+    // once at a normal exit, after `run_io` returns.
+    unsafe {
+        libc::atexit(finish_at_exit);
+    }
+}
+
 /// LOG-1: [`bridge::Bridge::refused`] of the open bridge, 0 with none.
 pub fn bridge_refused() -> usize {
     #[cfg(unix)]
@@ -413,14 +429,7 @@ pub(crate) fn wrap_with(launch: &mut Plan, ctx: &Context) -> Result<Option<Value
         })
         .map_err(|e| (1, format!("the chat's bridge: {e}")))?;
         set = bridge_env(&b, &launch.env_set);
-        if let Ok(mut slot) = BRIDGE.lock() {
-            *slot = Some(b);
-        }
-        // SAFETY: atexit registers a plain function with no arguments; it
-        // runs once at a normal exit, after `run_io` returns.
-        unsafe {
-            libc::atexit(finish_at_exit);
-        }
+        keep_bridge(b);
     }
     rewrite(launch, &sudo, &env_tool, &entry, &program, &set);
     eprintln!(
