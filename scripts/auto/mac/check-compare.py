@@ -56,7 +56,7 @@ LEFT_OUT = {
     "free_id": "this Mac's ids",
     "derm_runner": "this Mac's ids",
     "free_gb": "free space differs from Mac to Mac",
-    "floor_gb": "CI runs with FLOOR_GB 0, Tony with 23",
+    "floor_gb": "CI runs with FLOOR_GB 0, Tony with 10",
     "rig_key": "checked against the rig, not CI: it must equal ssh-keygen -lf <the rig key>.pub on the rig",
     "rig_addr": "checked against the rig, not CI: it must equal tailscale ip -4 on the rig",
     "sshd_t": "its spec names the admin; its values are the sshd_t.* keys",

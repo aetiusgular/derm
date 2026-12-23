@@ -2,7 +2,7 @@
 MODE='PICK: check or install'
 RIG_KEY='PASTE-THE-RIG-PUBLIC-KEY-LINE-HERE'
 RIG_ADDR='PASTE-THE-RIG-TAILNET-ADDRESS'
-FLOOR_GB='23'
+FLOOR_GB='10'
 # ------------------------------------------------------------------------
 # The Mac runner's one-time root block (goal G2a, acceptance 1; research
 # note auto_G2a_P1b.md). Run as root, once; running it again changes nothing

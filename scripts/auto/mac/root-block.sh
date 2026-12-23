@@ -4,7 +4,7 @@ derm_runner_block() {
 MODE='PICK: check or install'
 RIG_KEY='PASTE-THE-RIG-PUBLIC-KEY-LINE-HERE'
 RIG_ADDR='PASTE-THE-RIG-TAILNET-ADDRESS'
-FLOOR_GB='23'
+FLOOR_GB='10'
 # ------------------------------------------------------------------------
 # The Mac runner's one-time root block (goal G2a, acceptance 1; research
 # note auto_G2a_P1b.md). Run as root, once; running it again changes nothing
@@ -669,7 +669,7 @@ rm -f -- "$kt"
 
 # G2a line 6: a pin still at its placeholder (all zeros, before the CI run
 # that makes the artifact) is never installed on a person's Mac.
-PIN_COMMIT='958469d5197920f9da32c6d44f8a44844c56ab39'
+PIN_COMMIT='5b35b6b0e840515fa217e8451aac7d0394499b9c'
 case $PIN_COMMIT in
 0000000000000000000000000000000000000000) [ "$CI" = 1 ] || stop "the g2a-bridge pin is still its placeholder; this block is not the one to run" ;;
 esac
@@ -1612,10 +1612,10 @@ exit 1
 DERM_EOF
 cat >"$t/g2a-bridge.pin" <<'DERM_EOF'
 repo opone111/derm
-commit 958469d5197920f9da32c6d44f8a44844c56ab39
-artifact 17292255966
-bytes 15846009
-sha256 25c41ca73fe1bc703680df6104264a4698390929b9ca757a1dde770f44ef426b
+commit 5b35b6b0e840515fa217e8451aac7d0394499b9c
+artifact 17656601477
+bytes 34499378
+sha256 e0d8b415a12b0f6d5188f8c49ada30a5d598777821e8813a7a280739dda2cdc0
 DERM_EOF
 cat >"$t/inventory.sh" <<'DERM_EOF'
 # shellcheck shell=sh

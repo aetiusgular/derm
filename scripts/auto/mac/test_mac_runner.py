@@ -4440,7 +4440,7 @@ class Compare(unittest.TestCase):
         self.assertIn("expected-differ check: pass done, 0 not read; nothing changed | pass done, 1 not read: sshd_t; "
                       "nothing changed (it counts the reads not made; see not-read)", out)
         self.assertFalse([x for x in out if x.split(" ", 2)[1] in ("floor_gb:", "rig_key:", "rig_addr:")], out)
-        self.assertIn("left out floor_gb: CI runs with FLOOR_GB 0, Tony with 23", out)
+        self.assertIn("left out floor_gb: CI runs with FLOOR_GB 0, Tony with 10", out)
         self.assertIn("left out rig_key: checked against the rig, not CI: it must equal "
                       "ssh-keygen -lf <the rig key>.pub on the rig", out)
         self.assertIn("left out rig_addr: checked against the rig, not CI: it must equal tailscale ip -4 on the rig", out)
