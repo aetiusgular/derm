@@ -1056,7 +1056,7 @@ cat >"$t/g2a-bridge" <<'DERM_EOF'
 #      two deny files, what macOS itself changes is a note). The tests'
 #      verdict and the inventory are said apart; PASS needs both. What
 #      derm's own undo leaves (M1-5, G2a line 2) is named as LEFT and never
-#      touched: cleaning it up is Tony's, by hand.
+#      touched here.
 # Nothing secret leaves: pass, FAIL and note lines, names, sums and exit
 # codes only.
 #
@@ -1448,11 +1448,12 @@ log "tests: exit $trc"
 counts=$(sed -n 's/^bridge-mac: \([0-9]*\) passed, \([0-9]*\) failed$/\1 \2/p' "$W/tests" | tail -n 1)
 { [ -e "$SWITCH" ] || [ -L "$SWITCH" ]; } && log "LEFT: the switch file $SWITCH is there after the tests"
 
-# M1-5 (auto_M1.md items 10 and 87; G2a line 2, not fixed): on this Mac the
-# last undo left 100-derm.conf and the account's cron and at deny lines.
-# They stay off the runner (G2a line 2 v2; review F1): the step only reads
-# them, names each one that was not there before as LEFT, and leaves the
-# cleanup to Tony, by hand, as on 6 Dec. The inventory compare then fails.
+# M1-5 (auto_M1.md items 10 and 87; G2a line 2): an undo that macOS refuses may
+# leave 100-derm.conf and an account's cron and at deny lines. They stay off
+# the runner (G2a line 2 v2; review F1): the step only reads them, names each
+# one that was not there before as LEFT, and leaves the rest to Tony: derm's own
+# undo again, which stays when it stops, or by hand, as on 6 Dec, once it is
+# gone. The inventory compare then fails.
 m15=no
 if [ "$sshd_before" = no ] && { [ -e "$DERM_SSHD" ] || [ -L "$DERM_SSHD" ]; }; then
 	log "LEFT (M1-5, by derm's own undo; the step does not touch it): $DERM_SSHD"
@@ -1467,7 +1468,11 @@ for f in cron.deny at.deny; do
 		m15=yes
 	done
 done
-[ "$m15" = yes ] && log "M1-5: Tony takes these out by hand, as on 6 Dec (auto_M1.md item 87): the file $DERM_SSHD, and the accounts' lines in $AT/cron.deny and $AT/at.deny"
+if [ -e "${DERM_DIRS%% *}/agent-user/uninstall.sh" ]; then
+	log "LEFT: derm and its undo, so take nothing of it out by hand: mend what the undo names above, then run the command it gives"
+elif [ "$m15" = yes ]; then
+	log "M1-5: Tony takes these out by hand, as on 6 Dec (auto_M1.md item 87): the file $DERM_SSHD, and the accounts' lines in $AT/cron.deny and $AT/at.deny"
+fi
 
 # 6. The person's derm state, then the inventory after.
 for d in "$PH/Library/Application Support/derm" "$PH/.derm" "$PH/.config/derm"; do
@@ -1490,12 +1495,13 @@ printf '%s\n' "$after" >"$W/i.b"
 same_lists "$W/i.a" "$W/i.b" >"$W/i.d" && same=yes
 head -n 80 "$W/i.d" >>"$OUT"
 np=${counts% *} nf=${counts#* }
-[ -n "$counts" ] || np="?" nf="?"
 # Review F1: the tests' verdict and the inventory, apart; PASS needs both.
 if [ "$trc" = 0 ] && [ "$nf" = 0 ] && [ "$np" -gt 0 ] 2>/dev/null; then
 	tests="tests 6 to 12: PASS, $np passed, 0 failed, exit 0"
-else
+elif [ -n "$counts" ]; then
 	tests="tests 6 to 12: FAIL, $np passed, $nf failed, exit $trc"
+else
+	tests="tests 6 to 12: FAIL, they ended with no count of their checks, exit $trc"
 fi
 log "$tests"
 if [ "$same" = yes ]; then

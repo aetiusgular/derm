@@ -85,6 +85,14 @@ exit
 }
 """
 
+# df -Pk with this many KB free, and the edges of a floor of 23 GB: the KB, the
+# whole GB they are, and whether anything starts.
+DF = """#!/bin/sh
+echo "Filesystem 1024-blocks Used Available Capacity Mounted on"
+echo "/dev/disk3s5 239362496 1 %d 90%% /System/Volumes/Data"
+"""
+EDGES = ((25 * 1048576 + 4096, 25, True), (23 * 1048576, 23, True), (23 * 1048576 - 1, 22, False), (0, 0, False))
+
 
 # Review R11-1: the line that, on a second run, offers the undo before step 2.
 R11_EARLY = (
@@ -256,6 +264,23 @@ class MacRun(unittest.TestCase):
                 )
         # The floor is read before the step name is.
         self.assertIn("below the floor", self.ask(None)[1])
+
+    def test_floor_at_its_edges(self):
+        # A Mac a little above its floor runs a step, and so does one at it.
+        df = self.top / "df-bin/df"
+        df.parent.mkdir(mode=0o755)
+        text, n = re.subn(r"(?m)^PATH=.*$", f"PATH={df.parent}:/usr/bin:/bin:/usr/sbin:/sbin", self.run_copy.read_text())
+        self.assertEqual(n, 1)
+        self.run_copy.write_text(text)
+        self.put("floor-gb", "23\n")
+        for free, gb, runs in EDGES:
+            with self.subTest(free=free):
+                df.write_text(DF % free)
+                df.chmod(0o755)
+                rc, out = self.ask("versions")
+                self.assertEqual("versions-ran" in out, runs, out)
+                self.assertEqual(rc, 0 if runs else 75, out)
+                self.assertIn(f", {gb} GB free (floor 23)\n" if runs else f"mac-run: refused: {gb} GB free on {self.top}, below the floor of 23 GB; no step run\n", out)
 
     def test_floor_the_undo_runs_below_it_and_says_so(self):
         """Tony, 12 Dec 21:52: the undo is exempt from the floor."""
@@ -1834,7 +1859,7 @@ BRIDGE_RESULT = HERE / "steps/g2a-bridge-result"
 BRIDGE_COMMIT = "1" * 40
 
 
-def bridge_bundle(d, commit=BRIDGE_COMMIT, facts_rc=0, tests="pass", leave=None, run=""):
+def bridge_bundle(d, commit=BRIDGE_COMMIT, facts_rc=0, tests="pass", leave=None, run="", facts=None):
     """A stand-in artifact: the zip GitHub serves, holding bridge-mac.tar,
     whose files say what they were given. Returns (zip path, size, sha256)."""
     import hashlib
@@ -1848,6 +1873,7 @@ def bridge_bundle(d, commit=BRIDGE_COMMIT, facts_rc=0, tests="pass", leave=None,
     for n in ("derm", "derm-daemon"):
         (src / "bin" / n).write_text("#!/bin/sh\nexit 0\n")
     (src / "bin/bridge-facts").write_text(
+        f"#!/bin/sh\ncat <<'EOF'\n{facts}EOF\n" if facts else
         f'#!/bin/sh\necho "facts: args $*"\necho "facts: exit {facts_rc}"\nexit {facts_rc}\n'
     )
     fail = "1" if tests == "fail" else "0"
@@ -2249,6 +2275,34 @@ class Bridge(unittest.TestCase):
         self.assertIn("MANIFEST does not name the pin's commit", self.result.read_text())
         self.assertFalse(Path(self.d, "tests-ran").exists())
 
+    # What bridge-facts said on a Mac with SIP on (macOS 27.2.1).
+    FACTS = """\
+facts: L1 peercred rc=0 uid=4294967294
+facts: L1 peerpid rc=0 pid=17721
+facts: L1 token rc=0 pid=17721 version=673680 again rc=0 pid=17721 version=673680
+facts: L2 kern.proc.pid rc=0 ppid=17720
+facts: pass: the listener read all four
+facts: pass: L1: LOCAL_PEERCRED gives the connector's uid
+facts: pass: L1: LOCAL_PEERPID gives the connector's pid
+facts: pass: L1: LOCAL_PEERTOKEN gives the connector's pid (word 5; derm reads word 7 as its pid version)
+facts: pass: L1: LOCAL_PEERTOKEN gives the same pair after the walk
+facts: pass: L2: kern.proc.pid gives another user's process's parent, without root
+facts: connector 17721 (uid 4294967294), its parent 17720
+facts: exit 0
+"""
+
+    def test_n3_the_facts_as_a_mac_with_sip_on_gave_them_let_the_tests_run(self):
+        z, size, sha = bridge_bundle(self.d, facts=self.FACTS)
+        self.write_pin(size, sha)
+        rc, out = self.run_step(FAKE_ZIP=z)
+        res = self.result.read_text()
+        self.assertEqual(rc, 0, res)
+        self.assertIn("\n== N3: the kernel facts the bridge's placement rests on\n%s== tests 6 to 12 " % self.FACTS, res)
+        # The words are the program's: every check it has, and each passed.
+        checks = re.findall(r'(?m)^\tCHECK\(.*, "(.*)"\);$', (HERE.parent / "ci/bridge_facts.c").read_text())
+        self.assertEqual(checks, re.findall(r"(?m)^facts: pass: (.*)$", self.FACTS))
+        self.assertEqual(len(checks), 6)
+
     def test_n3_no_test_runs_when_the_kernel_facts_are_not_as_the_bridge_needs(self):
         z, size, sha = bridge_bundle(self.d, facts_rc=1)
         self.write_pin(size, sha)
@@ -2365,6 +2419,27 @@ class Bridge(unittest.TestCase):
         text = BRIDGE.read_text()
         self.assertNotRegex(text, r'>\s*"?\$AT/|rm [^\n]*\$DERM_SSHD|sed -i')
 
+    def test_m1_5_while_derms_undo_is_there_nothing_of_it_goes_by_hand(self):
+        """G2a line 2's order: an undo that stops keeps itself, derm's root copy
+        and the registry, and names the command that finishes."""
+        undo = self.derm[0] / "agent-user/uninstall.sh"
+        run = (
+            f'mkdir -p "{undo.parent}" && : >"{undo}"\n'
+            f'printf "derm-cim15\\n" >>"{self.at}/cron.deny"\n'
+            f'echo "  note: the undo: uninstall.sh: once that is mended this finishes: sudo {undo} --account cim15"\n'
+        )
+        z, size, sha = bridge_bundle(self.d, run=run)
+        self.write_pin(size, sha)
+        rc, out = self.run_step(FAKE_ZIP=z)
+        res = self.result.read_text()
+        self.assertEqual(rc, 1, res)
+        self.assertIn(f"\nLEFT (M1-5, by derm's own undo; the step does not touch it): derm-cim15 in {self.at}/cron.deny\n", res)
+        self.assertIn("\nLEFT: derm and its undo, so take nothing of it out by hand: mend what the undo names above, then run the command it gives\n", res)
+        self.assertNotIn("takes these out by hand", res)
+        self.assertIn(f"this finishes: sudo {undo} --account cim15\n", res)
+        self.assertTrue(undo.exists())
+        self.assertEqual((self.at / "cron.deny").read_text(), "Guest\nderm-cim15\n")
+
     def test_m1_5_anything_else_left_is_not_touched_and_fails(self):
         run = (
             f'printf "DenyGroups derm-agents\\nMatch all\\n" >"{self.dropin}"\n'
@@ -2414,6 +2489,26 @@ class Bridge(unittest.TestCase):
         self.assertIn("  note: install: " + "x" * (400 - len("  note: install: ")) + "\n", res)
         self.assertNotIn("x" * 400, res)
 
+    def test_tests_that_stop_early_have_their_counts_in_the_record(self):
+        """As bridge-mac.sh ends when its daemon does not start
+        (test_by_hand.py, BridgeStops, which runs the script itself)."""
+        run = (
+            'echo "  pass: a real install with SUDO_USER none refuses before any change (line 6)"\n'
+            'echo "  FAIL: no daemon: derm-daemon: no socket"\n'
+            'echo "  FAIL: the script stopped here: no check after this one ran"\n'
+            'echo; echo "bridge-mac: 3 passed, 2 failed"; exit 1\n'
+        )
+        z, size, sha = bridge_bundle(self.d, run=run)
+        self.write_pin(size, sha)
+        rc, out = self.run_step(FAKE_ZIP=z)
+        res = self.result.read_text()
+        self.assertEqual(rc, 1, res)
+        self.assertIn("\n  FAIL: the script stopped here: no check after this one ran\nbridge-mac: 3 passed, 2 failed\ntests: exit 1\n", res)
+        self.assertEqual(
+            res.splitlines()[-1],
+            "g2a-bridge: end: FAIL (tests 6 to 12: FAIL, 3 passed, 2 failed, exit 1; inventory: equal)",
+        )
+
     def limits(self, limit, grace):
         text = self.step.read_text()
         for name, value in (("TEST_LIMIT", limit), ("GRACE", grace)):
@@ -2425,7 +2520,8 @@ class Bridge(unittest.TestCase):
         """Review L1: at TEST_LIMIT the tests were killed by SIGKILL, so
         bridge-mac.sh's EXIT trap (both accounts' uninstall.sh) never ran and
         the whole install stayed. Now TERM goes to the tests' group first,
-        the trap runs within GRACE, and only then KILL."""
+        the trap runs within GRACE, and only then KILL. (Changed test,
+        recorded: tests that give no counts read "? passed, ? failed".)"""
         mark = Path(self.d, "undo-ran")
         run = f'trap \'echo undo-ran >>"{mark}"\' EXIT\nsleep 30\n'
         z, size, sha = bridge_bundle(self.d, run=run)
@@ -2437,7 +2533,8 @@ class Bridge(unittest.TestCase):
         self.assertEqual(mark.read_text(), "undo-ran\n", res)
         self.assertIn("TIMED OUT after 2s: TERM sent", res)
         self.assertNotIn("KILL sent", res)
-        self.assertIn("tests 6 to 12: FAIL, ? passed, ? failed, exit 124", res)
+        self.assertIn("\ntests 6 to 12: FAIL, they ended with no count of their checks, exit 124\n", res)
+        self.assertNotIn("?", res.splitlines()[-1])
 
     def test_l1_tests_that_outlive_term_by_the_grace_get_kill(self):
         mark = Path(self.d, "undo-ran")
@@ -2694,6 +2791,24 @@ class Bridge(unittest.TestCase):
         self.assertIn(f"refused: {floor} is not root's alone", out)
         self.assertFalse(self.audit.exists(), "a session was opened")
         self.nothing_happened()
+
+    def test_d_by_hand_the_floor_at_its_edges(self):
+        self.by_hand(floor="23")
+        df = self.bin / "df"
+        for free, gb, goes_on in EDGES:
+            with self.subTest(free=free):
+                df.write_text(DF % free)
+                df.chmod(0o755)
+                # No artifact: a step that goes on stops at its fetch.
+                self.write_pin(10, "a" * 64)
+                rc, out = self.run_step(FAKE_AUID="501")
+                if goes_on:
+                    self.assertIn(f"started by hand (audit user 501), {gb} GB free (floor 23); ", out)
+                    self.assertIn("the artifact could not be fetched", self.result.read_text())
+                else:
+                    self.assertEqual(rc, 64, out)
+                    self.assertIn(f"refused: {gb} GB free on {self.d}, below the floor of 23 GB; nothing fetched, installed or changed", out)
+                self.result.unlink(missing_ok=True)
 
     def test_d_the_session_can_only_be_derm_runners_and_only_this_step_opens_one(self):
         text = BRIDGE.read_text()

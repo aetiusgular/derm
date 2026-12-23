@@ -166,6 +166,34 @@ class RunByHand(Session, test_g2b_mac.Run):
 
 @alone
 @unittest.skipUnless(sys.platform.startswith("linux"), "the by-hand job runs the script itself on macOS")
+class BridgeStops(Session, test_g2b_mac.Run):
+    """bridge-mac.sh with a daemon that does not start, as on the Mac's first
+    run by hand: what the step reads of it then."""
+
+    def setUp(self):
+        super().setUp()
+        # As install.sh: only through sudo, as a person who is one.
+        install = self.d / "b/packaging/macos/agent-user/install.sh"
+        head, rest = install.read_text().split("\n", 1)
+        install.write_text(head + '\n[ "${SUDO_USER:-root}" != root ] && id -u "$SUDO_USER" >/dev/null || { echo "install.sh: run through sudo as the person"; exit 1; }\n' + rest)
+        self.write("b/bin/derm-daemon", "#!/bin/sh\necho 'derm-daemon: no socket' >&2\nexit 1\n")
+
+    def test_a_daemon_that_does_not_start_is_counted_and_undone(self):
+        code, out = self.sh("bridge-mac.sh", SUDO_USER="derm-runner")
+        self.assertEqual(code, 1, out)
+        lines = out.splitlines()
+        passed = [x for x in lines if x.startswith("  pass: ")]
+        self.assertEqual(len(passed), 3, out)
+        # The stop is a failed check of its own, and the counts come once, before the undo.
+        at = lines.index("  FAIL: no daemon: derm-daemon: no socket")
+        self.assertEqual(lines[at:at + 4], [lines[at], "  FAIL: the script stopped here: no check after this one ran", "", "bridge-mac: 3 passed, 2 failed"])
+        self.assertEqual(out.count("bridge-mac: "), 1)
+        self.assertEqual(self.undone(), ["cim15 as derm-runner"])
+        self.assertFalse(self.installed() or (self.d / "private/tmp/derm-m15").is_symlink())
+
+
+@alone
+@unittest.skipUnless(sys.platform.startswith("linux"), "the by-hand job runs the script itself on macOS")
 class TurnsByHand(Session, test_g2b_turns.Turns):
     """turns.sh, whole."""
 

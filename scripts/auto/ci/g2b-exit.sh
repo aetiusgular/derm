@@ -276,7 +276,7 @@ way_out() {
 			right "derm's undo took derm-$slug back out"
 		else
 			wrong "derm's undo of derm-$slug did not finish"
-			notes_of "derm-$slug's undo" "$S/undo.out" 8
+			notes_of "derm-$slug's undo" "$S/undo.out"
 		fi
 	done
 	# Its fixed name. Root's alone, or it is not the run's and is named below.
