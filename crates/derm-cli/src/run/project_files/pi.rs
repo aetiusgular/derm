@@ -15,11 +15,7 @@ use crate::watch::status::Env;
 const DERM_PI: &str = "@aetiusgular/derm-pi";
 
 pub(super) fn taken(env: &Env) -> Option<Taken> {
-    let yours = matches!(
-        check("pi", env),
-        Registered::Yes(_) | Registered::YesNote(_)
-    );
-    if !yours {
+    if let Registered::No(_) = check("pi", env) {
         return None;
     }
     let dir = env.cwd.as_deref()?.join(".pi");
@@ -65,6 +61,44 @@ pub(crate) fn entry<'a>(
         (package.json.get("name")?.as_str()? == DERM_PI)
             .then(|| (e, format!("{} (from {source})", path.display())))
     })
+}
+
+/// Whether Pi loads derm's gate by the entry `e`, which may say what Pi takes of the
+/// package (Pi 1.6.0, `applyPackageFilter`; run). `None`: derm cannot tell.
+pub(crate) fn loads_the_gate(e: &Value) -> Option<bool> {
+    const GATE: &str = "extensions/gate.ts";
+    let all = e.get("autoload") != Some(&Value::Bool(false));
+    let Some(names) = e.get("extensions") else {
+        return Some(all);
+    };
+    let names: Option<Vec<&str>> = names.as_array()?.iter().map(Value::as_str).collect();
+    let names = names.filter(|_| all)?;
+    let out = |n: &&str| {
+        n.strip_prefix('-')
+            .is_some_and(|n| n.strip_prefix("./").unwrap_or(n) == GATE)
+    };
+    if names.is_empty() || names.iter().any(out) {
+        return Some(false);
+    }
+    // derm reads paths in the package here, and no patterns.
+    let is_path = |n: &&str| {
+        let n = n.trim_start_matches(['-', '+', '!']);
+        !n.starts_with(['/', '.', '~']) && !n.contains(['*', '?', '[', '{', '(', '\\'])
+    };
+    if !names.iter().all(is_path) {
+        return None;
+    }
+    if names.contains(&"+extensions/gate.ts") {
+        return Some(true);
+    }
+    let is_gate = |n: &str| n == GATE || n == "gate.ts";
+    let mut wanted = names
+        .iter()
+        .filter(|n| !n.starts_with(['-', '+', '!']))
+        .peekable();
+    let wanted = wanted.peek().is_none() || wanted.any(|n| is_gate(n));
+    let mut excluded = names.iter().filter_map(|n| n.strip_prefix('!'));
+    Some(wanted && !excluded.any(is_gate))
 }
 
 /// The path of a `file://` address, whose rest is `url`, as a program reads one.

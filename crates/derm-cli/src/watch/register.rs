@@ -875,6 +875,7 @@ fn codex(env: &Env, home: &Path) -> Registered {
 }
 
 fn pi(env: &Env, home: &Path) -> Registered {
+    use crate::run::project_files::pi;
     let agent = env
         .var("PI_CODING_AGENT_DIR")
         .map(|d| tilde(d, home))
@@ -890,8 +891,17 @@ fn pi(env: &Env, home: &Path) -> Registered {
         }
         Err(e) => return Registered::Unknown(e),
     };
-    if let Some((_, shown)) = crate::run::project_files::pi::entry(&v, &agent, home) {
-        return Registered::Yes(format!("{shown} in {}", settings.display()));
+    if let Some((entry, shown)) = pi::entry(&v, &agent, home) {
+        let shown = format!("{shown} in {}", settings.display());
+        return match pi::loads_the_gate(entry) {
+            Some(true) => Registered::Yes(shown),
+            Some(false) => Registered::No(format!(
+                "{shown}: that entry leaves out extensions/gate.ts, which is derm's gate"
+            )),
+            None => Registered::Unknown(format!(
+                "{shown}: that entry takes some files of the package, and derm cannot tell if extensions/gate.ts is one"
+            )),
+        };
     }
     Registered::No(format!(
         "no derm-pi in packages of {}: pi install <folder>/packages/derm-pi, from the release's source archive or a clone (docs/install/agents.md)",
