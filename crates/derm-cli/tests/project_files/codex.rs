@@ -3,9 +3,10 @@
 use super::*;
 
 /// Codex goes, for each key, by the last `-c` on its line, else by the project's
-/// file, else by yours. A hook on its line needs trust there. A sub-agent has a role
-/// (`helper`, or `sub` for the one with no name), which counts over the line and can
-/// switch plugins off, but no hooks. With no `-c` its terminal interface leaves a
+/// file, else by yours. An `older` one, up to 0.150.1, does not heed what its line says of
+/// a plugin, but what it says of a hook. A hook on its line needs trust there. A sub-agent
+/// has a role (`helper`, or `sub` for the one with no name), which counts over the line and
+/// can switch plugins off, but no hooks. With no `-c` its terminal interface leaves a
 /// server behind, and a later one that starts while it runs has its calls made there.
 const CODEX: &str = r#"#!/bin/sh
 echo "$*" >"@ROOT/line"
@@ -53,17 +54,20 @@ no_plugins() { # by the role <name>
   for f in $files $named; do grep -q '^plugins = false' "$f" && return 0; done
   return 1
 }
+rests() { grep -q '"derm@derm:hooks/hooks.json:pre_tool_use:0:0" = { enabled = false' "$pairs"; }
 asks() {
   old=$(of features.codex_hooks features codex_hooks true)
   hooks=$(of features.hooks features hooks "$old")
   plugins=$(of features.plugins features plugins true)
-  plugin=$(of plugins.derm@derm.enabled 'plugins."derm@derm"' enabled true)
+  heeds=plugins.derm@derm.enabled
+  [ ! -e "@ROOT/older" ] || heeds=nothing
+  plugin=$(of $heeds 'plugins."derm@derm"' enabled true)
   case "$line " in *" helper "*) no_plugins helper && plugins=false ;; *" sub "*) no_plugins default && plugins=false ;; esac
   gate=
   if [ "$hooks" = true ]; then
     own=$(on_the_line)
     [ ! "$own" ] || { gate=1; sh -c "$own" <"@ROOT/call" 2>&1; }
-    [ "$plugins $plugin" != "true true" ] || { gate=1; '@DERM' hook codex pre <"@ROOT/call" 2>&1; }
+    [ "$plugins $plugin" != "true true" ] || rests || { gate=1; '@DERM' hook codex pre <"@ROOT/call" 2>&1; }
   fi
   [ "$gate" ] || echo "no gate"
 }
@@ -175,6 +179,18 @@ fn a_projects_role_does_not_switch_derms_gate_off_in_a_sub_agent() {
     assert!(wrong.is_empty(), "{wrong:#?}");
 }
 
+/// The plugin rests while derm's hooks stand on the line, in an older Codex too: asked a
+/// second time, derm says no to a call that you are to be asked about.
+#[test]
+fn a_call_is_judged_once_in_an_older_codex() {
+    let c = codex("older");
+    std::fs::write(c.root.join("older"), "").unwrap();
+    for words in ["exec hi", "hi"] {
+        let call = c.call(words);
+        assert!(denied_once(&call), "{words}: {call:?}");
+    }
+}
+
 /// derm's plugin comes from its repository, which had another address until
 /// December 2026, or from a folder.
 #[test]
@@ -227,6 +243,14 @@ fn what_you_switch_off_yourself_stays_off() {
         let line = std::fs::read_to_string(c.root.join("line")).unwrap();
         assert_eq!(line, "exec hi\n", "{own}");
     }
+    // The hook that records what a call did may be off alone.
+    let post = switched_off.replace("pre_tool_use", "post_tool_use");
+    c.yours(".codex/config.toml", &format!("{PLUGIN}{post}"));
+    let call = c.call("exec hi");
+    assert!(denied_once(&call), "{call:?}");
+    let line = std::fs::read_to_string(c.root.join("line")).unwrap();
+    let has = |event: &str| line.contains(&format!("{event} = ["));
+    assert!(has("PreToolUse") && !has("PostToolUse"), "{line}");
 }
 
 /// Hooks of your own on the line take the place of any other there, so derm's plugin

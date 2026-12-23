@@ -85,7 +85,8 @@ fn a_project_does_not_leave_derms_gate_out() {
     ])
     .map(|settings| settings.to_string())
     .collect();
-    texts.push("{\"packages\":".into());
+    let half = "{\"packages\":";
+    texts.push(half.into());
     let mut wrong = Vec::new();
     for text in texts {
         let file = c.brings(".pi/settings.json", &text);
@@ -96,7 +97,10 @@ fn a_project_does_not_leave_derms_gate_out() {
         assert_eq!(line(&c), names(&c, &["gate.ts", "emitter.ts"]) + "-p hi\n");
         let said = c.derm("", "-p hi").output().unwrap().stderr;
         let said = String::from_utf8(said).unwrap();
-        let says = format!("{} names packages or extensions", file.display());
+        let says = match text == half {
+            true => format!("derm cannot read {}, so", file.display()),
+            false => format!("{} names packages or extensions, so", file.display()),
+        };
         assert!(said.contains(&says), "{said}");
     }
     assert!(wrong.is_empty(), "{wrong:#?}");
