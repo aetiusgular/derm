@@ -861,7 +861,8 @@ undo_block() {
 	echo "$I" >>"$CRONDENY"; echo "$I" >>"$ATDENY"; echo "DenyGroups $DG" >"$SSHDROP"
 	out="$(sh "$pkg/uninstall.sh" --account "$ISLUG" --yes </dev/null 2>&1)"; code=$?
 	printf '%s\n' "$out" | sed -n 's/^ *\(sudo .*\)$/\1/p' >"$S/way-out.sh"
-	[ "$code" = 1 ] && [ "$(grep -c . "$S/way-out.sh")" = 3 ] && ok "derm's folders gone, two lines and the SSH file left: the undo prints three commands" || bad "derm's folders gone, two lines and the SSH file left: exit $code: $(printf '%s' "$out" | tail -8 | tr '\n' ';' | cut -c1-900)"
+	# launchctl and pfctl have nothing of derm's to show here, and that is an answer.
+	[ "$code" = 1 ] && [ "$(grep -c . "$S/way-out.sh")" = 3 ] && ! printf '%s\n' "$out" | grep 'could not be' && ok "derm's folders gone, two lines and the SSH file left: the undo prints three commands" || bad "derm's folders gone, two lines and the SSH file left: exit $code: $(printf '%s' "$out" | tail -8 | tr '\n' ';' | cut -c1-900)"
 	sh "$S/way-out.sh" 2>&1 | sed 's/^/    /'
 	undo_compare "those commands, run" "$before"
 	undo_mend
