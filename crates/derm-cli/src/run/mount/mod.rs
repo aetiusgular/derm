@@ -38,8 +38,12 @@
 //!   write right to: its entries (`bash`, Claude Code's `prefix`, and in a
 //!   Codex chat `sh`, `zsh`, `pwsh`, `powershell` and `cmd`, each a script
 //!   whose interpreter is derm, F-2), its spec, and a marker, each a
-//!   read-only bind of data the helper wrote (`--ro-bind-data`); in a Codex
-//!   chat the tool `sh` also covers `/bin/sh`'s real file;
+//!   read-only bind of data the helper wrote (`--ro-bind-data`); the tool
+//!   `bash` also covers bash's own file ([`BASH`]), in a Codex chat the tool
+//!   `sh` `/bin/sh`'s;
+//! - with the tool shell, the account's home and its `projects/` read-only,
+//!   but for what the chat writes: Landlock covers no change of a mode, an
+//!   owner or a time, and the tool shell's folder stands on these;
 //! - in a Codex chat with the tool shell, the `.codex` of each folder on
 //!   Codex's folder chain that its commands could write in, read-only for
 //!   the chat's life, each such folder bound on itself so it cannot be
@@ -86,6 +90,17 @@ pub(crate) const TOOL_DIR: &str = ".derm-tool";
 /// The marker the tool shell probes: readable in the chat's domain, not in
 /// a tool command's, so a tool shell inside one adds no second layer.
 pub(crate) const MARKER: &str = "outer";
+/// The tool shell's own `bash` entry, which a tool command may read: beside
+/// it the marker says something ([`marker_says`]).
+pub(crate) const SHELL_ENTRY: &str = "bash";
+/// bash by its system path (`/usr/bin/bash` names the same file). In a layer
+/// with the tool shell that file is the tool `bash`: an agent that does not
+/// find the shell derm names looks there (read and run: Pi 1.6.0's
+/// `getShellConfig` with no `shellPath`; Codex 0.167.2 after `which`; Claude
+/// Code 2.1.322 and 2.1.357 when `SHELL` does not start).
+pub(crate) const BASH: &str = "/bin/bash";
+/// Where the tool folder holds bash's own file, which the entries start.
+pub(crate) const REAL_BASH: &str = "real/bash";
 /// P2B-2: Claude Code's `CLAUDE_CODE_SHELL_PREFIX`, one program that takes
 /// one command string. Claude Code 2.1.322 runs a stdio MCP server as the
 /// whole prefix with the server's quoted command line as its one argument
@@ -153,6 +168,12 @@ pub(crate) struct Layer {
     /// G4: what that file's hook reads in the tool folder ([`GATE_FILE`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub gate: Option<LayerChat>,
+    /// What the chat writes in the account's home outside `projects/` (its
+    /// sign-in store, a Pi chat's agent folder), by real path: bound back
+    /// writable over the read-only home ([`Layer::home`]). [`run`] sets it
+    /// from the chat's own write rights.
+    #[serde(skip)]
+    pub writes: Vec<String>,
 }
 
 /// G4: in the tool folder, the [`LayerChat`] of a chat that a program drives.
@@ -192,6 +213,13 @@ impl Layer {
         (!self.tool_hides.is_empty()).then(|| format!("{}/{TOOL_DIR}", p.trim_end_matches('/')))
     }
 
+    /// The account's home, by its real path, in a layer with the tool shell.
+    fn home(&self) -> Option<String> {
+        self.tool_dir()?;
+        let home = std::path::Path::new(self.projects.as_ref()?).parent()?;
+        Some(real(&home.to_string_lossy()))
+    }
+
     /// F-2 (a′): the layer of a Codex chat, whose model picks the shell of
     /// each `exec_command` call. Only with a tool shell.
     pub(crate) fn for_codex(mut self) -> Layer {
@@ -215,6 +243,11 @@ impl Layer {
         }
         v
     }
+}
+
+/// `p` made real, or as written when it is not there.
+fn real(p: &str) -> String {
+    std::fs::canonicalize(p).map_or(p.to_string(), |r| r.to_string_lossy().into_owned())
 }
 
 /// F-2: the shell names Codex 0.167.2 resolves by `which` on its `PATH`
@@ -329,6 +362,7 @@ pub(crate) fn project_layer(bwrap: &str, p: &ProjectLayer) -> Layer {
         config_dirs: Vec::new(),
         policy: None,
         gate: None,
+        writes: Vec::new(),
     }
 }
 
@@ -396,6 +430,7 @@ pub(crate) fn stages(spec: &Spec, layer: &Layer) -> Result<Stages, String> {
             for (n, _) in layer.entry_names() {
                 t.exec.push(format!("{dir}/{n}"));
             }
+            t.exec.push(format!("{dir}/{REAL_BASH}"));
             // G4: Codex runs derm's hook through the tool shell.
             if layer.gate.is_some() {
                 t.read.push(format!("{dir}/{GATE_FILE}"));
@@ -897,10 +932,16 @@ pub(crate) fn argv(layer: &Layer, data: &[(i32, String)], info: Option<i32>) -> 
         .project
         .as_deref()
         .filter(|_| layer.projects.is_some())
-        .map(|p| {
-            std::fs::canonicalize(p).map_or(p.to_string(), |r| r.to_string_lossy().into_owned())
-        });
+        .map(real);
     let own = own.as_deref();
+    // Before anything mounts inside it: the account's home read-only, then
+    // what the chat writes there, each on itself.
+    if let Some(home) = layer.home() {
+        a.extend(["--ro-bind".into(), home.clone(), home]);
+        for w in &layer.writes {
+            a.extend(["--bind".into(), w.clone(), w.clone()]);
+        }
+    }
     a.extend(config_args(&layer.config_dirs, own, false));
     if layer.dev {
         a.extend(["--dev".into(), "/dev".into()]);
@@ -955,6 +996,12 @@ pub(crate) fn argv(layer: &Layer, data: &[(i32, String)], info: Option<i32>) -> 
                     dest.clone(),
                 ]);
             }
+            // bash's own file, taken from outside the layer, for the entries;
+            // then the tmpfs this folder is in, read-only: the project bound
+            // back in it is a mount of its own and stays writable.
+            let bash = format!("{dir}/{REAL_BASH}");
+            a.extend(["--ro-bind".into(), real(BASH), bash]);
+            a.extend(["--remount-ro".into(), all.clone()]);
         }
     }
     // Covers go last, after the project is bound back, so one inside the
@@ -1163,6 +1210,15 @@ pub(crate) fn run(spec: &Spec, layer: &Layer, argv: &[String], extra: &[(String,
         Ok(s) => s,
         Err(e) => return fail(e),
     };
+    if let (Some(home), Some(all)) = (layer.home(), &layer.projects) {
+        let under = |p: &str, d: &str| p.strip_prefix(d).is_some_and(|r| r.starts_with('/'));
+        let all = real(all);
+        let there = |p: &str| std::path::Path::new(p).exists();
+        layer.writes = stages.inner.write.clone();
+        layer
+            .writes
+            .retain(|w| under(w, &home) && *w != all && !under(w, &all) && there(w));
+    }
     // The tool shell's files, as data bubblewrap binds read-only.
     let mut held: Vec<std::fs::File> = Vec::new();
     let mut data: Vec<(i32, String)> = Vec::new();
@@ -1181,7 +1237,10 @@ pub(crate) fn run(spec: &Spec, layer: &Layer, argv: &[String], extra: &[(String,
             Ok(c) => c,
             Err(why) => return fail(why),
         };
-        for (dest, bytes) in layer_files(&layer, &derm, &dir, json, &covers) {
+        let mut files = layer_files(&layer, &derm, &dir, json, &covers);
+        let bash = entry_script(&derm, &dir, Role::Shell).into_bytes();
+        files.push((real(BASH), bash));
+        for (dest, bytes) in files {
             let n = dest.rsplit('/').next().unwrap_or("entry").to_string();
             match memfd(&n, &bytes) {
                 Ok(f) => {
@@ -1416,15 +1475,41 @@ fn exit_as(status: std::process::ExitStatus) -> u8 {
 
 /// Review P2R-11: what opening the marker says. Opened: the chat's own
 /// domain (add the tool domain). Refused with EACCES, which is how Landlock
-/// refuses an open: already in a tool domain. Anything else (EMFILE, ENOMEM,
-/// a missing marker) says neither, and the tool shell stops rather than run
-/// the shell with the store in reach.
-pub(crate) fn marker_says(r: std::io::Result<()>) -> Result<bool, String> {
-    match r {
+/// refuses an open, while `beside`, a file of the same folder that a tool
+/// command may read, opens: already in a tool domain. Anything else (EMFILE,
+/// ENOMEM, a missing marker, a folder that lets nobody in) says neither, and
+/// the tool shell stops rather than run the shell with the store in reach.
+pub(crate) fn marker_says(
+    marker: std::io::Result<()>,
+    beside: impl FnOnce() -> std::io::Result<()>,
+) -> Result<bool, String> {
+    match marker {
         Ok(()) => Ok(true),
-        Err(e) if e.raw_os_error() == Some(libc::EACCES) => Ok(false),
+        Err(e) if e.raw_os_error() == Some(libc::EACCES) => {
+            beside().map(|()| false).map_err(|e| e.to_string())
+        }
         Err(e) => Err(e.to_string()),
     }
+}
+
+/// `name` in the folder open as `dir`, or `name` as a path of its own with
+/// no `dir`, with no link followed at its last part.
+fn open_at(
+    dir: Option<&std::fs::File>,
+    name: &std::path::Path,
+    flags: i32,
+) -> std::io::Result<std::fs::File> {
+    use std::os::fd::{AsRawFd, FromRawFd};
+    use std::os::unix::ffi::OsStrExt;
+    let c = std::ffi::CString::new(name.as_os_str().as_bytes())?;
+    let at = dir.map_or(libc::AT_FDCWD, |d| d.as_raw_fd());
+    // SAFETY: `c` is a C string that lives across the call.
+    let fd = unsafe { libc::openat(at, c.as_ptr(), flags | libc::O_NOFOLLOW | libc::O_CLOEXEC) };
+    if fd < 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    // SAFETY: a descriptor we just opened and own.
+    Ok(unsafe { std::fs::File::from_raw_fd(fd) })
 }
 
 /// Reads the tool spec the layer bound read-only, adds its domain unless
@@ -1447,36 +1532,38 @@ fn into_tool_domain_and_exec(
     args: &[std::ffi::OsString],
 ) -> u8 {
     use std::os::unix::process::CommandExt;
-    let shown = prog.to_string_lossy();
-    let marker = path.with_file_name(MARKER);
-    let outer = match marker_says(std::fs::File::open(&marker).map(drop)) {
-        Ok(o) => o,
-        Err(why) => {
-            eprintln!(
-                "derm {} --tool: {}: {why}; not starting {shown}",
-                landlock::SUBCOMMAND,
-                marker.display()
-            );
-            return 126;
-        }
+    let shown = arg0.map_or_else(|| prog.to_string_lossy(), std::borrow::Cow::from);
+    let stop = |why: String| {
+        eprintln!(
+            "derm {} --tool: {why}; not starting {shown}",
+            landlock::SUBCOMMAND
+        );
+        126u8
     };
-    if outer {
-        let spec = match read_spec(path) {
-            Ok(s) => s,
-            Err(why) => {
-                eprintln!(
-                    "derm {} --tool: {why}; not starting {shown}",
-                    landlock::SUBCOMMAND
-                );
-                return 126;
+    // The folder is opened once, and the marker, the file beside it and the
+    // spec are all read in that one.
+    let at = path.parent().unwrap_or(std::path::Path::new("/"));
+    let dir = match open_at(None, at, libc::O_PATH | libc::O_DIRECTORY) {
+        Ok(d) => d,
+        Err(e) => return stop(format!("{}: {e}", at.display())),
+    };
+    let open = |n: &std::ffi::OsStr| open_at(Some(&dir), n.as_ref(), libc::O_RDONLY);
+    let marker = open(MARKER.as_ref()).map(drop);
+    match marker_says(marker, || open(SHELL_ENTRY.as_ref()).map(drop)) {
+        Err(why) => return stop(format!("{}: {why}", at.join(MARKER).display())),
+        Ok(false) => {}
+        Ok(true) => {
+            let spec = path
+                .file_name()
+                .map(open)
+                .unwrap_or_else(|| Err(std::io::ErrorKind::InvalidInput.into()));
+            let spec = spec.map_err(|e| format!("{}: {e}", path.display()));
+            let applied = spec
+                .and_then(|f| read_spec(f, path))
+                .and_then(|s| landlock::apply(&s));
+            if let Err(why) = applied {
+                return stop(why);
             }
-        };
-        if let Err(why) = landlock::apply(&spec) {
-            eprintln!(
-                "derm {} --tool: {why}; not starting {shown}",
-                landlock::SUBCOMMAND
-            );
-            return 126;
         }
     }
     let mut cmd = std::process::Command::new(prog);
@@ -1510,6 +1597,14 @@ pub(crate) fn entry_main(args: &[std::ffi::OsString]) -> u8 {
         .unwrap_or_default();
     let caller = args.get(2..).unwrap_or(&[]);
     let spec = std::path::Path::new(dir).join("tool.json");
+    let own = std::path::Path::new(dir).join(REAL_BASH);
+    let bash = |name: &str, args: &[std::ffi::OsString]| {
+        into_tool_domain_and_exec(&spec, own.as_ref(), Some(name), args)
+    };
+    if is_the_agent() {
+        eprintln!("derm: this chat's agent starts as a shell script, by {entry}, and in an account chat a shell runs where the account's sign-in cannot be read; install the agent as its own program, not behind a script; not starting it");
+        return 126;
+    }
     match role {
         Role::Refuse => {
             let name = entry.rsplit('/').next().unwrap_or(&entry);
@@ -1525,7 +1620,7 @@ pub(crate) fn entry_main(args: &[std::ffi::OsString]) -> u8 {
                 return 2;
             }
             let rest = [std::ffi::OsString::from("-c"), caller[0].clone()];
-            into_tool_domain_and_exec(&spec, "/bin/bash".as_ref(), None, &rest)
+            bash(BASH, &rest)
         }
         Role::Hook => {
             let flag = caller.first().and_then(|f| f.to_str());
@@ -1541,11 +1636,22 @@ pub(crate) fn entry_main(args: &[std::ffi::OsString]) -> u8 {
             }
             let rest = ["--noprofile", "--norc", "-c"].map(std::ffi::OsString::from);
             let rest = [&rest[..], std::slice::from_ref(line)].concat();
-            into_tool_domain_and_exec(&spec, "/bin/bash".as_ref(), None, &rest)
+            bash(BASH, &rest)
         }
-        Role::Shell => into_tool_domain_and_exec(&spec, "/bin/bash".as_ref(), None, caller),
-        Role::Sh => into_tool_domain_and_exec(&spec, "/bin/bash".as_ref(), Some("sh"), caller),
+        // Where `/bin/sh` is bash's own file, it runs as `sh` still.
+        Role::Shell if entry.ends_with("/sh") => bash("sh", caller),
+        Role::Shell => bash(BASH, caller),
+        Role::Sh => bash("sh", caller),
     }
+}
+
+/// Whether this process is the chat's agent itself and not something the
+/// agent started: bubblewrap's own child (`monitor_child`,
+/// `bubblewrap.c:572` at v0.11.1; there is no PID namespace).
+fn is_the_agent() -> bool {
+    // SAFETY: getppid(2) takes nothing and always succeeds.
+    let parent = unsafe { libc::getppid() };
+    std::fs::read_to_string(format!("/proc/{parent}/comm")).is_ok_and(|c| c.trim_end() == "bwrap")
 }
 
 /// What derm's hook shell keeps from bash: the variables that make it run a
@@ -1555,14 +1661,8 @@ fn hook_shell_drops(name: &str) -> bool {
         || name.starts_with("BASH_FUNC_")
 }
 
-fn read_spec(path: &std::path::Path) -> Result<Spec, String> {
+fn read_spec(f: std::fs::File, path: &std::path::Path) -> Result<Spec, String> {
     use std::io::Read;
-    use std::os::unix::fs::OpenOptionsExt;
-    let f = std::fs::OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_NOFOLLOW)
-        .open(path)
-        .map_err(|e| format!("{}: {e}", path.display()))?;
     let m = f.metadata().map_err(|e| e.to_string())?;
     if !m.is_file() || m.len() > 256 * 1024 {
         return Err(format!("{} is not a small regular file", path.display()));

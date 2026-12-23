@@ -386,11 +386,28 @@ fn run_chat(derm: &Derm, spec: &Spec, script: &str) -> Option<(i32, String)> {
     run_chat_as(derm, spec, "/bin/sh", script)
 }
 
+/// bash's own file in the tree's tool folder: a stand-in agent that is bash
+/// starts as this, since the layer covers bash's system path with the tool
+/// shell.
+fn own_bash(t: &Tree) -> String {
+    format!("{}/{TOOL_DIR}/{REAL_BASH}", t.p("acct/projects"))
+}
+
+/// A stand-in agent's bash script, started by [`own_bash`].
+fn by_own_bash(t: &Tree, script: &str) -> String {
+    script.replacen("/bin/bash", &own_bash(t), 1)
+}
+
 /// [`run_chat`] with `shell` as the stand-in harness. F-2: a Codex layer
-/// covers `/bin/sh` with the tool shell, so its harness starts as
-/// `/bin/bash` (`auto_A3_calls.md` Look out for 4).
+/// covers `/bin/sh` with the tool shell, so its harness starts as bash
+/// (`auto_A3_calls.md` Look out for 4), by its own file ([`own_bash`]).
 fn run_chat_as(derm: &Derm, spec: &Spec, shell: &str, script: &str) -> Option<(i32, String)> {
     let mut spec = spec.clone();
+    let tools = spec.mount.as_ref().and_then(Layer::tool_dir);
+    let own = tools.map(|d| format!("{d}/{REAL_BASH}"));
+    let shell = own.as_deref().filter(|_| shell == BASH).unwrap_or(shell);
+    // A shell becomes its last command; the stand-in stays the agent.
+    let script = &format!("{script}\nexit $?");
     if let Some(d) = derm.path.parent() {
         spec.exec.push(d.to_string_lossy().into_owned());
     }
@@ -1349,7 +1366,7 @@ fn rr4_1_a_link_on_the_accounts_path_keeps_the_project_codex_read_only() {
     let script = format!(
         "{}{}echo seen=$(ls -A {sockdir})\n",
         write("toolWrite", &format!("{dir}/bash")),
-        write("chatWrite", "/bin/bash"),
+        write("chatWrite", &own_bash(&t)),
     );
     let (code, out) = run_chat_as(&derm, &spec, "/bin/bash", &script).expect("ran");
     let got = kv(&out);
@@ -1826,10 +1843,14 @@ fn pg_a_sigterm_to_the_helper_reaches_the_harness_inside_the_layer() {
 #[test]
 fn p2r_11_only_eacces_on_the_marker_means_inside_a_tool_domain() {
     let e = |n| Err(std::io::Error::from_raw_os_error(n));
-    assert_eq!(marker_says(Ok(())), Ok(true));
-    assert_eq!(marker_says(e(libc::EACCES)), Ok(false));
+    assert_eq!(marker_says(Ok(()), || Ok(())), Ok(true));
+    assert_eq!(marker_says(e(libc::EACCES), || Ok(())), Ok(false));
     for n in [libc::EMFILE, libc::ENOMEM, libc::ENOENT] {
-        assert!(marker_says(e(n)).is_err(), "{n}");
+        assert!(marker_says(e(n), || Ok(())).is_err(), "{n}");
+    }
+    // Refused with the file beside it refused too: nothing of the domain.
+    for n in [libc::EACCES, libc::EMFILE, libc::ENOENT] {
+        assert!(marker_says(e(libc::EACCES), || e(n)).is_err(), "{n}");
     }
 }
 
@@ -2519,7 +2540,7 @@ fn f1_a_codex_server_from_its_config_runs_in_the_tool_domain_not_the_chats() {
     let codex = format!("{chat_dir}/codex");
     write_exec(
         std::path::Path::new(&codex),
-        CODEX_STAND_IN.as_bytes(),
+        by_own_bash(&t, CODEX_STAND_IN).as_bytes(),
         0o755,
     );
     // The recorded listing, with `st` reading the store and a server whose
@@ -2734,7 +2755,7 @@ fn rr_chat(
     let codex = format!("{chat_dir}/codex");
     write_exec(
         std::path::Path::new(&codex),
-        CODEX_STAND_IN.as_bytes(),
+        by_own_bash(&t, CODEX_STAND_IN).as_bytes(),
         0o755,
     );
     let mut listed: serde_json::Value = serde_json::from_str(include_str!(
@@ -2957,7 +2978,7 @@ fn r7_f1_a_project_codex_trusts_after_the_listing_starts_no_server_unrouted() {
     let (t, cred, chat_dir, spec, argv, envs) = rr_chat(|_| Vec::new(), &[]);
     write_exec(
         std::path::Path::new(&format!("{chat_dir}/codex")),
-        CODEX_TRUST_STAND_IN.as_bytes(),
+        by_own_bash(&t, CODEX_TRUST_STAND_IN).as_bytes(),
         0o755,
     );
     std::fs::create_dir_all(format!("{chat_dir}/.codex")).unwrap();
@@ -3023,7 +3044,7 @@ fn fr1_a_project_shell_policy_cannot_load_code_into_the_tool_entry() {
     let (t, _cred, chat_dir, spec, argv, envs) = rr_chat(|_| Vec::new(), &[]);
     write_exec(
         std::path::Path::new(&format!("{chat_dir}/codex")),
-        CODEX_POLICY_STAND_IN.as_bytes(),
+        by_own_bash(&t, CODEX_POLICY_STAND_IN).as_bytes(),
         0o755,
     );
     let Some(lib) = preload_lib(&chat_dir) else {
@@ -3238,7 +3259,7 @@ fn g4_b2_derms_hook_shell_reads_no_start_up_file() {
     };
     let script = format!(
         "{}; echo ---; {}",
-        run("/bin/bash"),
+        run(&own_bash(&t)),
         run(&format!("{dir}/{HOOK_SHELL}"))
     );
     let (code, out) = run_chat_as(&derm, &spec, "/bin/bash", &script).expect("ran");
@@ -3505,4 +3526,23 @@ fn bash_by_its_system_path_is_derms_entry_too() {
             );
         }
     }
+}
+
+/// An agent installed behind a shell script would run where its sign-in
+/// cannot be read: it does not start, and says why.
+#[test]
+fn an_agent_behind_a_shell_script_does_not_start() {
+    let Some(derm) = ready() else { return };
+    let t = Tree::new();
+    let script = t.base.join("chat").join("agent");
+    write_exec(&script, b"#!/bin/bash\necho started\n", 0o755);
+    t.own();
+    let spec = chat(&t, true);
+    let argv = [script.to_string_lossy().into_owned()];
+    let (code, out, err) = run_helper(&derm, &spec, &argv, &[], &t.p("chat")).expect("ran");
+    assert_eq!((code, out.as_str()), (126, ""), "{err}");
+    assert!(
+        err.contains("starts as a shell script, by /bin/bash"),
+        "{err}"
+    );
 }
