@@ -67,7 +67,10 @@ fn roots_alone(entry: &str, from: &Path, trusted: u32) -> Result<(), (String, St
                 // `name@version` or `@scope/name@version`.
                 let end = spec.char_indices().skip(1).find(|(_, c)| *c == '@');
                 let name = &spec[..end.map_or(spec.len(), |(i, _)| i)];
-                format!("Install it as root (sudo npm install -g --prefix /usr/local {name}), name \"/usr/local/lib/node_modules/{name}\"")
+                // The version root chose, not the latest; and no install script
+                // of a package runs as root on this advice.
+                let spec = crate::agents::quote(spec);
+                format!("Install it as root (sudo npm install -g --ignore-scripts --prefix /usr/local {spec}), name \"/usr/local/lib/node_modules/{name}\"")
             }
             None => "Put a copy where only root can change it, name it by its full path".into(),
         };
@@ -127,8 +130,8 @@ fn roots_alone(entry: &str, from: &Path, trusted: u32) -> Result<(), (String, St
         Some((n, _)) => Err((
             format!("and {n:?}, which it needs, is not in its node_modules"),
             format!(
-                "Install it there as root (sudo npm install --prefix {})",
-                folder.display()
+                "Install it there as root (sudo npm install --ignore-scripts --prefix {})",
+                crate::agents::quote(&folder.to_string_lossy())
             ),
         )),
         None => Ok(()),
