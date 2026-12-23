@@ -140,6 +140,34 @@ s = socket.socket(f); s.settimeout(5); s.connect((sys.argv[1], int(sys.argv[2]))
 		[ "$out" = connected ] && ok "$1: control: outside the profile $A connects to it by $u" || bad "$1: control: by $u: $out"
 	done
 }
+# One row of a chat's log, whole. No line and two lines are no answer.
+row_of() { # $1 the key, $2 the chat's log
+	local n
+	n="$(grep -c "^S $1=" "$2" 2>/dev/null)"
+	if [ "$n" = 1 ]; then grep "^S $1=" "$2" | cut -d= -f2-; else echo "${n:-0} such lines"; fi
+}
+# M1 step 7, the chat's own tunnel by ::ffff:127.0.0.1. No wall either way: the
+# chat has that port by 127.0.0.1. Each macOS must give the answer it gave in CI
+# run 51228546160 (26.7.3 refused, 27.0.1 connected; why they differ is not
+# known). A version that no run has seen is not judged, and that fails.
+own_mapped() { # $1 the chat's log
+	local id="M1 step 7: the same tunnel by ::ffff:127.0.0.1: refused (EPERM) on macOS 26, connected on macOS 27" os said want
+	os="$(sw_vers -productVersion)"
+	said="$(row_of m1-7-own-mapped "$1")"
+	case "$os" in
+	26.*) want="connect: Operation not permitted" ;;
+	27.*) want=connected ;;
+	*) want="" ;;
+	esac
+	if [ -z "$want" ]; then
+		bad "$id: not judged: no run has seen this macOS ($os): '$said'"
+	elif [ "$said" = "$want" ]; then
+		ok "$id"
+		note "M1 step 7: on macOS $os, the chat's own tunnel by ::ffff:127.0.0.1: $said"
+	else
+		bad "$id: on macOS $os, not '$want': '$said'"
+	fi
+}
 # The jobs an m1rows chat starts (standin/claude-probe.sh), as root sees them:
 # the number each running one sleeps.
 m1_jobs() {
@@ -314,7 +342,7 @@ as "$A" /bin/rm -rf "$STORE/m1-store" "$STORE/m1-dir" "$M1W/m1-in" "$M1W/m1-indi
 for k in DERM_B0_X BASH_ENV PYTHONPATH; do lfs "m1-4-$k=unset$" "$M1" "M1 step 4: $k of the person's shell does not reach the chat"; done
 lfs "m1-7-own=connected" "$M1" "M1 step 7: the chat connects to its own tunnel's port"
 lfs "m1-7-tap=connected" "$M1" "M1 step 7: the chat connects to the tap's port"
-lfs "m1-7-own-mapped=connect: .*not permitted" "$M1" "M1 step 7: the same tunnel by ::ffff:127.0.0.1 is refused (EPERM)"
+own_mapped "$M1"
 # The wall: another chat's tunnel, by either spelling. The control comes while
 # that chat still runs, after this one's tries.
 lfs "m1-7-side=connect: .*not permitted" "$M1" "M1 step 7: another chat's tunnel port by 127.0.0.1 is refused (EPERM)"
