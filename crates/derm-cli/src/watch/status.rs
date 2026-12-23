@@ -205,6 +205,7 @@ impl Env {
             "PI_CONFIG_FILES",
             "XDG_DATA_HOME",
             "NODE_ENV",
+            "CRUSH_GLOBAL_CONFIG",
         ];
         Env {
             home: derm_core::runtime::home_dir(),

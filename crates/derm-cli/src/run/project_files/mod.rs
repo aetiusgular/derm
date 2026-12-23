@@ -24,6 +24,7 @@ use crate::watch::register::{read, strip_jsonc, Registered};
 use crate::watch::status::Env;
 
 pub(crate) mod codex;
+mod crush;
 mod droid;
 mod gemini;
 mod oh_my_pi;
@@ -123,6 +124,10 @@ pub fn hold(plan: &mut Plan, a: &Args, chat: &Chat) -> Result<Option<File>, Stri
         "codex" => {
             let codex_home = super::own_driven::codex_home(env.var("CODEX_HOME"), chat.home);
             codex::hold(plan, &a.rest, &codex_home, &etc(), derm.as_deref()).map(String::from)
+        }
+        "crush" => {
+            plan.env_set.extend(crush::variables(&env));
+            None
         }
         "droid" => {
             let own = droid::hold(plan, &a.rest, &env, &file);
@@ -231,6 +236,7 @@ pub fn here(id: &str, env: &Env) -> Option<Registered> {
                 Ok(()) => None,
             }
         }
+        "crush" => crush::here(env),
         "droid" => droid::here(env),
         "codex" => {
             let codex_home = super::own_driven::codex_home(env.var("CODEX_HOME"), home);
