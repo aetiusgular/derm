@@ -315,6 +315,8 @@ way_out() {
 }
 # Sourced (g2b-mac.sh, test_g2b_mac.py), it stops here.
 [ "${BASH_SOURCE[0]}" = "$0" ] || return 0
+# Out of the folder it was started in (why: ../mac/steps/g2a-bridge).
+cd / || exit 2
 [ "${DERM_ROOT_MACOS_TEST:-}" = 1 ] || { echo "set DERM_ROOT_MACOS_TEST=1: this changes the system" >&2; exit 2; }
 [ "$(id -u)" = 0 ] && [ "$(uname -s)" = Darwin ] || { echo "run as root on macOS" >&2; exit 2; }
 lock_take || { stopped "g2b-mac.sh or another g2b-exit.sh is running, or was stopped as it began, less than a minute ago ($LOCK); nothing was removed"; exit 4; }

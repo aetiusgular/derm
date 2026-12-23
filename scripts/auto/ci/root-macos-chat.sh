@@ -14,6 +14,9 @@
 # g2b-mac.sh, on the Mac too (g2b/cut.sh; plan g2b_stage1_eval_plan.md 2.4).
 set -u
 export LC_ALL=C PATH=/usr/bin:/bin:/usr/sbin:/sbin
+# Its own folder, by whatever name it was started, and then out of the one it was
+# started in (why: ../mac/steps/g2a-bridge).
+HERE="$(cd "$(dirname "$0")" && pwd)" && cd / || exit 2
 # derm's test-home guard (S-8): a debug derm in a Cargo build folder, or one
 # such a program started, stops unless DERM_TEST_HOME says which home is
 # meant. These checks mean the runner's real home: DERM_TEST_HOME=record. The
@@ -28,10 +31,10 @@ P="${SUDO_USER:-}"
 LIB=/usr/local/lib/derm SLUG=cim15 S=/private/tmp/derm-m15
 A=derm-$SLUG H=/private/var/lib/derm/agents/$SLUG
 for d in "$LIB" /private/etc/derm /private/var/lib/derm "$S"; do [ -e "$d" ] && { echo "$d exists; this test starts from none" >&2; exit 2; }; done
-PKG="$(cd "$(dirname "$0")/../../.." && pwd)/packaging/macos/agent-user"
+PKG="$(cd "$HERE/../../.." && pwd)/packaging/macos/agent-user"
 # G2a line 4: CI's checked-in stand-ins (S5), and the root-only folder of the
 # pinned tarballs the workflow fetched once (C1).
-SA="$(cd "$(dirname "$0")" && pwd)/standin"
+SA="$HERE/standin"
 HCARGS=()
 [ -n "${DERM_CI_HARNESS_CACHE:-}" ] && HCARGS=(--harness-cache "$DERM_CI_HARNESS_CACHE")
 PH="$(dscl . -read "/Users/$P" NFSHomeDirectory | sed 's/^NFSHomeDirectory: //')"
@@ -354,9 +357,10 @@ print(" ".join(sorted(seen)))')"
 case " $SC " in *" platform.claude.com:admitted "*) ok "g2b_c_the_persons_tunnel_passes_pf: the daemon holds the admitted connection's signin.connect record" ;; *) bad "g2b_c_the_persons_tunnel_passes_pf: signin.connect records: '$SC'" ;; esac
 case " $SC " in *" api.anthropic.com:refused "*) ok "g2b_c_a_macos_account_chat_gets_its_own_tunnel_and_port: the refused host is recorded too" ;; *) bad "g2b_c_a_macos_account_chat_gets_its_own_tunnel_and_port: signin.connect records: '$SC'" ;; esac
 OTHER_CHAT=ci-other-p
-OTOK="$(DC mint "$RUN/daemon.sock" "$RUN/daemon.token" "$OTHER_CHAT" ffffffffffffffff 2>&1)"
+# The token alone: a user's first python3 looks for the real one, and may say so.
+OTOK="$(DC mint "$RUN/daemon.sock" "$RUN/daemon.token" "$OTHER_CHAT" ffffffffffffffff 2>"$S/log/mint")"
 printf '%s' "$OTHER_CHAT" >"$S/other-chat" && printf '%s' "$OTOK" >"$S/other-token" && chmod 0644 "$S/other-chat" "$S/other-token"
-[ "${#OTOK}" = 64 ] && ok "a chat of another project is registered (test 9's set-up)" || bad "token.mint: $OTOK"
+[ "${#OTOK}" = 64 ] && ok "a chat of another project is registered (test 9's set-up)" || bad "token.mint: $OTOK $(tail -n 3 "$S/log/mint" | tr '\n' ' ')"
 # Review M1: the other chat serves a screen, so a read reaches the
 # cross-project ask and not "serves no screen".
 PUT="$(DC screen "$RUN/daemon.sock" "$RUN/daemon.token" "$OTHER_CHAT" "derm-ci other project's screen" 2>&1)"

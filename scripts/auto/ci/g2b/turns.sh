@@ -380,6 +380,9 @@ own_end() { # its own things only, never an uninstall and never a sign-out
 }
 # Sourced (test_g2b_turns.py), the script stops here.
 [ "${BASH_SOURCE[0]}" = "$0" ] || return 0
+# Out of the folder it was started in, which the person and the accounts may not be
+# able to read (why: ../../mac/steps/g2a-bridge).
+cd / || exit 1
 
 refuse() {
 	echo "g2b-turns: refused: $*; nothing was changed"

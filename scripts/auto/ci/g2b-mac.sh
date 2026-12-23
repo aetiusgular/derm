@@ -249,6 +249,9 @@ own_end() {
 }
 # Sourced (test_g2b_mac.py), the script stops here.
 [ "${BASH_SOURCE[0]}" = "$0" ] || return 0
+# Out of the folder it was started in, which the person and the accounts may not be
+# able to read (why: ../mac/steps/g2a-bridge).
+cd / || exit 1
 
 refuse() {
 	echo "g2b-mac: refused: $*; nothing was changed"

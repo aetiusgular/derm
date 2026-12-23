@@ -76,6 +76,17 @@ PATH=/usr/bin:/bin:/usr/sbin:/sbin
 export PATH LC_ALL=C
 umask 022
 
+# First of all out of the folder it was started in: by hand a person's own, as a
+# home is, and over SSH derm-runner's. The accounts may read neither, nor
+# derm-runner the first, and a program that is started there as one of them cannot
+# tell where it is: a shell says so in the middle of an answer, cp and python3 end
+# (job 158420536004, macOS 27.0.1). / is a folder that every user may read, where
+# only root could plant a module for python3, and that is there to the end; launchd
+# starts its jobs there too. sudo, launchctl and sandbox-exec are given whole paths,
+# and each chat is started in its own project's folder.
+case $0 in /*) me=$0 ;; *) me=$PWD/$0 ;; esac
+cd / || exit 1
+
 say() { printf 'g2a-bridge: %s\n' "$*"; }
 refuse() {
 	say "refused: $*; nothing fetched, installed or changed"
@@ -272,8 +283,7 @@ if [ "$#" = 0 ]; then
 		say "a run that stopped without its end left $LOCK; cleared"
 	fi
 	# 2. The work in its own session, from a copy outside the runner's folder.
-	t=$(mktemp "$TMPTOP/derm-g2a-bridge.XXXXXX") || { rmdir "$LOCK"; refuse "mktemp"; }
-	cat "$0" >"$t" && chmod 0700 "$t"
+	t=$(mktemp "$TMPTOP/derm-g2a-bridge.XXXXXX") && cat "$me" >"$t" && chmod 0700 "$t" || { rm -f "$t"; rmdir "$LOCK"; refuse "no copy of this step for the work ($me)"; }
 	rm -f "$RESULT" "$RESULT.part"
 	if [ "$hand" = yes ]; then
 		open_session /bin/sh "$t" --finish </dev/null >/dev/null 2>&1 &
