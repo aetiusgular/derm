@@ -376,3 +376,34 @@ fn a_whole_name_is_one_tools() {
         assert_eq!(answer(&["allow kb/drop_it"], "claude-code", tool), Allow);
     }
 }
+
+/// A server's name may begin with `mcp` or hold `__`. A rule for all of its tools has a `/`, so
+/// it is not a name as an agent writes it.
+#[test]
+fn a_rule_for_a_whole_server_is_read_as_it_is() {
+    for (rule, agent, tool) in [
+        // A plugin's server `mcp-atlassian`, in Claude Code.
+        (
+            "mcp_atlassian/*",
+            "claude-code",
+            "mcp__plugin_team_mcp-atlassian__jira_delete",
+        ),
+        (
+            "mcp_atlassian/*",
+            "claude-code",
+            "mcp__mcp-atlassian__jira_delete",
+        ),
+        // Your server `mcp-kb`, where a project has `mcp_kb`.
+        ("mcp_kb/*", "codex", "mcp__mcp_kb_06c76483cea1__drop"),
+        ("a__b/*", "claude-code", "mcp__a__b__drop"),
+        ("a__b/*", "claude-code", "mcp__plugin_team_a__b__drop"),
+        ("a__b/drop", "claude-code", "mcp__a__b__drop"),
+    ] {
+        let with = |action: &str| answer(&["allow *", &format!("{action} {rule}")], agent, tool);
+        assert_eq!(
+            (with("deny"), with("ask")),
+            (Deny, Ask),
+            "{rule}: {agent}'s {tool}"
+        );
+    }
+}
