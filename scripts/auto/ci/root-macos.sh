@@ -734,14 +734,76 @@ installer_undo() {
 # take out leaves all that a second run needs. These images have SIP off, so
 # macOS's own refusal never shows here (apply_tests.rs has a stand-in for it):
 # a lock on the file stands for any refusal.
-#
+
+# scripts/auto/mac/lib/inventory.sh gets these two as well: source it here in their place once it has them.
+deny_files() { # each file as a compare reads it
+	local f
+	for f in "$@"; do
+		if [ ! -e "$f" ] && [ ! -L "$f" ]; then echo "$f absent"; continue; fi
+		echo "$f $(stat -f '%Sp %Su:%Sg %z' "$f") $(flags_of "$f" | sed -e 's/,compressed//' -e 's/compressed,//' -e 's/^compressed$/-/') $(shasum -a 256 <"$f" | cut -d' ' -f1)"
+	done
+}
+same_lists() { ! diff "$1" "$2" | grep '^[<>]'; } # <before> <after>, files
+# The compare's own check, with macOS's own tools on a made-up deny file:
+# whatever else comes, goes or changes shows, and the two things that macOS
+# changes itself are a note each and no difference.
+compare_check() {
+	local d="$S/compare" f="$S/compare/cron.deny" first change missed="" rewrite plain packed marked how
+	looks() { # $1 a line run before the first look, $2 one run between the two
+		rm -rf "$d"; mkdir "$d"; echo Guest >"$f"
+		eval "$1"; deny_files "$f" >"$S/compare.was"
+		eval "$2"; deny_files "$f" >"$S/compare.is"
+		same_lists "$S/compare.was" "$S/compare.is"
+	}
+	while IFS='|' read -r first change; do
+		(looks "$first" "$change") </dev/null >/dev/null && missed="$missed; $change"
+	done <<'EOF'
+:|xattr -w derm.test x "$f"
+:|xattr -w com.apple.provenance.x x "$f"
+xattr -w derm.test x "$f"|xattr -d derm.test "$f"
+:|chflags uappnd "$f"
+:|chflags hidden "$f"
+:|chmod +a "everyone deny write" "$f"
+xattr -w derm.test x "$f"|chmod +a "everyone deny write" "$f"
+:|chmod 0600 "$f"
+:|chown daemon "$f"
+:|chgrp staff "$f"
+:|echo Guest >>"$f"
+:|echo Guesu >"$f"
+:|rm "$f"
+EOF
+	rewrite='cat "$f" >"$f.new"; mv "$f.new" "$f"'
+	plain='cat /private/etc/services >"$f"'
+	packed='rm "$f"; ditto --hfsCompression /private/etc/services "$f"'
+	# The two are left out of the two deny files alone.
+	f="$d/100-other.conf"
+	(looks "$packed" "$rewrite") >/dev/null && missed="$missed; the flag compressed of another file"
+	f="$d/cron.deny"
+	(looks : 'stat() { command stat "$@" | sed "s/ 0 -\$/ 64 -/"; }') >/dev/null && missed="$missed; a flag that stat has no word for"
+	(looks 'stat() { return 1; }' :) >/dev/null && missed="$missed; a file it cannot read"
+	[ -z "$missed" ] && ok "another attribute, flag, access list, mode, owner, group, size or text, or a file it cannot read: the compare shows it" || bad "the compare does not show: ${missed#; }"
+	missed=""
+	# As xattr writes it or, where macOS lets nobody, as a stand-in of ls names it.
+	marked='xattr -wx com.apple.provenance 0102000102030405060708 "$f" 2>/dev/null
+		xattr "$f" | grep -qx com.apple.provenance || ls() { command ls "$@"; printf "\tcom.apple.provenance\t  11 \n"; }'
+	how="$(rm -rf "$d"; mkdir "$d"; echo Guest >"$f"; eval "$marked"; [ "$(type -t ls)" = function ] && echo "a stand-in of ls names it, since macOS lets nobody write it here" || echo "xattr wrote it")"
+	notes() { # $1 the note, $2 and $3 the lines looks takes
+		local said
+		said="$(looks "$2" "$3")" && [ "$said" = "note: $f: $1 (macOS's own, not compared)" ] || missed="$missed; $1"
+	}
+	notes "flag compressed went" "$packed" "$rewrite"
+	notes "flag compressed came" "$plain" "$packed"
+	notes "attribute com.apple.provenance came" : "$marked"
+	notes "attribute com.apple.provenance went" "$marked" "unset -f ls; $rewrite"
+	[ -z "$missed" ] && ok "the flag compressed and com.apple.provenance: the compare notes each and finds no difference" || bad "the compare does more or less than note: ${missed#; }"
+	note "com.apple.provenance in that check: $how"
+	rm -rf "$d"
+}
 # What an install changes and its undo puts back, as one text: the users, the
 # groups, derm's five folders, sudoers.d, sshd_config.d, both deny files, what
-# cron and at keep, the LaunchDaemons and pf. The "compressed" flag and the
-# extended attributes are left out and noted apart (attrs_note): they change
-# nothing cron or at reads.
+# cron and at keep, the LaunchDaemons and pf.
 undo_inventory() {
-	local d f
+	local d
 	echo "users:"; dscl . -list /Users UniqueID | sort
 	echo "groups:"; dscl . -list /Groups PrimaryGroupID | sort
 	echo "derm's folders:"
@@ -750,10 +812,7 @@ undo_inventory() {
 	done
 	echo "sudoers.d:"; ls -1A /private/etc/sudoers.d
 	echo "sshd_config.d and the deny files:"
-	for f in /private/etc/ssh/sshd_config.d/* "$CRONDENY" "$ATDENY"; do
-		if [ ! -e "$f" ] && [ ! -L "$f" ]; then echo "$f absent"; continue; fi
-		echo "$f $(stat -f '%Sp %Su:%Sg %z' "$f") $(flags_of "$f" | sed -e 's/,compressed//' -e 's/compressed,//' -e 's/^compressed$/-/') $(shasum -a 256 <"$f" | cut -d' ' -f1)"
-	done
+	deny_files /private/etc/ssh/sshd_config.d/* "$CRONDENY" "$ATDENY"
 	echo "cron and at:"; ls -1A /usr/lib/cron/ /usr/lib/cron/tabs/ /usr/lib/cron/jobs/ 2>&1
 	echo "LaunchDaemons:"; ls -1A /Library/LaunchDaemons
 	if launchctl print system/io.github.aetiusgular.derm.agents-pf >/dev/null 2>&1; then echo "derm's is loaded"; else echo "derm's is not loaded"; fi
@@ -763,11 +822,15 @@ undo_inventory() {
 	echo "references held: $(pfctl -s References 2>/dev/null | grep -c ' pfctl ')"
 }
 undo_compare() { # $1 when, $2 the inventory before the install
-	local now
-	now="$(undo_inventory)"
-	if [ "$now" = "$2" ]; then ok "$1: the inventory is the one before the install"; return; fi
-	bad "$1: the inventory is not the one before the install (< before, > now)"
-	diff <(printf '%s\n' "$2") <(printf '%s\n' "$now") | grep '^[<>]' | head -20 | sed 's/^/    /'
+	local said
+	printf '%s\n' "$2" >"$S/undo.was"
+	printf '%s\n' "$(undo_inventory)" >"$S/undo.is"
+	if said="$(same_lists "$S/undo.was" "$S/undo.is")"; then
+		ok "$1: the inventory is the one before the install"
+	else
+		bad "$1: the inventory is not the one before the install (< before, > now)"
+	fi
+	[ -z "$said" ] || printf '%s\n' "$said" | head -20 | sed 's/^/  /'
 }
 undo_install() { # $1 what it is for
 	local pkg out code
@@ -829,6 +892,7 @@ undo_block() {
 	local before n out code pkg
 	echo "== the last account's undo: the deny files and the SSH file before derm's own program (G2a line 2, M1-5)"
 	[ -x "${DERM_CI_DERM:-}" ] || { bad "DERM_CI_DERM must name the built derm"; return; }
+	compare_check
 	before="$(undo_inventory)"
 	undo_locked "$CRONDENY" uchg "$before"
 	# root's rm takes uchg off by itself (file_cmds-479 rm/rm.c:444), not schg.

@@ -246,6 +246,8 @@ after the install with no pf token: the one undo command leaves nothing
 # root-macos.sh, "the last account's undo: the deny files and the SSH file
 # before derm's own program (G2a line 2, M1-5)": locks on the system's deny
 # files, installs and undos; CI only. The Mac's own undo is g2b-exit.sh's.
+another attribute, flag, access list, mode, owner, group, size or text, or a file it cannot read: the compare shows it
+the flag compressed and com.apple.provenance: the compare notes each and finds no difference
 /usr/lib/cron/cron.deny locked (uchg): the undo stops, names it and the command that runs it again
 /usr/lib/cron/cron.deny locked: all that a second run needs is there
 /usr/lib/cron/cron.deny locked: the account and the other files went in that run

@@ -2923,6 +2923,35 @@ fn g2a_2_an_install_never_writes_over_a_deny_file_it_cannot_read() {
     }
 }
 
+/// A deny file that is someone else's is not derm's to write, even where root
+/// can read it: the undo names it and leaves it, with all that a second run
+/// needs, and the install refuses.
+#[test]
+fn g2a_2_another_owners_deny_file_is_left_as_it_is() {
+    let accts = [("derm-max", 601, HOME)];
+    for deny in [CRON_DENY, AT_DENY] {
+        let theirs = "Guest\nderm-max\n";
+        let mut h = with_the_rest(installed());
+        h.put(deny, file(501, 0o644));
+        h.files.insert(deny.into(), theirs.into());
+        let done = run_uninstall(&mut h, &spec(&accts));
+        assert!(
+            done.failures.iter().any(|f| f.contains(deny)),
+            "{deny}: {done:?}"
+        );
+        assert_eq!(h.files[deny], theirs, "{deny}");
+        for p in SECOND_RUN {
+            assert!(h.lstat(p).is_some(), "{deny}: {p} is gone");
+        }
+        let mut h = Stub::mac();
+        h.put(deny, file(501, 0o644));
+        h.files.insert(deny.into(), "Guest\n".into());
+        let e = write_deny_lines(&mut h, &["derm-max"]).expect_err("refused");
+        assert!(e.contains(deny), "{e}");
+        assert_eq!(h.files[deny], "Guest\n", "{deny}");
+    }
+}
+
 /// A line an undo of the old order left for an account that is gone: the
 /// last undo names it with the command that takes it out, and leaves it (the
 /// undo takes out only its own accounts' lines, contract C2 (2)).
