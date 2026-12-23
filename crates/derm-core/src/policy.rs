@@ -1879,11 +1879,19 @@ pub fn evaluate(policy: &PolicyFile, call: &Call) -> Decision {
         .iter()
         .copied()
         .filter(|r| {
-            let named =
-                |n: &String| tool_rank(&r.tool, n).is_some() || shortened(&r.tool, n, &harness);
+            // `mcp__kb__drop_it`, as an agent writes `kb/drop_it`, is no name of step 3.
+            let as_shown = r.tool.starts_with("mcp_") || r.tool.contains("__");
+            let tool = if as_shown {
+                normalize_tool_name(&r.tool, &policy.servers)
+            } else {
+                r.tool.clone()
+            };
+            let named = |n: &String| tool_rank(&tool, n).is_some() || shortened(&tool, n, &harness);
             r.tool != "*"
                 && applies(r)
-                && (other.iter().any(named) || shortened(&r.tool, &normalized, &harness))
+                && (other.iter().any(named)
+                    || shortened(&tool, &normalized, &harness)
+                    || tool != r.tool && tool_rank(&tool, &normalized).is_some())
         })
         .collect();
     if let Some(r) = narrowing.iter().find(|r| r.action == Action::Deny) {

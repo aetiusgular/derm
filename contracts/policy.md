@@ -101,6 +101,8 @@ Source: rules section 4, cases 27, 31 and 32, and the session 6 findings that na
 
       The name that the agent shows, hash and all, is for one tool: a rule with it matches as in step 3, and does not reach a tool whose name has another hash. Write the whole name to deny a tool in every agent, and the name shown to allow it.
 
+      A rule may also have the name as an agent writes it, `mcp__kb__drop_it`, `mcp_kb_drop_it` or `kb__drop_it`. It is read by the steps of section 2 and only narrows: a `deny` and an `ask` hold for `kb/drop_it`, and an `allow` counts for nothing. An `allow` has the form `kb/drop_it`.
+
       Where no agent put a hash, step 1 alone decides: a rule cannot hold `-` or a capital letter, so `kb/drop_it` is how each of `drop-it`, `Drop_It` and `drop_it` is written, for every action, and where an agent shows two such tools as they are, one rule is for both. derm sees one name at a time and does not know what else a server offers; and it is the server that says what each of its tools does, which `descriptionSha256` pins (step 6).
 
       A tool whose own name ends in `_` and eight or more hex digits, such as `export_20261223`, reads as shortened, so a `deny` or an `ask` for `export` on its server reaches it.
