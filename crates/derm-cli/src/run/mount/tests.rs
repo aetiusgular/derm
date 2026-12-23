@@ -3443,3 +3443,66 @@ fn an_entry_that_cannot_look_into_its_folder_starts_nothing() {
         assert_eq!(run(mode), (Some(126), String::new()), "{mode:o}");
     }
 }
+
+/// In a chat with derm's tool shell, bash by its system path is derm's
+/// entry too, for every agent: one that does not find the shell derm names
+/// looks there. The store is out of reach of it, of a login shell and of a
+/// script whose first line names it, and each still runs as bash does.
+#[test]
+fn bash_by_its_system_path_is_derms_entry_too() {
+    let Some(derm) = ready() else { return };
+    for codex in [false, true] {
+        let t = Tree::new();
+        let chat_dir = t.p("chat");
+        for (name, first) in [("abs", "/bin/bash"), ("env", "/usr/bin/env bash")] {
+            write_exec(
+                &t.base.join("chat").join(name),
+                format!("#!{first}\ncat \"$1\" 2>/dev/null; echo \"$2 $# $0\"\n").as_bytes(),
+                0o755,
+            );
+        }
+        t.own();
+        let mut spec = chat(&t, true);
+        if codex {
+            spec.mount = spec.mount.map(Layer::for_codex);
+        }
+        let store = t.p("acct/signin/claude-code/.credentials.json");
+        let dir = format!("{}/{TOOL_DIR}", t.p("acct/projects"));
+        // Each line is started by the agent's own process, with no shell
+        // between.
+        let run = |argv: &[&str]| {
+            let mut line = s(&["/usr/bin/timeout", "60"]);
+            line.extend(s(argv));
+            let (code, out, err) = run_helper(&derm, &spec, &line, &[], &chat_dir).expect("ran");
+            assert_eq!(code, 0, "{argv:?}: {out}{err}");
+            out
+        };
+        // The control: the agent reads its store.
+        assert_eq!(run(&["/usr/bin/cat", &store]), "{}");
+        let read = format!("cat {store} 2>/dev/null; echo $0:$BASH:$BASHOPTS");
+        for b in ["/bin/bash", "/usr/bin/bash"] {
+            let out = run(&[b, "-c", &read]);
+            assert!(
+                out.starts_with("/bin/bash:/bin/bash:"),
+                "{b}, codex {codex}: {out}"
+            );
+            let out = run(&[b, "-lc", &read]);
+            let last = out.lines().last().unwrap_or_default();
+            assert!(
+                !out.contains("{}") && last.contains("login_shell"),
+                "{b} -l: {out}"
+            );
+        }
+        for name in ["abs", "env"] {
+            let script = format!("{chat_dir}/{name}");
+            let want = format!("word 2 {script}\n");
+            assert_eq!(run(&[&script, &store, "word"]), want, "codex {codex}");
+            let line = format!("{script} {store} word");
+            assert_eq!(
+                run(&[&format!("{dir}/bash"), "-c", &line]),
+                want,
+                "in a command"
+            );
+        }
+    }
+}
