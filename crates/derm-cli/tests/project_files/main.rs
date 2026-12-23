@@ -16,6 +16,7 @@ mod copilot_cli;
 mod crush;
 mod droid;
 mod gemini;
+mod goose;
 mod oh_my_pi;
 mod openclaude;
 mod pi;
