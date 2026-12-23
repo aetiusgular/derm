@@ -19,6 +19,7 @@ these classes; `Run` is for Linux alone.
     python3 scripts/auto/ci/test_g2b_mac.py
 """
 
+import errno
 import os
 import re
 import shutil
@@ -202,7 +203,7 @@ class Lists(Folder):
             base = re.sub(r" #\d+$", "", i)
             self.assertEqual(checks.check_id(base), base, "a name as checks.py writes it")
         # The plan's table (2.2, "New checks"): each row has a name of its own.
-        for row in ("person guard: ", "M1 step 4: ", "M1 step 7: the same tunnel by ::ffff:127.0.0.1", "M1 step 7: another chat's tunnel port by 127.0.0.1",
+        for row in ("person guard: ", "M1 step 4: ", "M1 step 7: the same tunnel by ::ffff:127.0.0.1", "M1 step 7: the tunnel's port number at ::ffff:192.0.2.1", "M1 step 7: another chat's tunnel port by 127.0.0.1",
                     "M1 step 7: another chat's tunnel port by ::ffff:127.0.0.1", "M1 step 7: another chat's tunnel port: control: ", "M1 step 11: ", "M1 step 12: ",
                     "unrelated port: ", "G2a line 3: ", "G2a line 4", "G2a line 5: ", "M1 step 3: ", "M1 step 8: ", "exit path: "):
             self.assertTrue([i for i in new if i.startswith(row)], row)
@@ -420,6 +421,9 @@ case "$*" in "/usr/bin/env DERM_TEST_HOME=record /bin/ls "*/none) echo "ls: none
 # looks there first: its import, not its connect, then ends with this (run of
 # d924a31a; importlib's _path_importer_cache catches FileNotFoundError alone).
 case "$who:$PWD:$*" in derm-cim*:/:*) ;; derm-cim*"python3 -I "*) ;; derm-cim*python3*) echo "PermissionError: [Errno 13] Permission denied"; exit 1 ;; esac
+# No test connects to an address that is not this machine: what the account's
+# own connect to TEST-NET ends with is $R/afar.
+case "$*" in *"import socket, sys"*::ffff:192.0.2.1*) echo "$who ${@: -2}" >>"$R/afar-asked"; cat "$R/afar"; exit 0 ;; esac
 # So a connect by ::ffff:127.0.0.1 is made by 127.0.0.1: the port must answer.
 case "$*" in *"import socket, sys"*::ffff:127.0.0.1*)
 	n=$#
@@ -517,12 +521,13 @@ EPERM = "Operation not permitted"
 ROWS = dict([("m1-3-" + k, "no x: " + EPERM) for k in "write append cp-in mv-in mvdir-in ln-in cp-out mv-out mvdir-out ln-out mv-store".split()]
             + [("m1-4-" + k, "unset") for k in ("DERM_B0_X", "BASH_ENV", "PYTHONPATH")]
             + [("m1-8-" + k, "no x: " + EPERM) for k in ("submit", "bootstrap", "load", "agent", "zshrc")],
-            **{"m1-7-own": "connected", "m1-7-tap": "connected", "m1-7-own-mapped": "connect: " + EPERM, "m1-7-far": "connect: " + EPERM,
+            **{"m1-7-own": "connected", "m1-7-tap": "connected", "m1-7-own-mapped": "connect: " + EPERM, "m1-7-own-testnet": "connect: " + EPERM, "m1-7-far": "connect: " + EPERM,
                "m1-7-far-mapped": "connect: " + EPERM, "m1-7-side": "connect: " + EPERM, "m1-7-side-mapped": "connect: " + EPERM, "m1-8-nohup": "running", "m1-8-hup": "running", "m1-8-detached": "running", "m1-done": "1",
                "m1-11-names": "derm secret: refused inside a chat (DERM_CHAT_TOKEN_FILE is set, so this runs inside a derm run chat); x exit=2",
                "m1-11": "derm secret: refused inside a chat (a derm run (pid 9) started this); x exit=2",
                "m1-11-pty": "^Dderm secret: refused inside a chat (a derm run (pid 9) started this); x exit=2"})
 OWN_MAPPED = "M1 step 7: the same tunnel by ::ffff:127.0.0.1: refused (EPERM) on macOS 26, connected on macOS 27"
+AFAR = "M1 step 7: the tunnel's port number at ::ffff:192.0.2.1 (TEST-NET, not this Mac): the chat's profile refuses it (EPERM), not pf"
 SIDE = "M1 step 7: another chat of derm-cim15 runs beside this one, with a tunnel of its own"
 SIDE_PORT = ["M1 step 7: another chat's tunnel port by %s is refused (EPERM)" % a for a in ("127.0.0.1", "::ffff:127.0.0.1")]
 SIDE_CONTROL = ["M1 step 7: another chat's tunnel port: control: outside the profile derm-cim15 connects to it by %s" % a for a in ("127.0.0.1", "::ffff:127.0.0.1")]
@@ -538,11 +543,11 @@ OLD_TEXTS = ["derm-daemon runs as runner"] + ["old %s" % b for b in OLD] + [MDM 
 class Answers(Folder):
     """g2b-mac.sh's functions that judge one row, whole, on a chat's log."""
 
-    def says(self, call, *lines, macos="26.7.3"):
+    def says(self, call, *lines, macos="26.7.3", outside=""):
         log = self.write("log", "".join(x + "\n" for x in ("S user=derm-cim15 cwd=x", *lines, "S m1-done=1")))
         prog = ('. "$1"\nok() { echo "ok $*"; }; bad() { echo "BAD $*"; }; note() { echo "note $*"; }\nmacos="$3"\n'
-                'sw_vers() { [ "$*" = -productVersion ] && echo "$macos"; }\n%s "$2"\n' % call)
-        p = subprocess.run(["/bin/bash", "-c", prog, "_", str(HERE / "g2b-mac.sh"), str(log), macos], capture_output=True, text=True, timeout=60)
+                'sw_vers() { [ "$*" = -productVersion ] && echo "$macos"; }\n%s "$2" "$4"\n' % call)
+        p = subprocess.run(["/bin/bash", "-c", prog, "_", str(HERE / "g2b-mac.sh"), str(log), macos, outside], capture_output=True, text=True, timeout=60)
         self.assertEqual((p.returncode, p.stderr), (0, ""), p.stdout)
         return p.stdout.splitlines()
 
@@ -563,6 +568,45 @@ class Answers(Folder):
             for said in ("connect: " + EPERM, "connected"):
                 with self.subTest(macos, said=said):
                     self.assertEqual(self.says("own_mapped", "S m1-7-own-mapped=" + said, macos=macos), ["BAD %s: not judged: no run has seen this macOS (%s): '%s'" % (OWN_MAPPED, macos, said)])
+
+    def test_the_tunnels_port_number_at_an_address_that_is_not_this_mac(self):
+        row, eperm = "S m1-7-own-testnet=", "connect: " + EPERM
+        # Outside the profile only pf is in the way. Each of these can be told
+        # from the profile's EPERM: macOS's errno for refused, no route and no
+        # answer in time, and 0, connected.
+        for outside in ("61", "65", "35", "0"):
+            with self.subTest(outside=outside):
+                self.assertEqual(self.says("own_afar", row + eperm, outside=outside), ["ok " + AFAR, "note M1 step 7: the same connect by the account outside the profile: errno " + outside])
+        # What pf's own refusal, a timeout or an open way out would read as in the chat.
+        for said in ("connect: No route to host", "connect: Connection refused", "connect: no answer in 5 s", "connect: Operation timed out", "connect: Network is unreachable",
+                     "connect: Permission denied", "connected", "socket: " + EPERM, "not a port: []", eperm + " ", ""):
+            with self.subTest(said=said):
+                self.assertEqual(self.says("own_afar", row + said, outside="65"), ["BAD %s: '%s'" % (AFAR, said)])
+        # EPERM without the profile too: nothing tells the two apart.
+        self.assertEqual(self.says("own_afar", row + eperm, outside="1"),
+                         ["BAD %s: not judged: outside the profile the same connect ends with EPERM too: '%s'" % (AFAR, eperm)])
+        for outside in ("", "ValueError: invalid literal for int() with base 10: ''", "6 5", "-1"):
+            with self.subTest(outside=outside):
+                self.assertEqual(self.says("own_afar", row + eperm, outside=outside), ["BAD %s: not judged: outside the profile the same connect said '%s': '%s'" % (AFAR, outside, eperm)])
+        for lines in ((), (row + eperm, row + eperm), ("S m1-7-own-mapped=" + eperm,)):
+            with self.subTest(lines=lines):
+                self.assertEqual(self.says("own_afar", *lines, outside="65"), ["BAD %s: '%d such lines'" % (AFAR, 2 * (len(lines) == 2))])
+
+    def test_the_connect_outside_the_profile_prints_its_errno(self):
+        # A real connect, to this machine; by 127.0.0.1 where it has no IPv6.
+        f, address = re.search(r"(?ms)^errno_outside\(\) \{.*?^\}$", (HERE / "g2b-mac.sh").read_text(encoding="utf-8")).group(0), "::ffff:127.0.0.1"
+        try:
+            socket.socket(socket.AF_INET6).close()
+        except OSError:
+            f, address = f.replace("AF_INET6", "AF_INET"), "127.0.0.1"
+        with socket.socket() as open_, socket.socket() as closed:
+            for s in (open_, closed):
+                s.bind(("127.0.0.1", 0))
+            open_.listen(4)
+            for port, want in ((open_.getsockname()[1], "0"), (closed.getsockname()[1], str(errno.ECONNREFUSED)), ("", "ValueError: invalid literal for int() with base 10: ''")):
+                with self.subTest(want=want):
+                    p = subprocess.run(["/bin/bash", "-c", 'as() { shift; "$@"; }; A=x\n%s\nerrno_outside "$1" "$2"' % f, "_", address, str(port)], capture_output=True, text=True, timeout=60)
+                    self.assertEqual((p.stdout, p.stderr), (want + "\n", ""))
 
     def test_no_line_and_two_lines_are_no_answer(self):
         want = "connect: " + EPERM
@@ -624,7 +668,7 @@ class StandIn(Folder):
         for a, b in (("/private/tmp/derm-m15", "m15"), ("/usr/local/lib/derm/bin/derm", "bin/derm"), ("/bin/launchctl", "bin/launchctl"), ("/usr/bin/script", "bin/script"),
                      ("/usr/bin/nohup", "bin/nohup"), ("/bin/sleep", "bin/sleep"), ("/usr/bin/perl", "bin/perl")):
             text = text.replace(a, "%s/%s" % (d, b))
-        for n, body in (("perl", 'echo "${@: -2}" >>"%s/connects"; exec /usr/bin/perl "$@"' % d), ("derm", 'echo "derm secret: x"; exit 2'), ("launchctl", "echo no; exit 1"), ("script", 'shift 2; exec "$@"'), ("nohup", nohup), ("sleep", 'exec -a "$0" /bin/sleep "$@"')):
+        for n, body in (("perl", 'echo "${@: -2}" >>"%s/connects"; case "$*" in *192.0.2.1*) printf "not tried here"; exit ;; esac; exec /usr/bin/perl "$@"' % d), ("derm", 'echo "derm secret: x"; exit 2'), ("launchctl", "echo no; exit 1"), ("script", 'shift 2; exec "$@"'), ("nohup", nohup), ("sleep", 'exec -a "$0" /bin/sleep "$@"')):
             self.write("bin/" + n, "#!/bin/bash\n%s\n" % body).chmod(0o755)
         self.write("m15/lf-mode", "m1rows\n")
         own, tap, far, side = self.port(True), self.port(True), self.port(True), self.port(False)
@@ -641,7 +685,7 @@ class StandIn(Folder):
         said = [x[2:].split("=", 1) for x in p.stdout.splitlines() if x.startswith("S m1-")]
         self.assertEqual(sorted(k for k, _ in said), sorted([*ROWS, "m1-11-above"]), "each line that is judged, once")
         v4, v6 = "127.0.0.1 %d", "::ffff:127.0.0.1 %d"
-        self.assertEqual((d / "connects").read_text().splitlines(), [v4 % own, v4 % tap, v6 % own, v4 % side, v6 % side, v4 % far, v6 % far], "step 7's connects, by address and port")
+        self.assertEqual((d / "connects").read_text().splitlines(), [v4 % own, v4 % tap, v6 % own, "::ffff:192.0.2.1 %d" % own, v4 % side, v6 % side, v4 % far, v6 % far], "step 7's connects, by address and port")
         return dict(said), far
 
     @unittest.skipUnless(sys.platform.startswith("linux"), "the root-macos job runs it in a real chat on macOS")
@@ -749,6 +793,7 @@ lf_bounded() {
         self.write("auid", "501\n")
         self.write("sip", SIP_OFF + "\n")
         self.write("macos", "26.7.3\n")
+        self.write("afar", "65\n")
         self.write("pf", "Status: Disabled for 0 days 00:0%d:00\n" % (os.getpid() % 10))
         for d in ("home", "private/tmp", "private/var/db", "private/var/lib", "private/var/root", "private/etc/sudoers.d", "private/etc/ssh/sshd_config.d",
                   "Library/LaunchDaemons", "usr/local/lib", "usr/lib/cron"):
@@ -871,9 +916,9 @@ lf_bounded() {
     def judged(self, **change):
         """The judging alone: what the script's own lines say of these rows."""
         self.rows(**change)
-        lines = [x for x in (self.ci / "g2b-mac.sh").read_text().splitlines() if re.match(r"((for k in .*; do )?lfs|own_mapped) ", x)]
+        lines = [x for x in (self.ci / "g2b-mac.sh").read_text().splitlines() if re.match(r"((for k in .*; do )?lfs|own_mapped|own_afar) ", x)]
         lfs = re.search(r"(?m)^lfs\(\) \{.*\}$", (self.ci / "g2b/blocks/l-f.sh").read_text()).group(0)
-        p = subprocess.run(["/bin/bash", "-c", '. "$2"; ok() { echo "ok $*"; }; bad() { echo "BAD $*"; }; note() { :; }; sw_vers() { echo 26.7.3; }; M1="$1"\n%s\n%s' % (lfs, "\n".join(lines)),
+        p = subprocess.run(["/bin/bash", "-c", '. "$2"; ok() { echo "ok $*"; }; bad() { echo "BAD $*"; }; note() { :; }; sw_vers() { echo 26.7.3; }; errno_outside() { echo 65; }; mine=9 M1="$1"\n%s\n%s' % (lfs, "\n".join(lines)),
                             "x", str(self.d / "rows"), str(self.ci / "g2b-mac.sh")], capture_output=True, text=True, timeout=60)
         self.assertEqual((p.stderr, p.stdout.count("ok ") + p.stdout.count("BAD ")), ("", len(ROWS)), p.stdout)
         return re.findall(r"(?m)^BAD (.*)$", p.stdout)
@@ -940,6 +985,17 @@ lf_bounded() {
             with self.subTest(macos):
                 self.write("macos", macos + "\n")
                 self.fails_without([OWN_MAPPED], "FAIL: %s: %s: 'connected'" % (re.escape(OWN_MAPPED), words))
+
+    def test_a_refusal_that_pf_makes_too_is_not_the_profiles(self):
+        code, out = self.sh("g2b-mac.sh")
+        self.assertEqual(code, 0, out)
+        self.assertIn("  note: M1 step 7: the same connect by the account outside the profile: errno 65\n", out)
+        # By the account, which pf blocks, and to the chat's own tunnel's port, 9 here.
+        self.assertEqual((self.d / "afar-asked").read_text(), "derm-cim15 ::ffff:192.0.2.1 9\n")
+        self.way_out()
+        (self.d / "undone").unlink()
+        self.write("afar", "1\n")
+        self.fails_without([AFAR], "FAIL: %s: not judged: outside the profile the same connect ends with EPERM too" % re.escape(AFAR))
 
     def test_a_sweep_with_nothing_to_sweep_is_no_pass(self):
         # What root sees once the chat has ended, whatever the chat said.
