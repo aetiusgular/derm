@@ -367,6 +367,16 @@ mod imp {
                 st.st_mode & 0o7777
             ));
         }
+        // A chat's command can shut a folder the chat writes (Landlock has no
+        // right for a mode). Nothing in it can be looked at then, so this
+        // names the folder and the fix, not the first file's error.
+        if st.st_mode & 0o100 == 0 {
+            return Err(format!(
+                "{} is shut to its own account (mode {:o}): fix it with chmod 700",
+                what.display(),
+                st.st_mode & 0o7777
+            ));
+        }
         Ok(())
     }
 

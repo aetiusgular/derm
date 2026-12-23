@@ -62,3 +62,9 @@ If two Claude Code chats run on the same agent account at the same time, one can
 A Claude Code or Codex chat that another program drives does not start on an agent account. Your own Claude Code chats on an account are as before: a chat beside one can still leave an organization's settings file there, and derm sees it only at the next start.
 
 **What you can do.** Run one chat at a time on an agent account.
+
+## On Linux, a command in an account chat can shut the folder its sign-in is kept in
+
+derm hides an agent account's sign-in from the commands its chats run. A command can still change the permissions of the folder the sign-in is in, which Landlock does not cover. That does not show it the sign-in. But the chat can no longer renew its sign-in, and the account's next chats with that agent do not start.
+
+**What you can do.** derm names the folder when a chat does not start. As the agent account, run `chmod 700` on it, and start the chat again.
