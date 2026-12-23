@@ -30,8 +30,8 @@
 //!   the account (signed in or not, and how; never its other fields).
 //! - `logout` (step S7) runs the harness's own logout as the account,
 //!   through a tunnel to its sign-in hosts so its revoke can reach the
-//!   vendor, and says whether one was asked for (`harness::SignIn::revoke`),
-//!   never that the sign-in was revoked: derm sees no vendor's answer.
+//!   vendor, and says whether the logout reached it, never that the sign-in
+//!   was revoked: derm sees no vendor's answer (`harness::SignIn::revoke`).
 //!
 //! Linux here; on macOS `run` hands the five verbs to lane B3's
 //! `macos::cli` on [`mac_host::MacHost`] (integration B3-R1, R2); Windows
@@ -1768,7 +1768,9 @@ impl Logout<'_> {
     /// The contract's `revokeAsked` (events.md 7.7; review SR-2): `Ok` where
     /// the logout exited 0, a sign-in file was there to revoke, the tunnel
     /// admitted a connection to the sign-in host and none failed; else the
-    /// one that is missing.
+    /// one that is missing. So the logout reached the vendor. Whether it sent
+    /// the revoke is not known: the tunnel notes no connection that broke
+    /// after it opened.
     pub(crate) fn asked(&self) -> Result<(), String> {
         let host = self.harness.hosts.first().copied().unwrap_or("");
         if self.code != 0 {
@@ -1789,15 +1791,16 @@ impl Logout<'_> {
         }
     }
 
-    /// Step S7's line on the revoke: that one was asked for, or why none was
-    /// shown, and where the vendor lists the person's sign-ins. Never that the
-    /// sign-in was revoked: the tunnel passes the vendor's answer unread, and
-    /// neither harness's logout reports a revoke that failed.
+    /// Step S7's line on the revoke: that the logout reached the vendor, or
+    /// why no revoke was shown, and where the vendor lists the person's
+    /// sign-ins. Never that the sign-in was revoked: the tunnel passes the
+    /// vendor's answer unread, and neither harness's logout reports a revoke
+    /// that failed.
     pub(crate) fn line(&self) -> String {
         let h = self.harness;
         match self.asked() {
             Ok(()) => format!(
-                "a revoke was asked for, and derm cannot see {}'s answer: {}; look in {} and log the sign-in out there if it is still listed",
+                "the logout reached {}, and derm cannot see whether the revoke went through: {}; look for the sign-in in {} and log it out there if it is still listed",
                 h.vendor, h.revoke, h.sessions
             ),
             Err(why) => format!(

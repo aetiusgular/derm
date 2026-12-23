@@ -51,7 +51,7 @@ pub struct SignIn {
     pub logout: &'static [&'static str],
     /// Step S7: what the logout asks of the vendor, from note CF section 5.
     /// Neither logout here reports a revoke that failed, so derm says only
-    /// that one was asked for.
+    /// that the logout reached the vendor.
     pub revoke: &'static str,
     /// Where the vendor lists the person's sign-ins, the one place that shows
     /// whether a revoke took.
@@ -80,8 +80,9 @@ pub const ALL: &[SignIn] = &[
         revoke: "Claude Code's logout asks Anthropic to revoke the sign-in (POST platform.claude.com/v1/oauth/token/revoke), then deletes it, and does not report a failed revoke",
         // Read 23 Dec 2026, https://support.claude.com/en/articles/10310342:
         // "your sign-ins and tokens are listed in Settings > Account, under
-        // Where you're logged in", each with its own "Log out".
-        sessions: "claude.ai's settings (https://claude.ai/settings/account, \"Where you're logged in\")",
+        // Where you're logged in", each with its own "Log out"; "If they
+        // aren't listed there, go to Settings > Claude Code".
+        sessions: "claude.ai's settings (https://claude.ai/settings/account, \"Where you're logged in\"; if it is not listed there, Settings > Claude Code)",
     },
     SignIn {
         id: "codex",
