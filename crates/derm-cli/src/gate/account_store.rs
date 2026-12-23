@@ -36,7 +36,8 @@
 //!   (`patch_paths::named`, Codex's `apply_patch`);
 //! - a walk with no `path` (Grep, Glob, find, ls, grep): the call's folder.
 //!
-//! How a path is read: as written, trimmed (Claude Code's `expandPath`), and
+//! How a path is read: as written, trimmed, as Claude Code's `expandPath`
+//! reads it ([`claude_spelling`]: trimmed as JavaScript trims, then `~`), and
 //! as Pi 1.6.0's `resolveToCwd` reads it (`utils/paths.js:100-128`: Unicode
 //! spaces as spaces, a leading `@` dropped, `~` and `~/` as `$HOME`, a
 //! `file://` URL decoded); each joined to the call's folder lexically (`..`
@@ -91,7 +92,7 @@
 
 use std::path::{Path, PathBuf};
 
-use derm_core::policy::{Step, SHELL_TOOLS};
+use derm_core::policy::{js_trim, Step, SHELL_TOOLS};
 use derm_core::project::layout;
 use serde_json::Value;
 
@@ -637,15 +638,17 @@ fn nf_stable(s: &str) -> bool {
 }
 
 /// What one named path reaches, in any of its spellings: as written,
-/// trimmed and as Pi's `resolveToCwd` reads it, each joined lexically and
-/// as the kernel walks it, each also shell-unescaped with `tries.unescape`,
-/// and each with [`fallbacks`].
+/// trimmed, and as Claude Code's `expandPath` and Pi's `resolveToCwd` read
+/// it, each joined lexically and as the kernel walks it, each also
+/// shell-unescaped with `tries.unescape`, and each with [`fallbacks`].
 fn reach_of(s: &str, base: Option<&Path>, home: Option<&str>, tries: Tries) -> Reading {
     let mut out = Reading::default();
     let mut spellings = vec![s.to_string(), s.trim().to_string()];
-    match pi_spelling(s, home) {
-        Ok(p) => spellings.push(p),
-        Err(()) => out.unresolved = true,
+    for sp in [claude_spelling(s, home), pi_spelling(s, home)] {
+        match sp {
+            Ok(p) => spellings.push(p),
+            Err(()) => out.unresolved = true,
+        }
     }
     if tries.language {
         for sp in [omp_spelling(s, home), openclaw_spelling(s, home)] {
@@ -1398,6 +1401,19 @@ fn openclaw_media_ref(s: &str) -> bool {
         .filter(|h| h.eq_ignore_ascii_case("media"))
         .and_then(|_| t[5..].trim_start_matches(is_js_space).strip_prefix(':'))
         .is_some_and(|r| media(r.trim_matches(is_js_space)))
+}
+
+/// The path as Claude Code 2.1.322's `expandPath` reads it before joining it
+/// (the `claude` binary's own function): trimmed as JavaScript trims
+/// ([`js_trim`]: U+FEFF too), then `~` and `~/` from `os.homedir()`, which is
+/// `$HOME`. `Err` with no `$HOME`.
+fn claude_spelling(s: &str, home: Option<&str>) -> Result<String, ()> {
+    let p = js_trim(s);
+    if p == "~" || p.starts_with("~/") {
+        let home = home.filter(|h| h.starts_with('/')).ok_or(())?;
+        return Ok(format!("{}{}", home.trim_end_matches('/'), &p[1..]));
+    }
+    Ok(p.to_string())
 }
 
 /// The path as Pi 1.6.0's `resolveToCwd` reads it before joining it
