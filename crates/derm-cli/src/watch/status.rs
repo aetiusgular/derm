@@ -198,6 +198,7 @@ impl Env {
             "QWEN_CODE_SYSTEM_DEFAULTS_PATH",
             "QWEN_CODE_SAFE_MODE",
             "QWEN_CODE_SIMPLE",
+            "COPILOT_HOME",
             "FACTORY_HOME_OVERRIDE",
             "OMP_PROFILE",
             "PI_PROFILE",

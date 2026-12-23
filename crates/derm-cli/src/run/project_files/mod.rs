@@ -24,6 +24,7 @@ use crate::watch::register::{read, strip_jsonc, Registered};
 use crate::watch::status::Env;
 
 pub(crate) mod codex;
+mod copilot_cli;
 mod crush;
 mod droid;
 mod gemini;
@@ -66,9 +67,10 @@ fn no_hooks(what: String, agent: &str, fix: &'static str) -> Taken {
 /// holds it on. `derm acp` (`acp`) takes no `--ungated`.
 pub fn refusal(a: &Args, cwd: &Path, acp: bool) -> Result<(), String> {
     let mut env = Env::real();
-    env.cwd = Some(cwd.to_path_buf());
+    env.cwd = Some(project(a, cwd));
     let taken = match a.harness.id {
         "codex" => unread_config_of_codex(a, &env),
+        "copilot-cli" => copilot_cli::taken(&a.rest, &env),
         "droid" => droid::unread(&a.rest, &env),
         "gemini" => gemini::taken(&a.rest, &env),
         "openclaude" => openclaude::taken(&a.rest, &env, None),
@@ -84,6 +86,19 @@ pub fn refusal(a: &Args, cwd: &Path, acp: bool) -> Result<(), String> {
         return Ok(());
     }
     Err(format!("{why}: {fix}{}", or_ungated(a, acp)))
+}
+
+/// The folder whose files the agent of `a` reads: `cwd`, or the one that its words name.
+fn project(a: &Args, cwd: &Path) -> PathBuf {
+    if a.harness.id != "copilot-cli" {
+        return cwd.to_path_buf();
+    }
+    let words = a.rest.iter().take_while(|word| *word != "--").enumerate();
+    let named = words.filter_map(|(n, word)| match word.strip_prefix("-C")? {
+        "" => a.rest.get(n + 1).map(String::as_str),
+        dir => Some(dir),
+    });
+    named.last().map_or(cwd.to_path_buf(), |dir| cwd.join(dir))
 }
 
 fn or_ungated(a: &Args, acp: bool) -> &'static str {
@@ -227,6 +242,8 @@ fn unread_config_of_codex(a: &Args, env: &Env) -> Option<Taken> {
 /// if you start it there without `derm run`: `None` where they leave it alone.
 pub fn here(id: &str, env: &Env) -> Option<Registered> {
     let (home, cwd) = (env.home.as_deref()?, env.cwd.as_deref()?);
+    let not_here = format!("; derm run {id} does not start here");
+    let stops = |taken: Option<Taken>| taken.map(|taken| said(taken, &not_here));
     match id {
         "claude-code" => {
             use super::claude_gate::{check_plain, Stop};
@@ -236,6 +253,7 @@ pub fn here(id: &str, env: &Env) -> Option<Registered> {
                 Ok(()) => None,
             }
         }
+        "copilot-cli" => stops(copilot_cli::taken(&[], env)),
         "crush" => crush::here(env),
         "droid" => droid::here(env),
         "codex" => {

@@ -5,7 +5,8 @@
 //! chat after a change of its settings, its sign-in or the trust in a folder. A project's
 //! file that came in meanwhile, by `git pull` say, counts from then on (0.74.1; run). A
 //! chat that goes on until then with `/clear` or the next prompt keeps the gate.
-//! OpenClaude and Qwen Code take up theirs within a second or two.
+//! OpenClaude and Qwen Code take up theirs within a second or two, and Copilot CLI with
+//! `/clear`, or once the chat goes into a new worktree.
 //!
 //! derm goes by the same rule as at the start, and looks into the files again only once one
 //! has changed. One that is no JSON does not end a chat, since you may be writing it.
@@ -16,7 +17,7 @@ use std::sync::Arc;
 use std::thread::JoinHandle;
 use std::time::{Duration, SystemTime};
 
-use super::{gemini, openclaude, qwen_code, Sure, Taken};
+use super::{copilot_cli, gemini, openclaude, qwen_code, Sure, Taken};
 use crate::run::args::Args;
 use crate::run::exec;
 use crate::watch::status::Env;
@@ -42,35 +43,39 @@ impl Watch {
     /// kind while it runs.
     pub fn start(a: &Args, cwd: &Path, acp: bool, id: &str, agent: u32) -> Option<Watch> {
         type Files = fn(&[String], &Env) -> Vec<PathBuf>;
-        type Takes = fn(&[String], &Env, &str) -> Option<Taken>;
+        type Takes = Box<dyn Fn(&[String], &Env) -> Option<Taken> + Send>;
+        let mut env = Env::real();
+        env.cwd = Some(super::project(a, cwd));
+        let (words, chat) = (a.rest.clone(), id.to_string());
         let (files, taken, resume): (Files, Takes, &str) = match a.harness.id {
             _ if a.ungated => return None,
-            "gemini" => (
-                gemini::files,
-                |words, env, _| gemini::taken(words, env),
-                "--resume latest",
-            ),
+            "copilot-cli" => {
+                let before = copilot_cli::off_before(&words, &env);
+                (
+                    |_, env| copilot_cli::files(env),
+                    Box::new(move |_, env| copilot_cli::taken_since(&before, env)),
+                    "--continue",
+                )
+            }
+            "gemini" => (gemini::files, Box::new(gemini::taken), "--resume latest"),
             "openclaude" => (
                 openclaude::files,
-                |words, env, chat| openclaude::taken(words, env, Some(chat)),
+                Box::new(move |words, env| openclaude::taken(words, env, Some(&chat))),
                 "--continue",
             ),
             "qwen-code" => (
                 |_, env| qwen_code::files(env),
-                |_, env, _| qwen_code::taken(env),
+                Box::new(|_, env| qwen_code::taken(env)),
                 "--continue",
             ),
             _ => return None,
         };
-        let mut env = Env::real();
-        env.cwd = Some(cwd.to_path_buf());
-        let (words, chat) = (a.rest.clone(), id.to_string());
         let over = Arc::new(AtomicBool::new(false));
         let is_over = over.clone();
         let looks = std::thread::Builder::new().name("derm-project".into());
         let looks = looks.spawn(move || {
             let files = || files(&words, &env);
-            let taken = look(&files, &is_over, &|| taken(&words, &env, &chat))?;
+            let taken = look(&files, &is_over, &|| taken(&words, &env))?;
             exec::end(agent, GRACE);
             Some(taken)
         });
