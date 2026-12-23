@@ -596,6 +596,8 @@ if [ -n "$held" ] && [ "$held" -ge 2500 ]; then ok "$T1D: the tunnel held the re
 # (g2b/judge_g2b.py, j5). The sign-in's file is a plant; the stand-in's mode
 # "logout" goes to the sign-in host by the logout's tunnel and deletes it. Not
 # in a block: g2b-exit.sh takes a file at that path for a live sign-in.
+# harnessAt is the time derm gave its event, which the daemon keeps beside its own
+# (contracts/daemon-protocol.md): it must lie within this logout.
 echo "== derm agents logout's record"
 CRED="$H/signin/claude-code/.credentials.json"
 as "$A" /bin/sh -c 'umask 077; echo plant >"$1"' _ "$CRED" || bad "the plant for the logout"
@@ -608,8 +610,10 @@ LO="$(DC tail "$RUN/daemon.sock" "$RUN/daemon.token" "agents-$SLUG" "$tl" 3 2>/d
 for l in sys.stdin:
     try: e=json.loads(l).get("event") or {}
     except ValueError: continue
-    if e.get("kind")=="signin.logout": print(e.get("source"), json.dumps(e.get("detail"), sort_keys=True))')"
-want="run {\"account\": \"$A\", \"admitted\": [\"platform.claude.com:443\"], \"exitCode\": 0, \"failed\": [], \"fileAfter\": \"no\", \"hadFile\": true, \"revokeAsked\": true, \"revoked\": null}"
+    if e.get("kind")=="signin.logout":
+        d=dict(e.get("detail") or {}); at=d.pop("harnessAt", None)
+        print(e.get("source"), json.dumps(d, sort_keys=True), "in time" if type(at) is int and int(sys.argv[1])<=at<=int(sys.argv[2]) else "harnessAt %r" % (at,))' "$tl" "$(($(date +%s) * 1000 + 999))")"
+want="run {\"account\": \"$A\", \"admitted\": [\"platform.claude.com:443\"], \"exitCode\": 0, \"failed\": [], \"fileAfter\": \"no\", \"hadFile\": true, \"revokeAsked\": true, \"revoked\": null} in time"
 if [ "$code" = 0 ] && [ "$LO" = "$want" ]; then ok "derm agents logout: the person's daemon holds its one signin.logout record, with the fields judge_g2b.py's J5 needs"; else
 	bad "derm agents logout: exit $code, its signin.logout records: '$LO'"
 	tail -8 "$S/log/logout" | cut -c1-600 | sed 's/^/    /'
