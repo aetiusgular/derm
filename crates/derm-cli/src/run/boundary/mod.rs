@@ -199,6 +199,12 @@ fn shape(argv: &[String]) -> Shape<'_> {
     s
 }
 
+/// `--cwd`'s value in the raw argv: the folder the chat starts in.
+#[cfg(unix)]
+pub(crate) fn named_cwd(argv: &[String]) -> Option<&str> {
+    shape(argv).cwd
+}
+
 pub(crate) fn choose_with(argv: &[String], probe: &mut dyn Probe) -> Result<Choice, (u8, String)> {
     let s = shape(argv);
     // An argv `args::parse` will refuse anyway (no harness, an unknown one,

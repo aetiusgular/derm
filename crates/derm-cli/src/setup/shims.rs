@@ -2,9 +2,12 @@
 //! `~/.derm/bin` that execs `derm run <agent>`, so an agent started from a
 //! plain terminal goes through derm's boundary, gate and records. The shim
 //! takes its own folder off `PATH` before it runs derm, so `derm run` finds
-//! the real agent and not the shim again. Written only behind a question;
-//! derm never edits a shell's startup file: it prints the `PATH` line.
+//! the real agent and not the shim again; derm does the same when it is typed
+//! by hand ([`leave_path`]). Written only behind a question; derm never edits
+//! a shell's startup file: it prints the `PATH` line.
 
+use std::ffi::OsStr;
+use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
 use serde_json::Value;
@@ -45,8 +48,8 @@ for e in $PATH; do
   [ \"$e\" = \"$derm_shims\" ] || [ \"$e\" = \"$derm_shims/\" ] || p=\"${{p:+$p:}}$e\"
 done
 unset IFS
-PATH=$p
-export PATH
+# An empty PATH would mean the current folder.
+if [ -n \"$p\" ]; then PATH=$p; export PATH; else unset PATH; fi
 exec '{derm}' run '{id}' -- \"$@\"
 "
     ))
@@ -82,6 +85,61 @@ pub fn plan(rows: &[Value], installed: &[String]) -> Vec<(String, String)> {
         }
     }
     out
+}
+
+/// Takes the shims' folder off this process's `PATH`, and so off that of all
+/// it starts. A shim is never the agent derm looks for: found there, it runs
+/// `derm run` a second time, without the flags typed. A relative entry is read
+/// from `cwd`, the folder a chat starts in, else from the current one. For
+/// `main` alone, while one thread runs.
+pub fn leave_path(cwd: Option<&str>) {
+    let (path, home) = (std::env::var_os("PATH"), derm_core::runtime::home_dir());
+    let (Some(path), Some(home)) = (path, home) else {
+        return;
+    };
+    let Some(left) = without(&path, &home, Path::new(cwd.unwrap_or_default())) else {
+        return;
+    };
+    // SAFETY: one thread runs, so nothing else reads the environment.
+    unsafe {
+        match std::env::join_paths(&left) {
+            Ok(p) if !left.is_empty() => std::env::set_var("PATH", p),
+            // An empty PATH would mean the current folder.
+            _ => std::env::remove_var("PATH"),
+        }
+    }
+}
+
+/// The entries of `path` without `home`'s shim folder, each as it was
+/// written; `None` when it is not among them.
+///
+/// The folder is known by what it is, not by its text. A shim compares the
+/// text, so with its folder on `PATH` through a link or with a doubled slash,
+/// `derm run` and the shim started each other without end.
+pub(super) fn without(path: &OsStr, home: &Path, cwd: &Path) -> Option<Vec<PathBuf>> {
+    let shims = folder(home);
+    let id = |m: std::fs::Metadata| (m.dev(), m.ino());
+    // derm writes no shim through a link (`files::own_folder`), so where a
+    // link there leads may be a folder of the person's own.
+    let own = std::fs::symlink_metadata(&shims)
+        .ok()
+        .filter(std::fs::Metadata::is_dir)
+        .map(id);
+    let is_shims = |entry: &Path| {
+        // An empty entry means the current folder, and stays.
+        if entry.as_os_str().is_empty() {
+            return false;
+        }
+        // bash reads a leading `~` on PATH as the home.
+        let at = match entry.strip_prefix("~") {
+            Ok(rest) => home.join(rest),
+            Err(_) => cwd.join(entry),
+        };
+        at == shims || (own.is_some() && std::fs::metadata(&at).ok().map(id) == own)
+    };
+    let all: Vec<PathBuf> = std::env::split_paths(path).collect();
+    let left: Vec<PathBuf> = all.iter().filter(|e| !is_shims(e)).cloned().collect();
+    (left.len() < all.len()).then_some(left)
 }
 
 /// The line to put in a shell's startup file, which derm does not edit.

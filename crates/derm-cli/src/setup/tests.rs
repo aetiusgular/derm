@@ -683,6 +683,56 @@ fn a_shim_runs_derm_run_with_its_own_folder_off_path() {
     );
 }
 
+/// derm's half of it (`shims::leave_path`): the shims' folder goes however
+/// `PATH` names it, and every other entry stays as it was written.
+#[test]
+fn the_shim_folder_comes_off_path_however_it_is_written() {
+    let d = scratch("offpath");
+    let home = d.join("home");
+    std::fs::create_dir_all(shims::folder(&home)).unwrap();
+    std::os::unix::fs::symlink(&home, d.join("link")).unwrap();
+    let left = |path: &str| -> Option<Vec<String>> {
+        let l = shims::without(path.as_ref(), &home, &home)?;
+        let text = |p: PathBuf| p.into_os_string().into_string().unwrap();
+        Some(l.into_iter().map(text).collect())
+    };
+    let (h, link) = (home.display(), d.join("link"));
+    for own in [
+        format!("{h}/.derm/bin"),
+        format!("{h}/.derm/bin/"),
+        format!("{h}//.derm/./bin//"),
+        format!("{h}/.derm/../.derm/bin"),
+        format!("{}/.derm/bin", link.display()),
+        ".derm/bin".to_string(),
+        "./.derm/bin".to_string(),
+        "~/.derm/bin".to_string(),
+    ] {
+        let path = format!("{own}:/a//b/::{own}:c:");
+        assert_eq!(left(&path).unwrap(), ["/a//b/", "", "c", ""], "{own}");
+        assert_eq!(left(&own).unwrap(), [""; 0], "{own}");
+        assert_eq!(left(&format!(":{own}")).unwrap(), [""], "{own}");
+    }
+    for path in ["", ":", "/a:/b:", ".", "~", "bin"] {
+        assert_eq!(left(path), None, "{path:?}");
+    }
+    for near in ["", "/.derm", "/.derm/bin/pi", "/.derm/bin2"] {
+        assert_eq!(left(&format!("{h}{near}:/a")), None, "{near:?}");
+    }
+}
+
+/// derm writes no shim through a link, so a link at `~/.derm/bin` leaves the
+/// folder it leads to on `PATH`.
+#[test]
+fn a_link_at_the_shim_folder_does_not_take_the_persons_own_folder_off_path() {
+    let home = scratch("offlink");
+    let bin = home.join("bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    std::fs::create_dir_all(home.join(".derm")).unwrap();
+    std::os::unix::fs::symlink(&bin, shims::folder(&home)).unwrap();
+    let path = format!("{}:{}", shims::folder(&home).display(), bin.display());
+    assert_eq!(shims::without(path.as_ref(), &home, &home), Some(vec![bin]));
+}
+
 #[test]
 fn a_shim_refuses_a_path_it_cannot_quote_and_a_name_that_is_not_plain() {
     let dir = Path::new("/home/u/.derm/bin");
