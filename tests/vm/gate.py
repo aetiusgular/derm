@@ -96,6 +96,7 @@ SHELLCHECK = ("https://github.com/koalaman/shellcheck/releases/download/v0.11.0/
 NODE_VERSION = "24.23.0"
 NODE_PIN = (f"https://registry.npmjs.org/node-linux-x64/-/node-linux-x64-{NODE_VERSION}.tgz",
             "54190051b6d6d588d2b4887d5b360400ef45a4aa4b9897aefcf3a565ca0c7a24")
+UNZIP = "/usr/bin/unzip"
 # Words the worker's triage acts on (a usage limit holds the queue, a sign-in
 # goes to Tony): in a test's own output here they are only text.
 TRIAGE = re.compile(r"hit your|out of credits|usage_limit_reached|run /login|Not logged in|refresh token|invalid_grant|"
@@ -260,6 +261,12 @@ def prepare(src, suite):
     why = tools(suite)
     if why:
         return why
+    # The Mac runner's tests run its step with the machine's own unzip, as on
+    # CI's runner. A snapshot older than provision.sh's line has none.
+    if not suite and not os.path.exists(UNZIP):
+        apt = ("env", "DEBIAN_FRONTEND=noninteractive", "NEEDRESTART_MODE=l", "apt-get", "-q", "-o", "DPkg::Lock::Timeout=300")
+        sh(*apt, "update")
+        sh(*apt, "install", "-y", "--no-install-recommends", "unzip")
     sh("useradd", "--create-home", "--shell", "/bin/bash", USER)
     os.makedirs(f"{HOME}/.rustup/toolchains")
     sh("cp", "-a", root, f"{HOME}/.rustup/toolchains/")

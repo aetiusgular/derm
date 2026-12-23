@@ -443,6 +443,54 @@ class Gate(unittest.TestCase):
                 got = [x[1] for x in did[:first] if x[0] == "fetch"]
                 self.assertTrue(got and all(x.startswith(d + "/tools/") for x in got), got)
 
+    def test_a_vm_without_unzip_gets_the_archives_before_the_gates_user_is_made(self):
+        # The Mac runner's tests run its step with the machine's own unzip.
+        answers = f"v{gate.NODE_VERSION}\nversion: 0.11.0\n"
+        did = []
+        for has, suite in ((False, False), (True, False), (False, True)):
+            did.clear()
+            with (
+                tempfile.TemporaryDirectory() as d,
+                mock.patch.multiple(
+                    gate,
+                    HOME=d + "/home",
+                    UNZIP=d + ("" if has else "/none"),
+                    tools=lambda suite: None,
+                    sh=lambda *a: did.append(a),
+                    as_gate=lambda cmd: (0, "gate\n" if cmd.startswith("id -Gn") else answers),
+                    log=lambda m: None,
+                ),
+                mock.patch.object(gate.os.path, "isdir", lambda p: p.startswith("/root/.rustup")),
+                mock.patch.object(gate.os, "makedirs"),
+            ):
+                self.assertIsNone(gate.prepare("/x", suite))
+            apt = [i for i, x in enumerate(did) if "apt-get" in x]
+            if has or suite:
+                self.assertEqual(apt, [])
+                continue
+            self.assertEqual([did[i][-1] for i in apt], ["update", "unzip"])
+            self.assertIn("install", did[apt[1]])
+            self.assertLess(apt[1], [x[0] for x in did].index("useradd"))
+
+    def test_an_archive_that_fails_settles_nothing(self):
+        # sh raises, and main says so with no command run.
+        def sh(*argv):
+            if "apt-get" in argv:
+                raise subprocess.CalledProcessError(100, argv)
+
+        with tempfile.TemporaryDirectory() as d:
+            Path(d, ".github/workflows").mkdir(parents=True)
+            shutil.copy(REPO / ".github/workflows/ci.yml", Path(d, ".github/workflows/ci.yml"))
+            with (
+                mock.patch.multiple(gate, HOME=d + "/home", UNZIP=d + "/none", tools=lambda suite: None, sh=sh),
+                mock.patch.object(gate.os.path, "isdir", lambda p: p.startswith("/root/.rustup")),
+                mock.patch.object(gate, "as_gate") as ran,
+                mock.patch.object(gate, "log") as log,
+            ):
+                self.assertEqual(gate.main("gate", d), 1)
+                ran.assert_not_called()
+        self.assertIn("not settled: CalledProcessError", log.call_args_list[-1].args[0])
+
     def test_the_pinned_node_is_the_major_ci_yml_names(self):
         ci = (REPO / ".github/workflows/ci.yml").read_text()
         self.assertIsNone(gate.node_drift(ci))

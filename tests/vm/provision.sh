@@ -173,7 +173,7 @@ mapfile -t KERNEL_PKGS < <(kernel_packages)
 [ "${#KERNEL_PKGS[@]}" = 2 ] || exit 1
 apt-get install -y -q "${KERNEL_PKGS[@]}" \
 	build-essential pkg-config git curl ca-certificates python3 sudo tmux acl bubblewrap \
-	auditd nftables apparmor nodejs npm util-linux-extra strace
+	auditd nftables apparmor nodejs npm util-linux-extra unzip strace
 # Boot the host's kernel by default.
 sed -i "s|^GRUB_DEFAULT=.*|GRUB_DEFAULT=\"Advanced options for Ubuntu>Ubuntu, with Linux $HOST_KERNEL\"|" /etc/default/grub
 update-grub
