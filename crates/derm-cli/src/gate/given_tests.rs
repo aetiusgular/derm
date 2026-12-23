@@ -557,12 +557,20 @@ fn helper_looks_with_no_room_for_a_thread() {
     if std::env::var_os(NO_ROOM).is_none() {
         return;
     }
-    // SAFETY: an all-zero rlimit is valid. getrlimit fills one, and setrlimit
-    // reads one.
+    // The memory it has now, and 1 MiB: room for its own small allocations, for
+    // which musl asks the system for more, and none for a thread's 2 MiB stack.
+    let statm = std::fs::read_to_string("/proc/self/statm").unwrap();
+    let pages: libc::rlim_t = statm.split(' ').next().unwrap().parse().unwrap();
+    // SAFETY: an all-zero rlimit is valid. getrlimit fills one, setrlimit reads
+    // one, and sysconf only answers.
     let given = unsafe {
+        let page = libc::sysconf(libc::_SC_PAGESIZE) as libc::rlim_t;
         let mut was: libc::rlimit = std::mem::zeroed();
         assert_eq!(libc::getrlimit(libc::RLIMIT_AS, &mut was), 0);
-        let none = libc::rlimit { rlim_cur: 1, ..was };
+        let none = libc::rlimit {
+            rlim_cur: pages * page + (1 << 20),
+            ..was
+        };
         assert_eq!(libc::setrlimit(libc::RLIMIT_AS, &none), 0);
         let given = in_time(LOOKS_FOR, BTreeMap::new);
         assert_eq!(libc::setrlimit(libc::RLIMIT_AS, &was), 0);
