@@ -9,6 +9,7 @@
 #[path = "../support/exec.rs"]
 mod exec;
 
+mod claude_code;
 mod codex;
 mod pi;
 
