@@ -14,6 +14,8 @@
 //! on Windows nothing here runs.
 
 #[cfg(unix)]
+use super::work::{id, At, Id};
+#[cfg(unix)]
 use derm_core::policy::{
     fold_text, names_control_path, names_entry, CONTROL_PATHS, RUNS_LATER_PATHS, SECRET_PATHS,
 };
@@ -34,10 +36,6 @@ const READS: &[&str] = &[
     "hover", "inspect", "list", "log", "lookup", "ls", "query", "read", "search", "show", "stat",
     "status", "tree", "view",
 ];
-
-/// The most words of one field that are looked up.
-#[cfg(unix)]
-const MAX_WORDS: usize = 4000;
 
 /// Tools whose every field that may name a file does.
 #[cfg(unix)]
@@ -108,7 +106,7 @@ pub fn writes(normalized: &str, harness: &str) -> bool {
 
 /// A value that could name a file.
 #[cfg(unix)]
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 enum Kind {
     /// It can be nothing else.
     Sure,
@@ -177,9 +175,6 @@ fn in_text(text: &str, words: bool) -> Vec<(String, Kind)> {
         if words {
             for w in line.split_whitespace().chain(line.split(apart)) {
                 out.extend([w.to_string(), bare(w)]);
-            }
-            if out.len() > MAX_WORDS {
-                break;
             }
         }
     }
@@ -486,6 +481,11 @@ fn forms(given: &str) -> Option<Vec<String>> {
         }
         let f = out[i].clone();
         i += 1;
+        // Unicode's other forms of a name take the longest.
+        let each = if f.is_ascii() { 20 } else { 300 };
+        if f.len() <= MAX_PATH && !super::work::spend(each * f.len()) {
+            return None;
+        }
         let mut next = vec![f.trim().to_string()];
         next.extend(f.strip_prefix('@').map(str::to_string));
         let mut inner = f.chars();
@@ -514,7 +514,8 @@ fn forms(given: &str) -> Option<Vec<String>> {
             }
             next.push(percent_decoded(&f));
             // `a.ts:12`, `a.ts#L1`, `a?x`: a place in the file.
-            next.extend(f.match_indices([':', '?', '#']).map(|(i, _)| f[..i].into()));
+            let cuts = f.match_indices([':', '?', '#']).take(MAX_FORMS + 2);
+            next.extend(cuts.map(|(i, _)| f[..i].into()));
         }
         for n in next {
             if !n.is_empty() && !out.contains(&n) {
@@ -634,6 +635,7 @@ pub fn reason(
     } else {
         written(input, "", normalized, 0, &mut files);
     }
+    super::work::start();
     files.retain(|(v, _)| !v.is_empty());
     if super::taint::facts::WRITERS.contains(&normalized)
         && !files.iter().any(|(_, k)| *k == Kind::Sure)
@@ -641,9 +643,10 @@ pub fn reason(
         return Some("a write that names no file derm can read".into());
     }
     let mut seen = std::collections::HashSet::new();
-    files.retain(|(v, k)| *k != Kind::Text || seen.insert(v.clone()));
+    files.retain(|f| seen.insert(f.clone()));
     let guard = Guard::new(input, folders, homes);
-    files.iter().find_map(|(v, k)| guard.reason(v, *k))
+    let why = files.iter().find_map(|(v, k)| guard.reason(v, *k));
+    why.or_else(|| super::work::over().map(Into::into))
 }
 
 /// The text with the home's variables (`$HOME`, `${HOME}`, `%USERPROFILE%`)
@@ -685,6 +688,11 @@ fn home_expanded(t: &str, home: &str) -> Option<(String, usize)> {
 /// folder too.
 #[cfg(unix)]
 fn readings(p: &str, homes: &[PathBuf], folders: &[PathBuf]) -> Vec<(PathBuf, bool)> {
+    // Up to seven spellings for each home, from each folder.
+    let most = (1 + 7 * homes.len()) * (1 + folders.len());
+    if !super::work::spend(most * (100 + p.len() / 8)) {
+        return Vec::new();
+    }
     let mut spelled = vec![p.to_string()];
     if p.contains('\\') {
         spelled.extend([p.replace('\\', "/"), p.replace('\\', "")]);
@@ -738,15 +746,23 @@ fn folders_in(
         "basepath",
         "base_path",
     ];
-    if depth > 64 || out.len() > MAX_FORMS {
-        return;
+    if depth > 64 {
+        return super::work::leave_out();
     }
     match v {
         Value::String(s) => {
             let low = key.to_ascii_lowercase();
             let names = FIELDS.iter().any(|f| low.ends_with(f));
             if names && !s.is_empty() && s.len() <= MAX_PATH && !s.contains('\0') {
-                out.extend(readings(s, homes, chat).into_iter().map(|(at, _)| at));
+                for (at, _) in readings(s, homes, chat) {
+                    if out.contains(&at) {
+                        continue;
+                    }
+                    if out.len() > MAX_FORMS {
+                        return super::work::leave_out();
+                    }
+                    out.push(at);
+                }
             }
         }
         Value::Array(a) => a
@@ -811,6 +827,12 @@ impl<'a> Guard<'a> {
     /// Why a write to `value` asks.
     fn reason(&self, value: &str, kind: Kind) -> Option<String> {
         let sure = kind == Kind::Sure;
+        // A name with many blanks around it is still one.
+        let value = if kind == Kind::Text && value.len() > MAX_TEXT {
+            value.trim()
+        } else {
+            value
+        };
         if sure && !plain(value, false) && !(plain(value, true) && self.there(value)) {
             return Some(NOT_PLAIN.into());
         }
@@ -819,7 +841,7 @@ impl<'a> Guard<'a> {
         }
         let forms = match forms(value) {
             Some(f) => f,
-            None if sure => return Some(NOT_PLAIN.into()),
+            None if sure => return Some(super::work::over().unwrap_or(NOT_PLAIN).into()),
             None => vec![value.to_string()],
         };
         // Text, not a path: only where it would really lead counts.
@@ -834,11 +856,16 @@ impl<'a> Guard<'a> {
             for (abs, link_only) in readings(&p, self.homes, &self.folders) {
                 // A tool may read `..` before it opens the path, or leave it
                 // to the system, which takes it after the link before it.
-                for a in [without_dot_dot(&abs), abs] {
+                let short = without_dot_dot(&abs);
+                let other = (short != abs).then_some(abs);
+                for a in std::iter::once(short).chain(other) {
                     if let Some(why) = self.at(&a, text || link_only) {
                         return Some(why);
                     }
                 }
+            }
+            if let Some(why) = super::work::over() {
+                return Some(why.into());
             }
         }
         None
@@ -846,7 +873,8 @@ impl<'a> Guard<'a> {
 
     fn at(&self, a: &Path, text: bool) -> Option<String> {
         let Some(place) = leads(a) else {
-            return Some("where the file really is cannot be read".into());
+            let why = super::work::over().unwrap_or("where the file really is cannot be read");
+            return Some(why.into());
         };
         // By identity, so another letter case, a linked home and a second name
         // for the file itself count too.
@@ -873,7 +901,12 @@ impl<'a> Guard<'a> {
         if text && !place.links.iter().any(linked) {
             return None;
         }
-        named(&fold_text(&below.to_string_lossy())).map(|what| format!("the file really is {what}"))
+        let below = below.to_string_lossy();
+        // The lists hold some 150 names.
+        if !super::work::spend(150 * (40 + below.len())) {
+            return super::work::over().map(Into::into);
+        }
+        named(&fold_text(&below)).map(|what| format!("the file really is {what}"))
     }
 }
 
@@ -899,15 +932,6 @@ fn named(text: &str) -> Option<String> {
 }
 
 #[cfg(unix)]
-type Id = (u64, u64);
-
-#[cfg(unix)]
-fn id(p: &Path) -> Option<Id> {
-    use std::os::unix::fs::MetadataExt;
-    std::fs::metadata(p).ok().map(|m| (m.dev(), m.ino()))
-}
-
-#[cfg(unix)]
 struct Place {
     path: PathBuf,
     /// Every folder and file on the way that exists.
@@ -920,12 +944,12 @@ struct Place {
 
 /// Where an absolute path leads, the way the system walks it: each link
 /// followed, `..` taken after the link before it, what is missing kept as
-/// written. `None` when that cannot be read (a loop, no permission).
+/// written. `None` when that cannot be read (a loop, no permission), or derm
+/// has looked up all it does for one call.
 #[cfg(unix)]
 fn leads(p: &Path) -> Option<Place> {
     use std::ffi::OsString;
     use std::io::ErrorKind::{InvalidFilename, NotADirectory, NotFound};
-    use std::os::unix::fs::MetadataExt;
     use std::path::Component;
     let parts = |p: &Path| -> Vec<OsString> {
         p.components()
@@ -937,6 +961,9 @@ fn leads(p: &Path) -> Option<Place> {
             })
             .collect()
     };
+    if !super::work::spend(1_000 + 50 * p.as_os_str().len()) {
+        return None;
+    }
     let mut todo = parts(p);
     let mut at: Vec<(OsString, Option<Id>)> = Vec::new();
     let mut links = Vec::new();
@@ -951,9 +978,8 @@ fn leads(p: &Path) -> Option<Place> {
                 .chain(at.iter().map(|(n, _)| n.as_os_str()))
                 .chain([part.as_os_str()])
                 .collect();
-            match std::fs::symlink_metadata(&here) {
-                Ok(m) if m.file_type().is_symlink() => {
-                    let to = std::fs::read_link(&here).ok()?;
+            match super::work::at(&here)? {
+                Ok(At::Link(to)) => {
                     links.push(here);
                     if links.len() > MAX_LINKS {
                         return None;
@@ -964,7 +990,7 @@ fn leads(p: &Path) -> Option<Place> {
                     todo.extend(parts(&to));
                     continue;
                 }
-                Ok(m) => found = Some((m.dev(), m.ino())),
+                Ok(At::There(i)) => found = Some(i),
                 Err(e) if matches!(e.kind(), NotFound | NotADirectory | InvalidFilename) => {}
                 Err(_) => return None,
             }
