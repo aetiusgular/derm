@@ -42,8 +42,8 @@
 #   app that macOS keeps track of, so its attribute com.apple.provenance is on
 #   nothing;
 # - derm-runner: made minutes before, with a made-up key and address, and floor 0;
-# - the machine: its macOS version, no traces of earlier runs, no rules of other
-#   software in pf and no VPN;
+# - the machine: its macOS version, developer tools whose licence is accepted, no
+#   traces of earlier runs, no rules of other software in pf and no VPN;
 # - stage 1's own step, which is not here: what it does around these parts.
 #
 # Never run it on a person's Mac: it makes the user derm-runner and leaves it,
@@ -204,14 +204,15 @@ the_flags_note() {
 	fi
 }
 
-nothing_left() { # $1 after what
-	local d left=""
+nothing_left() { # $1 after what; the rest: more places that it empties
+	local d left="" after="$1"
+	shift
 	for d in /usr/local/lib/derm /private/etc/derm /private/var/lib/derm "$DB/derm" /private/etc/ssh/sshd_config.d/100-derm.conf /private/etc/sudoers.d/derm-* \
 		/Library/LaunchDaemons/io.github.aetiusgular.derm.agents-pf.plist /private/var/root/derm-g2a-bridge.* /private/tmp/derm-g2a-bridge.* /private/tmp/derm-m15* \
-		"$DB/derm-g2a-bridge.lock" "$DB"/derm-g2b-stage1.*; do there "$d" && left="$left $d"; done
+		"$DB/derm-g2a-bridge.lock" "$DB"/derm-g2b-stage1.* "$@"; do there "$d" && left="$left $d"; done
 	for d in derm-cim15 derm-cim15b; do id "$d" >/dev/null 2>&1 && left="$left the user $d"; done
 	pgrep -u derm-runner -f derm- >/dev/null 2>&1 && left="$left programs of derm-runner's: $(pgrep -lu derm-runner -f derm- | tr '\n' ' ')"
-	[ -z "$left" ] && ok "after $1 nothing of derm's or of the tests' is left" || bad "after $1 this is left:$left"
+	[ -z "$left" ] && ok "after $after nothing of derm's or of the tests' is left" || bad "after $after this is left:$left"
 }
 
 bridge() {
@@ -248,7 +249,8 @@ bridge() {
 	[ -n "$last" ] && [ "$out" = "$(cat "$RECORD")" ] && ok "g2a-bridge-result gives derm-runner the whole record" || bad "g2a-bridge-result: $(printf '%s' "$out" | tail -n 3 | tr '\n' ' ')"
 	show_deny_files "after"
 	the_flags_note "$was"
-	nothing_left "the step"
+	# In that home too: the step's next start would stop at it (nothing_earlier).
+	nothing_left "the step" /Users/derm-runner/.derm /Users/derm-runner/.config/derm "/Users/derm-runner/Library/Application Support/derm"
 }
 
 # A file's lines as they come, until the process $2 that writes them has ended.

@@ -2046,7 +2046,19 @@ class Bridge(unittest.TestCase):
                 f'[ -f "{d}/fake-zip" ] && cp "$(cat "{d}/fake-zip")" "$o" && printf 200 && exit 0\n'
                 "printf 401; exit 22\n"
             ),
-            "sudo": '#!/bin/sh\n[ "$1" = -n ] && shift\n[ "$1" = -u ] && shift 2\nexec "$@"\n',
+            "sudo": (
+                '#!/bin/sh\nwhile :; do case $1 in -n | -H) shift ;; -u) FAKE_AS=$2; export FAKE_AS; shift 2 ;; *) break ;; esac; done\n'
+                'exec "$@"\n'
+            ),
+            # Apple's stub, which finds the real one: a test may give either user
+            # another end for it (a file of shell, python-root or python-derm-runner).
+            "stub-python3": (
+                f'#!/bin/sh\nwho=${{FAKE_AS:-root}}\necho "$who $*" >>"{d}/python-calls"\n'
+                f'[ ! -f "{d}/python-$who" ] || . "{d}/python-$who"\nexec "{sys.executable}" "$@"\n'
+            ),
+            "xcode-select": '#!/bin/sh\n[ "$*" = -p ] || exit 99\necho /Applications/Xcode.app/Contents/Developer\n',
+            # Nothing of derm-runner's runs.
+            "pgrep": "#!/bin/sh\nexit 1\n",
             "dscl": f'#!/bin/sh\ncase "$*" in *NFSHomeDirectory*) echo "NFSHomeDirectory: {self.home}" ;; esac\nexit 0\n',
             "id": (
                 '#!/bin/sh\n[ "$1" = -u ] && [ "${2-}" = derm-runner ] && { echo 1234; exit 0; }\n'
@@ -2092,6 +2104,9 @@ class Bridge(unittest.TestCase):
         ):
             text, n = re.subn(rf"(?m)^{name}=.*$", f"{name}={value}", text)
             self.assertEqual(n, 1, name)
+        # test_python3_runs_as_root_and_as_derm_runner_before_the_fetch holds the constant.
+        self.python = self.bin / "stub-python3"
+        text = re.sub(r"(?m)^PYTHON=.*$", f"PYTHON={self.python}", text)
         self.step.write_text(text)
         self.step.chmod(0o755)
         self.rstep = d / "g2a-bridge-result"
@@ -2789,6 +2804,171 @@ facts: exit 0
         self.assertIn("refused: no copy of this step", out)
         self.nothing_happened()
         self.assertEqual(list(self.tmp.iterdir()), [], "an empty copy is left")
+
+    def quick(self):
+        """The start's wait for the work, as long as elsewhere here, in smaller steps."""
+        (self.bin / "sleep").write_text("#!/bin/sh\nexec /bin/sleep 0.1\n")
+        (self.bin / "sleep").chmod(0o755)
+        self.step.write_text(re.sub(r"(?m)^WAIT=.*$", "WAIT=1500", self.step.read_text()))
+
+    def python_refused(self, who, said):
+        """The step stopped at python3, as `who`: its last line, and nothing done."""
+        rc, out = self.run_step(FAKE_ZIP=self.d / "artifact.zip")
+        self.assertEqual(rc, 1, out)
+        end = self.result.read_text().splitlines()[-1]
+        self.assertTrue(end.startswith(f"g2a-bridge: end: FAIL (refused: {self.python} does not run as {who}: {said}"), end)
+        self.assertTrue(end.endswith("; nothing fetched, installed or changed)"), end)
+        for command in ("sudo xcodebuild -license", "xcode-select --install"):
+            self.assertIn(command, end)
+        self.assertNotIn("inventory", self.result.read_text())
+        self.assertFalse(self.calls.exists(), "a fetch was made")
+        self.assertFalse(Path(self.d, "tests-ran").exists(), "the tests ran")
+        self.assertEqual([*self.work.iterdir(), *self.tmp.iterdir()], [], "a folder or a copy is left")
+        self.assertFalse(self.lock.exists(), "the lock is left")
+
+    def test_python3_runs_as_root_and_as_derm_runner_before_the_fetch(self):
+        """The tests call /usr/bin/python3 as each of the two. On a Mac that is
+        Apple's stub for the one in its developer tools."""
+        text = BRIDGE.read_text()
+        self.assertEqual(re.findall(r"(?m)^PYTHON=.*$", text), ["PYTHON=/usr/bin/python3"])
+        # Time for a user's first call, and both within the start's own wait.
+        limit, wait = (int(re.search(rf"(?m)^{n}=(\d+)$", text)[1]) for n in ("PYTHON_LIMIT", "WAIT"))
+        self.assertGreaterEqual(limit, 60)
+        self.assertLess(2 * limit, wait)
+        self.quick()
+        _, size, sha = bridge_bundle(self.d)
+        self.write_pin(size, sha)
+        v = "%d.%d.%d" % sys.version_info[:3]
+        # A user's first call looks for the real one, and may say so.
+        for says in ("", "echo 'xcrun: looking for python3' >&2\necho 3.0.0\n"):
+            with self.subTest(says=says):
+                for who in ("root", "derm-runner"):
+                    (self.d / f"python-{who}").write_text(says)
+                (self.d / "python-calls").unlink(missing_ok=True)
+                rc, out = self.run_step(FAKE_ZIP=self.d / "artifact.zip")
+                self.assertEqual(rc, 0, out)
+                res = self.result.read_text()
+                lines = f"\n{self.python} as root: {v}\n{self.python} as derm-runner: {v}\n"
+                self.assertIn(lines, res)
+                self.assertLess(res.index(lines), res.index("\nfetch: "))
+                calls = (self.d / "python-calls").read_text().splitlines()
+                self.assertEqual([c.partition(" -c ")[0] for c in calls], ["root -I -B", "derm-runner -I -B"])
+        # With Apple's own stub, in CI.
+        ci = (HERE.parent / "ci/mac-runner.sh").read_text()
+        self.assertIn('*"/usr/bin/python3 as root: "*"/usr/bin/python3 as derm-runner: "*"end: FAIL (the artifact could not be fetched)"*)', ci)
+
+    def test_a_python3_that_does_not_run_stops_the_step_before_the_fetch(self):
+        self.quick()
+        self.step.write_text(re.sub(r"(?m)^PYTHON_LIMIT=.*$", "PYTHON_LIMIT=1", self.step.read_text()))
+        _, size, sha = bridge_bundle(self.d)
+        self.write_pin(size, sha)
+        # Apple's words for a licence that nobody has accepted, and the exit that
+        # its stub for git gives with them (reported); then its words where the
+        # tools have gone.
+        licence = "You have not agreed to the Xcode license agreements. Please run 'sudo xcodebuild -license' from within a Terminal window to review and agree to the Xcode and Apple SDKs license."
+        gone = "xcrun: error: invalid active developer path (/Library/Developer/CommandLineTools), missing xcrun at: /Library/Developer/CommandLineTools/usr/bin/xcrun"
+        for who in ("root", "derm-runner"):
+            for does, said in (
+                (f'printf "\\n%s\\n" "{licence}" >&2; exit 69', f"exit 69, {licence}"),
+                (f'echo "{gone}" >&2; exit 1', f"exit 1, {gone}"),
+                ("exec /bin/sleep 60", "exit 124, TIMED OUT after 1s"),
+                ("echo Python; exit 0", "exit 0, Python"),
+                (f'"{sys.executable}" "$@"; echo late >&2; exit 3', "exit 3, "),
+            ):
+                with self.subTest(who=who, does=does[:40]):
+                    (self.d / f"python-{who}").write_text(does + "\n")
+                    self.python_refused(who, said)
+            (self.d / f"python-{who}").unlink()
+
+    def test_with_no_developer_tools_python3_is_not_started(self):
+        """The stub would ask for them in a window on the screen."""
+        self.quick()
+        _, size, sha = bridge_bundle(self.d)
+        self.write_pin(size, sha)
+        none = "xcode-select: error: unable to get active developer directory, use `sudo xcode-select --switch path/to/Xcode.app` to set one (or see `man xcode-select`)"
+        (self.bin / "xcode-select").write_text(f"#!/bin/sh\ncat >&2 <<'EOF'\n{none}\nEOF\nexit 2\n")
+        self.python_refused("root", f"exit 2, {none}")
+        self.assertFalse((self.d / "python-calls").exists(), "python3 was started")
+
+    def test_what_an_earlier_run_left_stops_the_step_with_the_command_that_clears_it(self):
+        """derm-runner's own policy would answer a hook in the tests' approver's
+        place, and an old socket passes for the new daemon's. In CI that home is
+        always new; on a Mac a run that was killed leaves it as it was."""
+        self.quick()
+        self.write_pin(10, "a" * 64)
+        support = self.home / "Library/Application Support"
+        others = [support / "other", self.home / ".config/other", self.tmp / "other"]
+        for p in others:
+            p.parent.mkdir(parents=True, exist_ok=True)
+            p.write_text("x")
+
+        def folder(p):
+            p.mkdir()
+            (p / "policy.json").write_text("{}")
+
+        def dangling(p):
+            p.symlink_to(self.d / "gone")
+
+        derm, config, state, m15 = self.home / ".derm", self.home / ".config/derm", support / "derm", self.tmp / "derm-m15"
+        for left in ([derm], [config], [state], [m15], [derm, config, state, m15]):
+            for make in (folder, dangling):
+                with self.subTest(left=[str(p.relative_to(self.d)) for p in left], make=make.__name__):
+                    # What a subtest that failed has left goes first.
+                    subprocess.run(["rm", "-rf", *map(str, left)], check=True, timeout=30)
+                    for p in left:
+                        make(p)
+                    rc, out = self.run_step()
+                    self.assertEqual(rc, 64, out)
+                    names = " ".join(f"'{p}'" for p in left)
+                    self.assertIn(f"g2a-bridge: refused: an earlier run left {names}, ", out)
+                    self.assertIn(f"(to take it out: sudo rm -rf {names}); nothing fetched, installed or changed\n", out)
+                    self.nothing_happened()
+                    self.assertTrue(all(os.path.lexists(p) for p in left), "the step removed it")
+                    # That command, as it is printed, takes out these and no other.
+                    subprocess.run(["/bin/sh", "-c", re.search(r"sudo (rm -rf .*)\); nothing", out)[1]], check=True, timeout=30)
+                    self.assertFalse(any(os.path.lexists(p) for p in left), "it is still there")
+                    self.assertTrue(all(p.exists() for p in others))
+        rc, out = self.run_step()
+        self.assertIn("the artifact could not be fetched", out)
+        # CI's run by hand holds the step's own end to the same places.
+        state.mkdir()
+        said = self.of_by_hand_sh('nothing_left "the step" "$@"', derm, state)
+        self.assertRegex(said, rf"after the step this is left:.* {re.escape(str(state))}\b")
+        self.assertNotIn(str(derm), said)
+        places = ' /Users/derm-runner/.derm /Users/derm-runner/.config/derm "/Users/derm-runner/Library/Application Support/derm"\n'
+        self.assertIn('\tnothing_left "the step"' + places, (HERE.parent / "ci/by-hand.sh").read_text())
+
+    def test_beside_a_run_that_is_going_nothing_of_it_is_named_for_removal(self):
+        """A second start finds the first one's derm, its state and its daemon."""
+        self.write_pin(10, "a" * 64)
+        self.lock.mkdir()
+        (self.lock / "pid").write_text(f"{os.getpid()}\n")
+        made = (self.derm[0], self.home / ".derm", self.tmp / "derm-m15")
+        for p in made:
+            p.mkdir()
+        (self.bin / "pgrep").write_text("#!/bin/sh\necho 4242\n")
+        going = f"g2a-bridge: refused: a run is going (process {os.getpid()}); ask for g2a-bridge-result; nothing fetched, installed or changed\n"
+        self.assertEqual(self.run_step(), (64, going))
+        # Nor is its lock cleared when it starts just after this one has looked.
+        for p in made:
+            p.rmdir()
+        shutil.rmtree(self.lock)
+        (self.bin / "pgrep").write_text(f'#!/bin/sh\nmkdir "{self.lock}" && echo {os.getpid()} >"{self.lock}/pid"\nexit 1\n')
+        self.assertEqual(self.run_step(), (64, going))
+        self.assertEqual((self.lock / "pid").read_text(), f"{os.getpid()}\n")
+        self.assertFalse(self.calls.exists(), "a fetch was made")
+
+    def test_a_daemon_of_an_earlier_run_stops_the_step(self):
+        """It would answer in the place of the one that is tested."""
+        self.write_pin(10, "a" * 64)
+        for says, code in (("4242", 0), ("pgrep: Cannot get process list", 3)):
+            with self.subTest(code=code):
+                (self.bin / "pgrep").write_text(f'#!/bin/sh\n[ "$*" = "-u derm-runner -x derm-daemon" ] || exit 1\necho "{says}"\nexit {code}\n')
+                rc, out = self.run_step()
+                self.assertEqual(rc, 64, out)
+                self.assertIn(f"g2a-bridge: refused: derm-daemon still runs as derm-runner, from an earlier run ({says}), ", out)
+                self.assertIn("(to end it: sudo pkill -u derm-runner -x derm-daemon); nothing fetched, installed or changed\n", out)
+                self.nothing_happened()
 
     def test_d_over_ssh_with_full_disk_access_nothing_changes_but_two_lines(self):
         """No new session and no floor of its own (mac-run has it)."""
