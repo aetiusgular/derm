@@ -503,8 +503,8 @@ jobs:
           command -v sed tr head cut
           sed --version 2>&1 | head -1 || true
           # Run 51176078385: stand-ins that http.server started had no port
-          # after 20 s. This shows whether its reverse lookup is slow here; it
-          # is a fact in the log and fails nothing.
+          # after 20 s; why is not known. This shows whether its reverse lookup
+          # is slow here (0.0 s in the next run); it fails nothing.
           python3 -c '
           import os, socket, threading, time
           said = []

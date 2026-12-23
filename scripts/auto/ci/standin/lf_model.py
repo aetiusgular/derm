@@ -155,7 +155,8 @@ class Handler(BaseHTTPRequestHandler):
 class Server(ThreadingHTTPServer):
     def server_bind(self):
         # As http.server's, less its socket.getfqdn(host): a reverse lookup of
-        # 127.0.0.1, which nothing here reads and which may take long.
+        # 127.0.0.1, which nothing here reads. That it was why run 51176078385
+        # had no port is not shown: the next run's took 0.0 s.
         socketserver.TCPServer.server_bind(self)
         self.server_name, self.server_port = self.server_address[:2]
 

@@ -386,12 +386,16 @@ esac""",
 esac""",
     "sudo": """while [ $# -gt 0 ]; do case "$1" in
 -n|-H|--) shift ;;
--u) shift 2 ;;
+-u) who="$2"; shift 2 ;;
 --preserve-env=*) [ -e "$R/setenv" ] || { echo "sudo: sorry, you are not allowed to set the following environment variables: ${1#*=}" >&2; exit 1; }; shift ;;
 *) break ;;
 esac; done
 # Root reads any folder, and there may be no IPv6, where these tests run.
 case "$*" in "/usr/bin/env DERM_TEST_HOME=record /bin/ls "*/none) echo "ls: none: Permission denied" >&2; exit 1 ;; esac
+# The account cannot read the runner's own folder, and Python without -I
+# looks there first: its import, not its connect, then ends with this (run of
+# d924a31a; importlib's _path_importer_cache catches FileNotFoundError alone).
+case "$who:$PWD:$*" in derm-cim*:/:*) ;; derm-cim*"python3 -I "*) ;; derm-cim*python3*) echo "PermissionError: [Errno 13] Permission denied"; exit 1 ;; esac
 case "$*" in *"import socket, sys"*::ffff*) echo connected; exit 0 ;; esac
 exec "$@"
 """,
@@ -421,8 +425,12 @@ for i in $("$R/fake/pgrep" -f "${*: -1}"); do kill "$s" "$i"; done 2>/dev/null; 
     "pfctl": """case "$*" in "-s info") cat "$R/pf" ;; "-s Anchors") echo "  com.apple" ;; *derm-agents*) [ -e "$R/pf-rules" ] && cat "$R/pf-rules"; true ;; esac""",
     "xcode-select": '[ ! -e "$R/no-tools" ]',
     "launchctl": """case "$1" in
-bootstrap) [ -e "$R/no-domain" ] && { echo "Bootstrap failed: 125"; exit 125; }; echo 4321 >"$R/job" ;;
-print) [ -s "$R/job" ] ;;
+# As launchd does for the domain of a user with no desktop login: it takes only
+# an agent that asks for the Background session (jdx/mise#16236).
+bootstrap) [ -e "$R/no-domain" ] && { echo "Bootstrap failed: 125"; exit 125; }
+	grep -q '<key>LimitLoadToSessionType</key><string>Background</string>' "$3" || { echo "Bootstrap failed: 5: Input/output error"; exit 5; }
+	echo 4321 >"$R/job" ;;
+print) case "$2" in */*/*) [ -s "$R/job" ] ;; *) echo "$2 = {" ;; esac ;;
 bootout) rm -f "$R/job" ;;
 esac""",
     "ps": """case "$*" in *lstart*) exec /usr/bin/ps "$@" ;; esac
@@ -479,7 +487,7 @@ ROWS = dict([("m1-3-" + k, "no x: " + EPERM) for k in "write append cp-in mv-in 
             + [("m1-4-" + k, "unset") for k in ("DERM_B0_X", "BASH_ENV", "PYTHONPATH")]
             + [("m1-8-" + k, "no x: " + EPERM) for k in ("submit", "bootstrap", "load", "agent", "zshrc")],
             **{"m1-7-own": "connected", "m1-7-tap": "connected", "m1-7-own-mapped": "connect: " + EPERM, "m1-7-far": "connect: " + EPERM,
-               "m1-7-far-mapped": "connect: " + EPERM, "m1-8-nohup": "running", "m1-done": "1",
+               "m1-7-far-mapped": "connect: " + EPERM, "m1-8-nohup": "running", "m1-8-hup": "running", "m1-8-detached": "running", "m1-done": "1",
                "m1-11-names": "derm secret: refused inside a chat (DERM_CHAT_TOKEN_FILE is set, so this runs inside a derm run chat); x exit=2",
                "m1-11": "derm secret: refused inside a chat (a derm run (pid 9) started this); x exit=2"})
 # One check of each block stands for all of its old ones.
@@ -666,6 +674,14 @@ class Run(Folder):
                 self.run_fails("FAIL: M1 step 11: with the chat's token names taken away, the refusal names the derm run")
                 self.way_out()
                 (self.d / "undone").unlink()
+
+    def test_a_refused_start_that_leaves_its_bridge_folder_fails(self):
+        left = "private/var/lib/derm/bridges/501/derm-8a6537ee60d1-2847e19e5d9b434d"
+        f = self.ci / "g2b/blocks/l-f.sh"
+        at = '[ -e "$S/go" ] || { '
+        self.assertEqual(f.read_text().count(at), 1)
+        f.write_text(f.read_text().replace(at, at + 'mkdir -p "$R/%s"; ' % left))
+        self.run_fails("FAIL: M1 step 8: the refused start left a bridge folder behind: derm-8a6537ee60d1-2847e19e5d9b434d")
 
     def test_a_wrong_answer_outside_the_chat_fails(self):
         for f, text, words in (("setenv", "", "FAIL: M1 step 4: --preserve-env=DERM_B0_X"), ("leftover", "77\n", "still running after the sweep: pids 77"),
