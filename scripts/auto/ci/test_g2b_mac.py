@@ -528,7 +528,7 @@ ROWS = dict([("m1-3-" + k, "no x: " + EPERM) for k in "write append cp-in mv-in 
                "m1-11-pty": "^Dderm secret: refused inside a chat (a derm run (pid 9) started this); x exit=2"})
 OWN_MAPPED = "M1 step 7: the same tunnel by ::ffff:127.0.0.1: refused (EPERM) on macOS 26, connected on macOS 27"
 AFAR = "M1 step 7: the tunnel's port number at ::ffff:192.0.2.1 (TEST-NET, not this Mac): the chat's profile refuses it (EPERM), not pf"
-NOHUP = "M1 step 8: a job kept by nohup was running in the chat (what the sweep below must end)"
+NOHUP = "M1 step 8: a job kept by nohup runs on after its chat, or on macOS 26 and 27 nohup says that it cannot detach (exit 127) and root sees no such job"
 # As run 51228546160 printed it on 26.7.3 and on 27.0.1.
 NO_DETACH = {"26.7.3": "gone exit=127 nohup: can't detach from console: Operation not permitted ", "27.0.1": "gone exit=127 nohup: can't detach from console: No such process "}
 SIDE = "M1 step 7: another chat of derm-cim15 runs beside this one, with a tunnel of its own"
@@ -611,6 +611,46 @@ class Answers(Folder):
                     p = subprocess.run(["/bin/bash", "-c", 'as() { shift; "$@"; }; A=x\n%s\nerrno_outside "$1" "$2"' % f, "_", address, str(port)], capture_output=True, text=True, timeout=60)
                     self.assertEqual((p.stdout, p.stderr), (want + "\n", ""))
 
+    def nohup(self, macos, said, sees):
+        return self.says("nohup_row", *([] if said is None else ["S m1-8-nohup=" + x for x in said.split("\n")]), macos=macos, outside=sees)
+
+    def test_nohups_job(self):
+        def right(macos, said):
+            return ["ok " + NOHUP, "note M1 step 8: on macOS %s, nohup in the chat: %s" % (macos, said)]
+
+        def wrong(macos, said, seen):
+            return ["BAD %s: on macOS %s the chat says '%s', and root sees the job: %s" % (NOHUP, macos, said, seen)]
+        two, three = "30012 30015 ", "30011 30012 30015 "
+        # A job that runs, on any macOS, when root sees it.
+        for macos in ("26.7.3", "27.0.1", "28.0", "15.7.1", ""):
+            for sees in (three, "30011 "):
+                with self.subTest(macos, sees=sees):
+                    self.assertEqual(self.nohup(macos, "running", sees), right(macos, "running"))
+            for sees in (two, "", "130011 "):
+                with self.subTest(macos, sees=sees):
+                    self.assertEqual(self.nohup(macos, "running", sees), wrong(macos, "running", "no"))
+        # None, by nohup's own exit and words, on the two that were seen to do so.
+        for macos, said in [*NO_DETACH.items(), ("26.0", NO_DETACH["27.0.1"]), ("27.4", NO_DETACH["26.7.3"])]:
+            with self.subTest(macos, said=said):
+                self.assertEqual(self.nohup(macos, said, two), right(macos, said))
+                self.assertEqual(self.nohup(macos, said, three), wrong(macos, said, "yes"))
+        for macos in ("28.0", "25.7", "15.7.1", "126.0", "26", "27", ""):
+            for said in NO_DETACH.values():
+                with self.subTest(macos, said=said):
+                    self.assertEqual(self.nohup(macos, said, two), wrong(macos, said, "no; no run has seen nohup do this here"))
+        # Anything else, whatever root sees.
+        words = NO_DETACH["26.7.3"]
+        for said in ("gone", "gone exit=127 ", "gone exit=127 nohup: can't detach from console: ", "gone exit=127 nohup: /bin/sleep: No such file or directory ",
+                     "gone exit=127 x: line 161: /usr/bin/nohup: No such file or directory ", "gone exit=126 nohup: /bin/sleep: %s " % EPERM, "gone exit=129 ",
+                     words.replace("127", "0"), words.replace("127", "1"), words[len("gone "):], "running " + words, "not running", ""):
+            for sees, seen in ((two, "no"), (three, "yes")):
+                with self.subTest(said=said, sees=sees):
+                    self.assertEqual(self.nohup("26.7.3", said, sees), wrong("26.7.3", said, seen))
+        for said, n in ((None, 0), ("running\nrunning", 2), ("running\n" + words, 2), (words + "\nrunning", 2), (words + "\n" + words, 2)):
+            for sees, seen in ((two, "no"), (three, "yes")):
+                with self.subTest(said=said, sees=sees):
+                    self.assertEqual(self.nohup("26.7.3", said, sees), wrong("26.7.3", "%d such lines" % n, seen))
+
     def test_no_line_and_two_lines_are_no_answer(self):
         want = "connect: " + EPERM
         fails = "BAD %s: on macOS 26.7.3, not '%s': '%%d such lines'" % (OWN_MAPPED, want)
@@ -690,6 +730,13 @@ class StandIn(Folder):
         v4, v6 = "127.0.0.1 %d", "::ffff:127.0.0.1 %d"
         self.assertEqual((d / "connects").read_text().splitlines(), [v4 % own, v4 % tap, v6 % own, "::ffff:192.0.2.1 %d" % own, v4 % side, v6 % side, v4 % far, v6 % far], "step 7's connects, by address and port")
         return dict(said), far
+
+    @unittest.skipUnless(sys.platform.startswith("linux"), "the root-macos job runs it in a real chat on macOS")
+    def test_a_nohup_that_cannot_detach_is_told_by_its_exit_and_words(self):
+        # What nohup.c does then (shell_cmds-329, :99-100): err(127, ...).
+        said, _ = self.rows("echo \"nohup: can't detach from console: No such process\" >&2; exit 127")
+        self.assertEqual(said["m1-8-nohup"], NO_DETACH["27.0.1"])
+        self.assertEqual([said["m1-8-" + k] for k in ("hup", "detached")], ["running"] * 2)
 
     @unittest.skipUnless(sys.platform.startswith("linux"), "the root-macos job runs it in a real chat on macOS")
     def test_the_mode_says_each_line_that_is_judged(self):
@@ -919,9 +966,9 @@ lf_bounded() {
     def judged(self, **change):
         """The judging alone: what the script's own lines say of these rows."""
         self.rows(**change)
-        lines = [x for x in (self.ci / "g2b-mac.sh").read_text().splitlines() if re.match(r"((for k in .*; do )?lfs|own_mapped|own_afar) ", x)]
+        lines = [x for x in (self.ci / "g2b-mac.sh").read_text().splitlines() if re.match(r"((for k in .*; do )?lfs|own_mapped|own_afar|nohup_row) ", x)]
         lfs = re.search(r"(?m)^lfs\(\) \{.*\}$", (self.ci / "g2b/blocks/l-f.sh").read_text()).group(0)
-        p = subprocess.run(["/bin/bash", "-c", '. "$2"; ok() { echo "ok $*"; }; bad() { echo "BAD $*"; }; note() { :; }; sw_vers() { echo 26.7.3; }; errno_outside() { echo 65; }; mine=9 M1="$1"\n%s\n%s' % (lfs, "\n".join(lines)),
+        p = subprocess.run(["/bin/bash", "-c", '. "$2"; ok() { echo "ok $*"; }; bad() { echo "BAD $*"; }; note() { :; }; sw_vers() { echo 26.7.3; }; errno_outside() { echo 65; }; mine=9 was="30011 30012 30015 " M1="$1"\n%s\n%s' % (lfs, "\n".join(lines)),
                             "x", str(self.d / "rows"), str(self.ci / "g2b-mac.sh")], capture_output=True, text=True, timeout=60)
         self.assertEqual((p.stderr, p.stdout.count("ok ") + p.stdout.count("BAD ")), ("", len(ROWS)), p.stdout)
         return re.findall(r"(?m)^BAD (.*)$", p.stdout)
@@ -965,8 +1012,10 @@ lf_bounded() {
         self.assertNotIn(": PASS", out)
 
     def test_the_port_of_step_7_is_a_running_chats_own_tunnel(self):
-        for how, ids, words in (("refused", [SIDE, *SIDE_PORT, *SIDE_CONTROL, LEFT, SWEPT], "FAIL: %s: .*not a port" % re.escape(SIDE_PORT[0])),
-                                ("ends", [SIDE, *SIDE_CONTROL, LEFT, SWEPT], "FAIL: %s: its derm run: 0" % re.escape(SIDE)),
+        # Without a held chat the first one's end sweeps, so root sees no job then,
+        # and nohup's was said to run.
+        for how, ids, words in (("refused", [SIDE, *SIDE_PORT, *SIDE_CONTROL, NOHUP, LEFT, SWEPT], "FAIL: %s: .*not a port" % re.escape(SIDE_PORT[0])),
+                                ("ends", [SIDE, *SIDE_CONTROL, NOHUP, LEFT, SWEPT], "FAIL: %s: its derm run: 0" % re.escape(SIDE)),
                                 ("dead", SIDE_CONTROL, "FAIL: M1 step 7: another chat's tunnel port: control: by 127.0.0.1: .*refused"),
                                 ("same", [SIDE], "FAIL: %s: its derm run: none" % re.escape(SIDE)),
                                 # All else is right, and its program is not the account's.
@@ -1001,19 +1050,31 @@ lf_bounded() {
         self.fails_without([AFAR], "FAIL: %s: not judged: outside the profile the same connect ends with EPERM too" % re.escape(AFAR))
 
     def test_a_nohup_that_cannot_detach_leaves_no_job(self):
-        # Its own check fails. The sweep is judged by the other two jobs.
         for macos, said in NO_DETACH.items():
             with self.subTest(macos):
                 self.write("macos", macos + "\n")
                 self.rows(**{"m1-7-own-mapped": {"26.7.3": "connect: " + EPERM, "27.0.1": "connected"}[macos], "m1-8-nohup": said})
-                self.fails_without([NOHUP], "(?s)FAIL: %s: .*gone exit=127 .*the jobs left behind before its sweep: 30012 30015 , after it: none" % re.escape(NOHUP))
+                code, out = self.sh("g2b-mac.sh")
+                self.assertEqual(code, 0, out)
+                self.assertIn("  note: M1 step 8: on macOS %s, nohup in the chat: %s\n" % (macos, said), out)
+                self.assertIn("the jobs left behind before its sweep: 30012 30015 , after it: none", out)
+                self.way_out()
+                (self.d / "undone").unlink()
+
+    def test_root_must_see_nohups_job_as_the_chat_says(self):
+        for said, ran in (("running", "30012 30015"), (NO_DETACH["26.7.3"], "30011 30012 30015")):
+            with self.subTest(said):
+                self.rows(**{"m1-8-nohup": said})
+                self.write("ran", ran)
+                self.fails_without([NOHUP], "FAIL: %s: on macOS 26\\.7\\.3 the chat says '%s', and root sees the job: %s\n" % (re.escape(NOHUP), said, "yes" if "30011" in ran else "no"))
 
     def test_a_sweep_with_nothing_to_sweep_is_no_pass(self):
-        # What root sees once the chat has ended, whatever the chat said.
-        for ran in ("", "30011 30012", "30011 30015"):
+        # What root sees once the chat has ended, whatever the chat said. It said
+        # that each of them runs, so nohup's check fails too when root sees none.
+        for ran, ids in (("", [NOHUP, LEFT, SWEPT]), ("30011 30012", [LEFT, SWEPT]), ("30011 30015", [LEFT, SWEPT])):
             with self.subTest(ran):
                 self.write("ran", ran)
-                self.fails_without([LEFT, SWEPT], "FAIL: %s: root sees %s" % (re.escape(LEFT), re.escape(ran) or "none"))
+                self.fails_without(ids, "FAIL: %s: root sees %s" % (re.escape(LEFT), re.escape(ran) or "none"))
 
     def test_a_job_that_outlives_the_sweep_fails(self):
         # nohup's; the detached one's case is in the test below.
