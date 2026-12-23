@@ -237,7 +237,7 @@ pub fn inside_a_chat() -> Option<String> {
     }
     #[cfg(unix)]
     {
-        let me = derm_core::platform::peer::me();
+        let me = std::process::id();
         if let Some(p) = derm_core::platform::peer::derm_run_ancestor(me) {
             return Some(format!("a derm run (pid {p}) started this"));
         }
