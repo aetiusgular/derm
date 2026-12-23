@@ -293,7 +293,9 @@ describe("the Pi Harbor agent's rewrite of Harbor's pi line", () => {
     mkdirSync(path.join(bundle, "derm-pi"), { recursive: true });
     mkdirSync(stubs);
     mkdirSync(path.join(home, ".nvm"), { recursive: true });
-    writeFileSync(path.join(home, ".nvm", "nvm.sh"), "");
+    // The script puts /usr/local/bin first on PATH, then sources nvm, which
+    // puts its own folder before that: here the stand-ins' folder.
+    writeFileSync(path.join(home, ".nvm", "nvm.sh"), `export PATH="${stubs}:$PATH"\n`);
     writeFileSync(path.join(bundle, "derm-pi", "package.json"), JSON.stringify({ name: "derm-pi", version: "0.2.1" }));
     const stub = (name: string, body: string) => writeFileSync(path.join(stubs, name), `#!/bin/sh\n${body}\n`, { mode: 0o755 });
     // pi list prints the package's resolved path under its source (Pi 1.4.0
@@ -324,11 +326,11 @@ describe("the Pi Harbor agent's rewrite of Harbor's pi line", () => {
       ],
       { encoding: "utf8" },
     );
-    const run = (env: Record<string, string>, policy = true) => {
+    const run = (env: Record<string, string>, policy = true, text = script) => {
       rmSync(path.join(t, "ran"), { force: true });
       rmSync(path.join(bundle, "policy.json"), { force: true });
       if (policy) writeFileSync(path.join(bundle, "policy.json"), "{}");
-      const r = spawnSync("bash", ["-c", `set -o pipefail; ${script}`], {
+      const r = spawnSync("bash", ["-c", `set -o pipefail; ${text}`], {
         encoding: "utf8",
         env: { PATH: `${stubs}:${process.env.PATH}`, HOME: home, BUNDLE: bundle, MARK: path.join(t, "ran"), DERM_VERSION_LINE: "derm 0.2.1", ...env },
       });
@@ -339,6 +341,15 @@ describe("the Pi Harbor agent's rewrite of Harbor's pi line", () => {
       expect(ok, ok.err).toMatchObject({ rc: 0, ran: true });
       // A release build prints no suffix, a build off the tag prints ` (<commit>)` (crates/derm-cli/build.rs:37-42).
       expect(run({ DERM_VERSION_LINE: "derm 0.2.1 (5f017d6)" })).toMatchObject({ rc: 0, ran: true });
+      // A machine with a Pi of its own in /usr/local/bin, which the script puts
+      // first on PATH (derm's test VM, run r-20261222-2007): the stand-ins
+      // still answer, not that Pi, whose install works.
+      const own = path.join(t, "usr-local-bin");
+      mkdirSync(own);
+      writeFileSync(path.join(own, "pi"), `#!/bin/sh\necho "$1 ${bundle}/derm-pi"\n`, { mode: 0o755 });
+      expect(script.split("export PATH=/usr/local/bin:$PATH\n")).toHaveLength(2);
+      const there = run({ PI_INSTALL_FAIL: "1" }, true, script.replace("PATH=/usr/local/bin:", `PATH=${own}:`));
+      expect(there.ran, there.log).toBe(false);
       for (const [env, why, policy] of [
         [{ PI_INSTALL_FAIL: "1" }, /pi install/, true],
         [{ PI_LIST_EMPTY: "1" }, /derm-pi/, true],
