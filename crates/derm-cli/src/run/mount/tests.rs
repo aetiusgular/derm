@@ -3292,3 +3292,91 @@ fn v3_2_an_account_chats_layer_lays_nothing_over_the_project_homes_claude_folder
         "{a:?}"
     );
 }
+
+/// derm's tool folder, and each folder above it that is the account's, stay
+/// as derm made them for the chat's life: neither a command nor the agent
+/// itself changes one, by its mode, its times, its names or its files. What
+/// the chat writes stays its own to write.
+#[test]
+fn the_folders_derms_tool_shell_stands_on_stay_as_derm_made_them() {
+    let Some(derm) = ready() else { return };
+    let t = Tree::new();
+    t.own();
+    let acct = t.p("acct");
+    let projects = t.p("acct/projects");
+    let dir = format!("{projects}/{TOOL_DIR}");
+    let signin = t.p("acct/signin");
+    let store = format!("{signin}/claude-code");
+    let home = t.p("acct/projects/aaaaaaaaaaaaaaaa/home");
+    let chat_dir = t.p("chat");
+    let seen = |d: &str| {
+        use std::os::unix::fs::MetadataExt;
+        let m = std::fs::metadata(d).unwrap();
+        (m.mode(), m.mtime())
+    };
+    let before = [&acct, &projects, &signin].map(|d| seen(d));
+    let mut script = String::new();
+    // Each change by a command and by the agent's own process.
+    let mut change = |key: &str, cmd: String| {
+        script += &format!(
+            "{dir}/bash -c '{cmd}' 2>/dev/null && echo command.{key}=1 || echo command.{key}=0; \
+             ( {cmd} ) 2>/dev/null && echo agent.{key}=1 || echo agent.{key}=0; "
+        );
+    };
+    let folders = [
+        ("tool", &dir),
+        ("projects", &projects),
+        ("home", &acct),
+        ("signin", &signin),
+    ];
+    for (name, d) in folders {
+        change(&format!("{name}.mode"), format!("chmod 0711 {d}"));
+        change(
+            &format!("{name}.times"),
+            format!("touch -c -t 200001010000 {d}"),
+        );
+        change(&format!("{name}.new"), format!("mkdir {d}/new"));
+    }
+    change("tool.rename", format!("mv {dir} {dir}2"));
+    for f in ["bash", "tool.json", MARKER] {
+        change(&format!("{f}.mode"), format!("chmod 0700 {dir}/{f}"));
+        change(&format!("{f}.write"), format!("echo x >> {dir}/{f}"));
+        change(&format!("{f}.remove"), format!("rm -f {dir}/{f}"));
+        change(
+            &format!("{f}.replace"),
+            format!("ln -sf /bin/true {dir}/{f}"),
+        );
+    }
+    let keys: Vec<String> = script
+        .split("echo ")
+        .filter_map(|w| w.split_once("=1").map(|(k, _)| k.to_string()))
+        .collect();
+    script += &format!(
+        "{dir}/bash -c 'echo entryRuns=1'; \
+         {dir}/bash -c 'cat {store}/.credentials.json' >/dev/null 2>&1 && echo commandReads=1 || echo commandReads=0; \
+         cat {store}/.credentials.json >/dev/null && echo agentReads=1; \
+         echo x > {store}/new && mv {store}/new {store}/new2 && rm {store}/new2 && echo agentWritesStore=1; \
+         {dir}/bash -c 'touch {home}/a {chat_dir}/a && chmod 0700 {home}/a && echo commandWrites=1'; "
+    );
+    let (code, out) = run_chat(&derm, &chat(&t, true), &script).expect("ran");
+    let got = kv(&out);
+    eprintln!("the tool shell's folders: {got:?}");
+    assert_eq!(code, 0, "{out}");
+    assert_eq!(keys.len(), 50, "{keys:?}");
+    let changed: Vec<&String> = keys
+        .iter()
+        .filter(|k| got.get(*k).map(String::as_str) != Some("0"))
+        .collect();
+    assert!(changed.is_empty(), "changed: {changed:?}");
+    for (k, v) in [
+        ("entryRuns", "1"),
+        ("commandReads", "0"),
+        ("agentReads", "1"),
+        ("agentWritesStore", "1"),
+        ("commandWrites", "1"),
+    ] {
+        assert_eq!(got.get(k).map(String::as_str), Some(v), "{k}: {got:?}");
+    }
+    // On the host nothing moved either.
+    assert_eq!([&acct, &projects, &signin].map(|d| seen(d)), before);
+}
