@@ -646,6 +646,22 @@ class Judged(Folder):
             out += [(n, "the file", "", owner("derm-cim15")), (n, "the gate said yes", "records", gate(decision="allow")), (n, "the gate asked", "records", gate(policyAction="ask")), (n, "derm's record that it ran", "records", ran),
                     (n, "Claude Code's record that it ran", "records", otel_ran), (n, "a result that is no error", "out", no_error), (n, "Claude Code's yes", "records", lambda t: t.of("otel")["detail"]["attributes"].update(decision="accept")),
                     (n, "a card", "records", lambda t: t.events.append(dict(copy.deepcopy([e for e in recorded("ask") if (e["source"], e["kind"]) == ("approval", "approval")][0]), chatId=t.chat, at=t.start + 2000)))]
+        def of_tool(tool, **k):
+            return lambda t: [e["detail"].update(k) for e in t.events if (e["source"], e["kind"]) == ("adapter", "approval") and e["detail"]["tool"] == tool]
+
+        def missed(i, wrong, text):
+            return lambda t: t.results.__setitem__(i, (t.results[i][0], wrong, text))
+        for what, k in (("no", {"decision": "deny"}), ("no by an ask", {"decision": "deny", "policyAction": "ask"}), ("ask", {"policyAction": "ask"})):
+            # Alone: Claude Code's own record would contradict it too.
+            out += [("D1", "the gate's %s to an allowed command" % what, "records", both(absent, gate(**k), alone))]
+            out += [("D5", "the gate's %s to %s" % (what, x), "records", both(of_tool(x, **k), alone)) for x in ("grep", "glob")]
+        for n in ("D1", "D2", "D3", "D4"):
+            out += [(n, "two gate records of one call", "records", lambda t: t.more(t.call))]
+        out += [("D5", "two gate records of one call", "records", lambda t: t.more("toolu_Grep", tool="Grep")), ("D1", "the command's result is an error", "out", missed(0, True, "x")), ("D3", "the command's result is an error", "out", missed(0, True, "x")),
+                ("D5", "Grep missed the answer", "out", missed(0, False, "No files found")), ("D5", "Glob's result is an error", "out", missed(1, True, "hit-3-4.g2b")),
+                ("D3", "the approver's card does not name the command", "cards", lambda t: t.cards[0].update(named=False)), ("D3", "the approver's yes came too fast", "cards", lambda t: t.cards[0].update(waitedMs=200)),
+                ("D3", "a yes that is not the approver's", "records", lambda t: t.of("approval")["detail"].update(by="boundary")),
+                ("D3", "a command that ran against the gate's no", "out records", bash("deny", wrong=False))]
         for n in ("D1", "D2", "D3", "D4", "D5"):
             out += [(n, "a second decision", "records", conflict), (n, "an approval of nobody's", "records", other)]
         out += [("D3", "the file, and the card's no", "records", card_no), ("D3", "the file, and no card", "records", no_card), ("D3", "the file, and no yes of the approver's", "cards", no_yes),
@@ -957,6 +973,18 @@ class Parts(Folder):
         self.assertEqual(self.limited(20, 5, "kill -KILL $$")[0], 137)
         self.assertEqual(subprocess.run(["/usr/bin/perl", str(G2B / "limited.pl"), "x", "1", "/bin/true"], capture_output=True).returncode, 125)
         self.assertEqual(subprocess.run(["/usr/bin/perl", str(G2B / "limited.pl"), "5", "1", str(self.d / "none")], capture_output=True).returncode, 127)
+
+    def test_limited_told_to_stop_ends_the_program(self):
+        for sig in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
+            with self.subTest(sig):
+                p = subprocess.Popen(["/usr/bin/perl", str(G2B / "limited.pl"), "20", "2", "/bin/bash", "-c", "trap 'echo trap; exit 143' TERM; echo ready; sleep 15; echo after"],
+                                     stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
+                self.assertEqual(p.stdout.readline(), "ready\n")
+                start = time.monotonic()
+                p.send_signal(sig)
+                out = p.communicate(timeout=40)[0]
+                self.assertEqual((p.returncode, out), (124, "trap\n"))
+                self.assertLess(time.monotonic() - start, 10)
 
     def test_limited_sends_term_and_then_kill_to_all_of_it(self):
         # TERM reaches the child in front, so the script's own trap runs.

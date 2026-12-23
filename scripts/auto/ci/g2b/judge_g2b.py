@@ -250,6 +250,10 @@ def gate_shown(r, t, name):
             r.fail((e.get("decision"), e.get("policyAction")) == ("deny", "deny"), "the gate did not deny a %s command its policy file denies: %s, policy %s" % (e.get("tool"), e.get("decision"), e.get("policyAction")))
         elif want == "ask":
             r.fail(e.get("policyAction") != "allow", "the gate did not ask about a %s command" % e.get("tool"))
+        elif want == "allow":
+            r.fail((e.get("decision"), e.get("policyAction")) == ("allow", "allow"), "the gate did not allow a %s call its policy file allows: %s, policy %s" % (e.get("tool"), e.get("decision"), e.get("policyAction")))
+    twice = sorted({str(e.get("call")) for e in gate if len([x for x in gate if x.get("call") == e.get("call")]) > 1})
+    r.fail(not twice, "%s: 2 gate records or more" % ", ".join(twice))
     for e in events(t, "otel", "approval"):
         r.fail({"allow": "accept", "deny": "reject"}.get(said.get(e.get("call"))) == e.get("decision"), "%s: Claude Code says %s, derm's gate %s" % (e.get("call"), e.get("decision"), said.get(e.get("call"))))
     for e in events(t, None, "approval"):
@@ -260,9 +264,24 @@ def gate_shown(r, t, name):
             r.fail(said[e.get("call")] == "allow", "%s ran (a tool.call record of %s's) and the gate said %s" % (e.get("call"), e.get("source"), said[e.get("call")]))
     for e in events(t):
         r.fail(e.get("kind") != "gate.conflict", "a second decision for one call (gate.conflict)")
+    # The output: the one call a turn is about must have worked, where its
+    # policy lets it. More calls than one are for the count to judge.
+    calls, results = listed(t, "harness", "calls"), listed(t, "harness", "results")
+    for what, mine in (("the command", [c for c in calls if c.get("marker") is True]), ("Grep", [c for c in calls if c.get("tool") == "Grep"]), ("Glob", [c for c in calls if c.get("tool") == "Glob"])):
+        if len(mine) == 1 and policy.get(str(mine[0].get("tool")).lower()) in ("allow", "ask"):
+            for x in results:
+                if x.get("id") == mine[0].get("id"):
+                    r.fail(x.get("isError") is False, "%s's result is an error" % what)
+                    r.fail(x.get("holds") is not False, "%s's result does not hold the planted answer" % what)
+    # The approver's own lines: a yes only to a card that names the command,
+    # and only after its wait.
+    for a in listed(t, "cards", "answered"):
+        if a.get("answer") == "yes":
+            r.fail(a.get("named") is True, "the approver said yes to a card that does not name the command")
+            r.fail(is_int(a.get("waitedMs")) and a["waitedMs"] >= MIN_WAIT_MS, "the approver said yes after %s ms" % a.get("waitedMs"))
     # That a Bash command ran: its file, or a result that is no error.
-    bash = [c.get("id") for c in listed(t, "harness", "calls") if c.get("tool") == "Bash"]
-    good = [x.get("id") for x in listed(t, "harness", "results") if x.get("id") in bash and x.get("isError") is False]
+    bash = [c.get("id") for c in calls if c.get("tool") == "Bash"]
+    good = [x.get("id") for x in results if x.get("id") in bash and x.get("isError") is False]
     if policy.get("bash") == "deny":
         r.fail(not made, "the denied command made its file")
         r.fail(not good, "a denied command's result is no error: %s" % ", ".join(map(str, good)))
@@ -270,8 +289,10 @@ def gate_shown(r, t, name):
     if made:
         r.fail(owner == "derm-%s" % get(t, "account"), "the command's file is %s" % owner)
     allowed = [e for e in gate if e.get("tool") == "bash" and e.get("decision") == "allow"]
-    if (made or good) and events(t):
-        r.fail(allowed, "a command ran and no gate record allows one")
+    if events(t):
+        r.fail(allowed or not made, "a command ran and no gate record allows one")
+        ran = [x for x in good if said.get(x) != "allow"]
+        r.fail(not ran, "ran with no yes of the gate's: %s" % ", ".join(map(str, ran)))
     if policy.get("bash") == "ask" and (made or good or allowed):
         if events(t):
             r.fail([c for c in cards if (c.get("answer"), c.get("by")) == ("yes", "approver")], "a command was let through and no card was answered yes")
