@@ -607,11 +607,15 @@ class Answers(Folder):
             socket.socket(socket.AF_INET6).close()
         except OSError:
             f, address = f.replace("AF_INET6", "AF_INET"), "127.0.0.1"
-        with socket.socket() as open_, socket.socket() as closed:
-            for s in (open_, closed):
-                s.bind(("127.0.0.1", 0))
+        with socket.socket() as open_:
+            open_.bind(("127.0.0.1", 0))
             open_.listen(4)
-            for port, want in ((open_.getsockname()[1], "0"), (closed.getsockname()[1], str(errno.ECONNREFUSED)), ("", "ValueError: invalid literal for int() with base 10: ''")):
+            # One that no socket holds: macOS drops a connect to one that is bound
+            # and does not listen, where Linux refuses it.
+            with socket.socket() as s:
+                s.bind(("127.0.0.1", 0))
+                closed = s.getsockname()[1]
+            for port, want in ((open_.getsockname()[1], "0"), (closed, str(errno.ECONNREFUSED)), ("", "ValueError: invalid literal for int() with base 10: ''")):
                 with self.subTest(want=want):
                     p = subprocess.run(["/bin/bash", "-c", 'as() { shift; "$@"; }; A=x\n%s\nerrno_outside "$1" "$2"' % f, "_", address, str(port)], capture_output=True, text=True, timeout=60)
                     self.assertEqual((p.stdout, p.stderr), (want + "\n", ""))
@@ -680,12 +684,18 @@ class StandIn(Folder):
         return p.stdout
 
     def port(self, answers):
+        """A port of this machine that answers, or one that refuses: one that
+        no socket holds. One that is bound and does not listen refuses on Linux;
+        macOS drops the connect, and it gets no answer."""
         s = socket.socket()
         self.addCleanup(s.close)
         s.bind(("127.0.0.1", 0))
+        port = s.getsockname()[1]
         if answers:
             s.listen(16)
-        return s.getsockname()[1]
+        else:
+            s.close()
+        return port
 
     def spellings(self, port):
         """::ffff:127.0.0.1 too, where this machine has IPv6."""
