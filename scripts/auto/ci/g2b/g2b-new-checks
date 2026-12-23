@@ -45,6 +45,7 @@ M1 step 4: sudo refuses --preserve-env=PYTHONPATH and does not start the helper
 M1 step 7: the chat connects to its own tunnel's port
 M1 step 7: the chat connects to the tap's port
 M1 step 7: the same tunnel by ::ffff:127.0.0.1: refused (EPERM) on macOS 26, connected on macOS 27
+M1 step 7: the tunnel's port number at ::ffff:192.0.2.1 (TEST-NET, not this Mac): the chat's profile refuses it (EPERM), not pf
 M1 step 7: another chat's tunnel port by 127.0.0.1 is refused (EPERM)
 M1 step 7: another chat's tunnel port by ::ffff:127.0.0.1 is refused (EPERM)
 M1 step 7: another chat's tunnel port: control: outside the profile derm-cim15 connects to it by 127.0.0.1

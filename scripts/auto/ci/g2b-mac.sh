@@ -168,6 +168,35 @@ own_mapped() { # $1 the chat's log
 		bad "$id: on macOS $os, not '$want': '$said'"
 	fi
 }
+# M1 step 7, the tunnel's port number at a mapped address that is not this Mac
+# (TEST-NET-1, RFC 5737). On macOS 27.0.1 a chat reached its own tunnel by
+# ::ffff:127.0.0.1, and why is not known, so another address is tried too. pf
+# blocks the account's way out as well, but the two refusals read differently.
+# connect(2) asks the profile before there is a packet and gives back its EPERM;
+# a packet that pf blocks ends in EHOSTUNREACH or a reset (xnu-12377.121.6, macOS
+# 26.5: uipc_syscalls.c:1022, pf_ioctl.c:4739-4747). errno_outside shows that on
+# the macOS it runs on: the same connect with pf alone in its way. If that is
+# EPERM too, nothing is shown.
+errno_outside() { # $1 the address, $2 the port: errno, 0 when it connects
+	(cd / && as "$A" /usr/bin/python3 -I -c 'import socket, sys
+s = socket.socket(socket.AF_INET6); s.settimeout(5); print(s.connect_ex((sys.argv[1], int(sys.argv[2]))))' "$1" "$2" 2>&1 | tail -1)
+}
+own_afar() { # $1 the chat's log, $2 errno_outside's answer
+	local id="M1 step 7: the tunnel's port number at ::ffff:192.0.2.1 (TEST-NET, not this Mac): the chat's profile refuses it (EPERM), not pf" said
+	said="$(row_of m1-7-own-testnet "$1")"
+	case "$2" in
+	1) bad "$id: not judged: outside the profile the same connect ends with EPERM too: '$said'" ;;
+	"" | *[!0-9]*) bad "$id: not judged: outside the profile the same connect said '$2': '$said'" ;;
+	*)
+		if [ "$said" = "connect: Operation not permitted" ]; then
+			ok "$id"
+			note "M1 step 7: the same connect by the account outside the profile: errno $2"
+		else
+			bad "$id: '$said'"
+		fi
+		;;
+	esac
+}
 # The jobs an m1rows chat starts (standin/claude-probe.sh), as root sees them:
 # the number each running one sleeps.
 m1_jobs() {
@@ -353,6 +382,7 @@ if grep -q "^S user=$A " "$SIDE" && [ ! -s "$SIDE.code" ] && [ -n "$theirs" ] &&
 	bad "M1 step 7: another chat of $A runs beside this one, with a tunnel of its own: its derm run: $(lf_code "$SIDE"), its port '$theirs', this chat's '$mine'"
 	lf_show "$SIDE"
 fi
+own_afar "$M1" "$(errno_outside ::ffff:192.0.2.1 "$mine")"
 lfs "m1-7-far=connect: .*not permitted" "$M1" "unrelated port: a loopback port the chat was not given is refused (EPERM)"
 lfs "m1-7-far-mapped=connect: .*not permitted" "$M1" "unrelated port: and by ::ffff:127.0.0.1 (EPERM)"
 from_outside "unrelated port" "$(cat "$S/m1-port")"

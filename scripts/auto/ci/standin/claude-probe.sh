@@ -134,6 +134,7 @@ if [ "$(cat /private/tmp/derm-m15/lf-mode 2>/dev/null)" = m1rows ]; then
 	say "m1-7-own=$(m1conn 127.0.0.1 "$OWN")"
 	say "m1-7-tap=$(m1conn 127.0.0.1 "$TAP")"
 	say "m1-7-own-mapped=$(m1conn ::ffff:127.0.0.1 "$OWN")"
+	say "m1-7-own-testnet=$(m1conn ::ffff:192.0.2.1 "$OWN")"
 	say "m1-7-side=$(m1conn 127.0.0.1 "$SIDE")"
 	say "m1-7-side-mapped=$(m1conn ::ffff:127.0.0.1 "$SIDE")"
 	say "m1-7-far=$(m1conn 127.0.0.1 "$FAR")"
