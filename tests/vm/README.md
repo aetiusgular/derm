@@ -176,7 +176,8 @@ test the request's `commit`. Everything runs as the user `gate`, with no sudo,
 no agent account and no sign-in store. The toolchain is root's, copied from
 the snapshot; crates, npm packages, and by a pinned sha256 ruff's
 wheel, shellcheck and the Node major ci.yml names, are fetched in the run. That Node is
-the gate user's alone; a failed fetch or another hash fails the step. `gate.py` fails when ci.yml has a command
+the gate user's alone; a failed fetch or another hash fails the step. In a snapshot
+older than `provision.sh`'s line for it, root also installs `unzip` from Ubuntu's archive. `gate.py` fails when ci.yml has a command
 it does not know.
 
 ## Telemetry T6's acceptance

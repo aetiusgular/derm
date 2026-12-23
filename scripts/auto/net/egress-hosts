@@ -17,8 +17,9 @@ registry.npmjs.org   443 no-signin  # gate: the pinned Node, npm ci; also the VM
 files.pythonhosted.org 443 no-signin # gate-suite: the pinned ruff wheel. Source: gate.py
 github.com           443 no-signin  # gate-suite: the pinned shellcheck. Source: gate.py
 release-assets.githubusercontent.com 443 no-signin # gate-suite: where github.com sends that download. Measured 7 Dec 2026
-# Only rig-setup.sh --rebuild-vm (provision.sh).
-archive.ubuntu.com   80  no-signin  # apt; gate too, for unzip in an older snapshot. Source: Ubuntu's default sources, not measured in the VM
+# rig-setup.sh --rebuild-vm (provision.sh), and gate for unzip in an older snapshot.
+archive.ubuntu.com   80  no-signin  # apt. Source: Ubuntu's default sources, not measured in the VM
 security.ubuntu.com  80  no-signin  # apt. The same
+# Only rig-setup.sh --rebuild-vm (provision.sh).
 sh.rustup.rs         443 no-signin  # the Rust installer. Source: provision.sh
 static.rust-lang.org 443 no-signin  # the toolchain rustup fetches. Source: rustup's default dist server, not measured
