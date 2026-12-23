@@ -794,9 +794,10 @@ fn shortened(rule: &str, name: &str, agent: &str) -> bool {
     }
     let one = |rule: &str, name: &str| {
         let (a, b) = (shown(rule, ""), shown(name, agent));
-        // One agent's two names of one length, each with a hash, are two tools.
+        // One agent's two names that differ in their hashes alone are two tools.
         let own = shown(rule, agent);
-        if own.hashed && b.hashed && own.len == b.len && own.hex == b.hex {
+        let alike = own.left == b.left && own.len == b.len && own.hex == b.hex;
+        if own.hashed && b.hashed && alike {
             return false;
         }
         (a.hashed || b.hashed) && a.left == b.left || a.begins(&b) || b.begins(&a)
