@@ -1,3 +1,128 @@
+# derm v0.2.2
+
+**Security fixes. If you use an agent account on Linux: close its chats, update derm and the copy of it that root owns, then start the chats again.** On v0.2.0 and v0.2.1 an agent in such a chat could get at the account's own sign-in without derm asking you.
+
+**If you run Codex, Pi, Qwen Code or one of the 9 other agents in the table below under derm, on Linux or macOS: close those chats, update derm, and start them again with `derm run`.** A project could switch derm's gate off there.
+
+**If you run Codex, Gemini CLI, Qwen Code or one of the other agents named below under derm: update too.** Some calls could run without derm's answer.
+
+**If you use derm's Codex plugin: update the plugin as well, then trust it once in `codex`,** as described below.
+
+## Agent accounts on Linux
+
+derm runs what an agent account's chat does in a tool shell that cannot see the account's sign-in, and its gate asks before a tool call opens that sign-in. In v0.2.0 and v0.2.1 there were ways past that, which derm rates high.
+
+- **Claude Code's own tools.** The gate missed some of their calls, so they ran without a question, and the agent then had the sign-in in its context.
+- **Commands in Codex and Pi chats.** A command could get out of the tool shell and read the account's own sign-in for that agent, without a question from derm. In Codex derm's gate then stopped as well.
+- **Programs that the agent starts itself.** They ran outside the tool shell. A command in one chat could prepare the project so that the next start of Claude Code there ran code beside the sign-in, without a question. With the editor that Claude Code and Pi open for you it was the same.
+- **Packages for Pi.** Only if root's own Pi settings for agent accounts, `/etc/derm/pi-agent/settings.json`, name packages or extensions; derm's own settings name none. A command in a chat could change the code of some of them, and Pi then ran it beside its sign-in. If root's settings name any, sign Pi out and in again after the update: `/logout` and then `/login` in a chat on the account.
+- **Who has to update.** Anyone who uses an agent account with v0.2.0 or v0.2.1, by `--account <slug>` or by an account that `agents.default` in `~/.derm/settings.json` names.
+- **Not affected by these:** chats on your own account, and macOS, where no release has agent accounts. v0.1.4 and older have none either.
+- **What changes there.** An agent that is installed behind a shell script no longer starts on an agent account; derm says why.
+- **Still open:** if your organization's `requirements.toml` turns a Codex plugin on for an account, that plugin can still start programs outside the tool shell. Turn none on there.
+- **Still open:** with Codex 0.180.0, an MCP server that a project brings along can start a program beside the account's Codex sign-in. Trust no project in Codex there whose MCP servers you have not read.
+- **Known and left:** a command in an account's chat can close the folder that holds the sign-in, though it cannot read it. The agent then cannot renew its sign-in, and derm says how to open the folder again.
+- **What changes for Pi there.** A Pi chat on an agent account now starts only when each package and extension that root's Pi settings name is the full path of a copy that only root can change. derm says which entry is not, and what to write instead.
+
+**The sign-in.** If an account ran prompts, projects or pages that you do not trust, sign it out and in again after the update, for each agent that you use there: its token could have been read. The account's network rules limit where it could go from there. `derm agents logout claude-code --account <slug>`, then `derm agents login claude-code --account <slug>`; the same with `codex`; in Pi, `/logout` and then `/login` in a chat on the account. derm's records cannot rule it out. What a logout does and does not do is under "The sign-in" in v0.2.1's notes below.
+
+## Still open in the `srt` sandbox
+
+A chat in the `srt` sandbox (`--boundary srt`) can leave something in the project that makes a later `git` command there run a program as you, outside the sandbox. This release does not close that. For work you do not trust, use `--boundary sbx`, which checks for it. After an `srt` chat that you do not trust, run no `git` in that folder; take a new clone from where the project came from.
+
+## A project could switch derm's gate off
+
+A project could bring a file of its own that turned derm's gate off in these agents. Calls that your policy denies then ran, and derm did not say so.
+
+| Agent | In which project | Releases before this one | derm rates it | What `derm run` does now |
+|---|---|---|---|---|
+| Codex | one that you trust in Codex | all | high | puts derm's hooks where no file of a project counts |
+| Pi | one that you trust in Pi | all | high | loads derm's gate whatever the project names |
+| Qwen Code | any: it trusts every folder unless you change that | 0.2.0, 0.2.1 | high | holds its gate on; where it cannot, it does not start, or ends the chat |
+| Gemini CLI | one that you trust in Gemini CLI, and any with `-p` | all | high | does not start beside such a file, and ends the chat when one comes in later |
+| OpenClaude | one that you trust in OpenClaude, and any with `-p` | 0.2.0, 0.2.1 | high | holds its gate on; where it cannot, it does not start, or ends the chat |
+| Copilot CLI | one that you trust in Copilot CLI | 0.2.0, 0.2.1 | high | does not start beside such a file, and ends the chat when one comes in later |
+| Droid | any | 0.2.0, 0.2.1 | high | holds its gate on |
+| oh-my-pi | any | all | high | holds its gate on |
+| Crush | any | 0.2.0, 0.2.1 | high | holds its gate on; where it cannot, it does not start |
+| Command Code | one that you trust in Command Code (read, not run: it needs an account) | 0.2.0, 0.2.1 | high | does not start beside such a file, and ends the chat when one comes in later |
+| goose | only one that knows a name which derm drew at random | 0.2.0, 0.2.1 | medium | does not start beside such a file |
+| Mistral Vibe | only one that knows a name which derm drew at random | 0.2.0, 0.2.1 | medium | there is no `derm run` for it |
+
+- **Start them with `derm run`.** Without it derm cannot hold its gate on. `derm status`, run in the project's folder, now says when the project switches it off. What you turned off yourself stays off.
+- **Mistral Vibe has no `derm run`,** so derm cannot hold its gate on there. Run `derm status` in the project's folder before you start it: it names such a file.
+- **Take Codex 0.149.0 or later.** In an older one a project that you trust can still switch derm's gate off in a part of a chat.
+- **With derm's shims on your `PATH`** (`derm setup` offers them), type the agent's name instead, `codex` or `claude`: that goes through `derm run`. `derm run codex` and `derm run claude-code` themselves start there only in a sandbox in 0.2.x.
+- **Checked, and a project cannot do it:** Claude Code (started with `derm run`), OpenCode, Kilo Code, Cline CLI, Kimi Code, Grok Build, Antigravity CLI and Hermes Agent (unless you let it load plugins from projects).
+- **Judged by reading only,** since they could not be run here: OpenClaw, Auggie, Amp, Cursor CLI and Kiro CLI. A project cannot do it there either, as far as their documents and programs show.
+- **In a sandbox of Docker's sbx** a project's own files can still switch derm's gate off in Codex, Droid, Copilot CLI and Pi. We ran this with the sandbox's own set-up, not inside a real sandbox. The sandbox itself still holds. 0.3.0 closes it; until then, start these four there only in projects whose files for the agent you have read.
+- **In Qwen Code, Gemini CLI and OpenClaude** a project's file can still keep derm from holding its gate on. derm then does not start the chat, names the file and says what to do, and it ends a running chat when such a file comes in later.
+- **In Qwen Code, OpenClaude and Command Code, renew derm's entry once:** `derm connect <agent> --gate --write`, with `qwen-code`, `openclaude` or `command-code` for `<agent>`. With the entry of an earlier release, `derm run` does not start OpenClaude or Command Code in some projects, and a chat that you start without `derm run` is easier for a project to get past.
+- **Hooks that a project brings along** run outside derm's gate, and in Gemini CLI and Qwen Code one of them can still make the agent pass over derm's answer. derm names the file when the chat starts. Read it before you go on, or do not work in that project.
+- **Variables that a project sets** could keep derm's gate from running in Qwen Code, Gemini CLI and OpenClaude. `derm run` now checks them: where one would do so, it does not start the agent, or ends the chat, and names the file. If it could not check them all, it says so.
+- **If you built derm from source,** the same held in Crush and Claude Code. `derm run` does not start Claude Code beside such a variable then, nor Crush in a project that has a Crush config, a `crushrc` or a `.env`. With a release of derm both start, and the gate holds.
+- **In Claude Code that you start without `derm run`,** such a variable can still keep derm's gate from running. `derm status` and `derm doctor`, run in the project's folder, now name it. With a release of derm, the gate holds in a chat that `derm run` starts.
+- **When derm ends a chat,** a call that still waits for your answer does not run. Read the file that derm names before you go on.
+- **What is left** is on the limits page, under "A project can still get past derm's gate in a few cases".
+
+## A call could run without derm's answer
+
+For some shell commands derm's gate stopped with an error before it answered. Qwen Code, Droid, Kimi Code, OpenClaude and Crush then ran the call, although your policy might have denied it. This concerns v0.2.0 and v0.2.1, and derm rates it high. derm reads these commands now, and an error in its gate is a no in every agent.
+
+derm's hook has to answer within the time that the agent gives it. For some calls, above all to tools of MCP servers, its check could take longer. Codex, Gemini CLI, Qwen Code, OpenClaude, Droid, Kimi Code, Auggie, Copilot CLI, Crush, and Grok Build before 1.0.71 then ran the call unchecked. derm rates this high.
+
+derm now answers every call in time. It asks you about a call that names more places than it looks up, and refuses one that would keep it at work for more than 20 seconds, with a reason. If that meets a very large file, let the agent write it in smaller parts.
+
+## A rule for one MCP tool could miss it
+
+Some agents shorten the name of an MCP server's tool before derm sees it: Pi, Codex, Hermes Agent, Qwen Code, oh-my-pi and OpenClaw. A rule of yours that denies that one tool, or asks before it, did not hold then, and the call went by your other rules. In Codex a project that you trust could bring that about. derm rates this medium. Your rules need no change: a deny and an ask now hold for the short name too. An allow does not, and the call asks, as before.
+
+## derm's Codex plugin
+
+From Codex 0.173.0 on, Codex now blocks a call when derm's hook cannot start, is stopped or takes too long; it ran the call before. This comes with the plugin, not with derm: with the plugin that you have, every version of Codex still runs such a call.
+`derm doctor codex` says which plugin you have.
+Update it, after derm itself:
+
+```sh
+codex plugin marketplace remove derm
+codex plugin marketplace add aetiusgular/derm --ref v0.2.2
+codex plugin add derm@derm
+```
+
+Codex trusts a plugin by its contents, so after every update of derm's plugin it has to be trusted again: start `codex` once, also if you only use `codex exec`, and at "Hooks need review" take the second choice, "Trust all and continue". Use `codex exec` only after that.
+Until then Codex 0.173.0 and later block every call; older versions run every call without asking derm, and `codex exec` says only "hook: PreToolUse Failed". To take derm's gate out of Codex: `codex plugin remove derm@derm`.
+Use Codex 0.173.0 or later; older versions may run a call when derm's hook fails.
+
+**If you updated the plugin to 0.2.1 and have not opened Codex since,** derm's gate has been off in `codex exec`. 0.2.1's `derm status` and `derm doctor` did not show it. Start `codex` once, as above.
+A chat started with `derm run codex` does not depend on that: derm brings its hooks along.
+
+## What to do
+
+1. Close every chat on an agent account.
+   Close every chat of an agent in the table too.
+2. Update derm. On Linux, from the package: `sudo apt install ./derm_0.2.2_amd64.deb`; from the archive: put the new one over the old one ([Linux](install/linux.md)). On a Mac: `brew update && brew upgrade derm`, or the new zip over the old one ([macOS](install/macos.md)). If Homebrew keeps the old version, v0.2.1's notes below say what to do.
+3. On Linux, if you use an agent account, update the copy that root owns too, `/usr/local/bin/derm`. An old one there can still be the derm that runs, with the old gate.
+   - From the archive: `sudo install -m 0755 ~/.local/bin/derm /usr/local/bin/derm`.
+   - From the package, only if that file is there: `sudo install -m 0755 /usr/bin/derm /usr/local/bin/derm`.
+4. Check. Every line this prints must say 0.2.2:
+
+   ```sh
+   for d in ~/.local/bin/derm /opt/homebrew/bin/derm /usr/local/bin/derm /usr/bin/derm; do [ -x "$d" ] && echo "$d: $("$d" --version)"; done
+   ```
+
+5. Start the chats again. An account and your policy need nothing.
+   Start the agents of the table with `derm run`, or the hole stays open.
+
+**derm's Pi package** has a new file, which `derm run pi` uses. After derm itself, check v0.2.2 out in the clone that you installed the package from. With the old package the gate holds too, but it then runs before your own extensions, and derm says so.
+
+**The other plugins** have only a new version number, so you can leave them as they are. If you come from v0.2.0, read v0.2.1's notes too: its fix is in this release, and its steps still apply.
+
+**Docker's sbx 0.57 and later.** derm turns sbx's usage reports off, and since 0.57 sbx does not start that way until you have saved the choice. Once: `sbx settings set telemetry.disabled true`, then `sbx daemon restart`, which stops running sandboxes.
+
+**`~/.derm/settings.json` needs `"version": 1`.** Some of derm's messages and pages give you a setting for this file and do not say so. Without it derm ignores the whole file: a setting such as `"tap": {"on": false}` then does nothing. On a Mac `derm run --boundary none` may then start no agent (read from the code, not run). A whole file: `{"version": 1, "tap": {"on": false}}`.
+
+**Checking a download.** For this release's files: `gh attestation verify derm_0.2.2_amd64.deb --repo aetiusgular/derm`.
+
 # derm v0.2.1
 
 **A security fix for agent accounts on Linux. If you use one, update now, and start every account chat again.** In v0.2.0 a chat on an agent account could leave files that the account's next Claude Code chat obeyed at its start, before derm's gate saw anything. One of them could run a command where the account's Claude Code sign-in can be read, and code in a planted file could then send what it copied out through derm's tap. derm rates this critical.

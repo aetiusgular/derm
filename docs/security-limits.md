@@ -82,3 +82,43 @@ Before a call `derm hook` works on it for at most 20 seconds of processor time, 
 This concerns very large calls. In Pi, OpenCode, Kilo Code, OpenClaw, Amp and Cline derm's plugin waits at most 5 seconds for an answer from derm, and blocks the call after that.
 
 **What you can do.** Have the agent write a very large file in smaller parts.
+
+## A project that you trust can have Codex's own reviewer answer in your place
+
+A project that you trust can set `approvals_reviewer = "auto_review"`: Codex's own reviewer then decides what Codex would ask you, and the read-only commands which it runs for that pass no hook: derm does not judge them, and its record shows at most that a command ran, not which.
+
+**What you can do.** Trust a project in Codex only if you trust all of its files: its setting counts over your own. To keep the answers yourself in any project, start Codex with `-c approvals_reviewer=user`: `derm run codex -- -c approvals_reviewer=user`. With derm's shims on your `PATH`, type `codex -c approvals_reviewer=user` instead.
+
+## A project can still get past derm's gate in a few cases
+
+In a chat that you start with `derm run`, a project's own files no longer switch derm's gate off in the agents that the release notes name. These cases are left:
+
+- **The first moments.** Command Code, Copilot CLI, Gemini CLI and OpenClaude can take up a project's files again while a chat runs. If one that takes derm's gate away comes in then, by `git pull` or from a program that the chat runs, derm ends the chat. A call in the moments before that may run without derm's answer.
+- **Gemini CLI and Qwen Code: a project's own hooks.** One of them can make the agent pass over derm's answer. derm names the file when the chat starts.
+- **OpenClaude: some skills.** derm reads the skills in the project and in up to 100,000 folders below the one that you start in, and says at the start if there are more. If you start in your home folder, it does not look in the folders below. Calls may run without derm's answer once OpenClaude takes up a skill that derm did not read.
+- **Copilot CLI and OpenClaude: another folder.** If you send a chat into another folder (`/cwd` in Copilot CLI, `/cd` in OpenClaude), derm does not look at the files there. In Copilot CLI they can switch derm's gate off in that chat, and derm does not say so. We have not shown it in OpenClaude.
+- **Droid: its sub-agents.** They run apart from the chat, and we could not try them without a Factory account. A project that switches Droid's hooks off may do so for them.
+- **Crush with a derm that you built yourself.** A project's variables can keep such a derm from running, so `derm run` does not start Crush in a project that has a Crush config, a `crushrc` or a `.env`. A release of derm does not have this limit.
+- **Codex, Droid, Copilot CLI and Pi in a sandbox of Docker's sbx.** There a project's own files can still switch derm's gate off. The sandbox itself still holds.
+- **Mistral Vibe.** `derm run` does not start it, so derm cannot hold its gate on there. `derm status`, run in the project's folder, names a file that takes the gate away.
+- **Your own variables.** derm checks the variables that a project sets, not those that you have set yourself. One of yours that keeps derm's hook from running does so in every project; in Qwen Code and Gemini CLI yours also counts over the project's.
+
+**What you can do.** Start these agents only in projects whose files for the agent you have read, and in the project's own folder, not in your home folder. For another folder start a new chat with `derm run`. If derm ends a chat, read the file that it names before you start the next one.
+
+## derm's plugin alone does not hold in Claude Code
+
+derm's plugin alone does not hold against a project you trust: its settings can switch Claude Code's hooks off, and derm's gate with them.
+
+**What you can do.** Start Claude Code with `derm run`.
+
+## A link or a search can reach a secret without a question
+
+derm asks when a file tool names a path on its secret list. It does not ask when a link in the project leads there, nor when a search starts in a folder above one.
+
+**What you can do.** For a project you do not trust, use a sandbox that holds only the project: `derm run <agent> --boundary sbx`. With `--boundary srt`, `~/.ssh`, `~/.aws` and `~/.gnupg` cannot be read either.
+
+## A deny rule for a command can be passed by starting it through another program
+
+A `deny` or an `ask` for a command holds for the command itself and behind the ways of starting it that derm reads. Started in another way, or through a program derm does not know, it can run. That list can never be whole.
+
+**What you can do.** Do not count on such a rule alone for something that must never happen: run the agent in a sandbox, or keep what the command needs, a token for example, out of its reach.
