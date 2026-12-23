@@ -1013,6 +1013,106 @@ fn an_approver_inside_a_running_chat_is_refused() {
     let _ = harness.wait();
 }
 
+/// The two processes of the test below, by [`APPROVER`]; without it, nothing.
+/// `above` starts `approver`, which asks the daemon to be one and prints the
+/// reply. Where both are a plain user's, `above` first keeps its program's
+/// path from the daemon: not dumpable, so no process but root's reads its
+/// `/proc/<pid>/exe` (Linux v6.18 `kernel/ptrace.c:339-344`).
+#[test]
+fn helper_an_approver_under_another_program() {
+    match std::env::var(APPROVER).as_deref() {
+        Ok("above") => {
+            #[cfg(target_os = "linux")]
+            if std::env::var_os("DERM_SOCKET_REFUSED").is_some() {
+                // SAFETY: prctl with integer arguments.
+                let r = unsafe { libc::prctl(libc::PR_SET_DUMPABLE, 0, 0, 0, 0) };
+                assert_eq!(r, 0);
+            }
+            let me = std::env::current_exe().unwrap();
+            let st = approver_step(&me, "approver").status().unwrap();
+            std::process::exit(st.code().unwrap_or(99));
+        }
+        Ok("approver") => {
+            let s = UnixStream::connect(std::env::var_os("DERM_SOCKET_AT").unwrap()).unwrap();
+            s.set_read_timeout(Some(Duration::from_secs(30))).unwrap();
+            let mut c = Client {
+                w: s.try_clone().unwrap(),
+                r: BufReader::new(s),
+            };
+            let r = c.ask(json!({"op": "hello", "token": DAEMON_TOKEN, "client": "test"}));
+            assert_eq!(r["scope"], "daemon", "{r}");
+            println!("APPROVER {}", c.ask(json!({"op": "approver"})));
+        }
+        _ => {}
+    }
+}
+
+const APPROVER: &str = "DERM_SOCKET_APPROVER";
+
+/// `exe`, a copy of this test binary, as the helper above in `role`.
+fn approver_step(exe: &std::path::Path, role: &str) -> std::process::Command {
+    let mut c = std::process::Command::new(exe);
+    c.args([
+        "helper_an_approver_under_another_program",
+        "--exact",
+        "--nocapture",
+        "--test-threads=1",
+    ])
+    .env(APPROVER, role);
+    c
+}
+
+/// S2, part a: an approver under a `derm` is the agent's, also when the
+/// daemon lists no such chat (it restarted), and on Linux also when the daemon
+/// may not read the path of that `derm`'s program. Under another program it is
+/// taken.
+#[test]
+fn an_approver_under_a_derm_the_daemon_does_not_list_is_refused() {
+    let f = fixture();
+    // Root's daemon reads every path, so there none is refused.
+    let plain = cfg!(target_os = "linux") && derm_core::platform::effective_user() != 0;
+    let cases: &[bool] = if plain { &[false, true] } else { &[false] };
+    for path_refused in cases {
+        for name in ["derm", "other"] {
+            let exe = f.root.join(name);
+            if !exe.exists() {
+                // Copied by a child, so that no thread of this one that forks
+                // holds the copy open for writing when it starts (ETXTBSY).
+                let st = std::process::Command::new("cp")
+                    .arg(std::env::current_exe().unwrap())
+                    .arg(&exe)
+                    .status()
+                    .unwrap();
+                assert!(st.success(), "cp: {st}");
+            }
+            let mut c = approver_step(&exe, "above");
+            c.env("DERM_SOCKET_AT", &f.socket)
+                .stdout(std::process::Stdio::piped());
+            if *path_refused {
+                c.env("DERM_SOCKET_REFUSED", "1");
+            }
+            let child = c.spawn().unwrap();
+            let pid = child.id();
+            let out = child.wait_with_output().unwrap();
+            let text = String::from_utf8_lossy(&out.stdout).into_owned();
+            // libtest prints "test <name> ... " before the test's own output.
+            let reply = text.lines().find_map(|l| l.split_once("APPROVER "));
+            let reply = reply.unwrap_or_else(|| panic!("{name}: {out:?}")).1;
+            let r: Value = serde_json::from_str(reply).unwrap();
+            let what = format!("{name}, its path refused: {path_refused}: {r}");
+            if name == "derm" {
+                assert_eq!(r["ok"], false, "{what}");
+                let why = format!(
+                    "approver refused: it runs under a derm process (pid {pid}), a chat's shell"
+                );
+                assert_eq!(r["error"], json!(why), "{what}");
+            } else {
+                assert_eq!(r["ok"], true, "{what}");
+            }
+        }
+    }
+}
+
 /// Lane K's request 3 (integration w2): computer use's controls are a
 /// daemon-scope op; a chat token, which is the agent's (case 66), may not
 /// stop, read or revoke them. In this test no computer use runs, which the

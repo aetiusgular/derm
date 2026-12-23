@@ -25,6 +25,9 @@ const TOKEN: &str = "tok-of-chat-B";
 const OWN_ROOT: &str = "DERM_LLCHECK_OWN_ROOT";
 const OWN_HINT: &str = "DERM_LLCHECK_OWN_HINT";
 const OWN_TRUSTED: &str = "DERM_LLCHECK_OWN_TRUSTED";
+const WALK_SPEC: &str = "DERM_LLCHECK_WALK_SPEC";
+const WALK_EXE: &str = "DERM_LLCHECK_WALK_EXE";
+const WALK_ABOVE: &str = "DERM_LLCHECK_WALK_ABOVE";
 
 fn test_name(f: &str) -> String {
     let m = module_path!();
@@ -55,6 +58,8 @@ fn role(test: &str) {
         "mount" => role_mount(),
         "bwrap" => role_bwrap(),
         "owners" => role_owners(),
+        "above" => role_above(test),
+        "walk" => role_walk(),
         other => panic!("unknown role {other}"),
     }
     std::process::exit(0);
@@ -781,6 +786,101 @@ fn bt_11_inside_a_chats_domain_the_gate_finds_the_person_from_its_bridge() {
         inside,
         json!({"listed": [], "named": [person]}),
         "inside the domain"
+    );
+}
+
+/// In `derm run`'s place, outside the domain: starts the chat through the real
+/// helper and passes on what it says.
+fn role_above(test: &str) {
+    let spec: Spec = serde_json::from_str(&std::env::var(WALK_SPEC).unwrap()).unwrap();
+    let exe = Exe {
+        path: std::env::var_os(WALK_EXE).unwrap().into(),
+        dir: None,
+    };
+    let me = std::process::id().to_string();
+    let mut c = spawn_role(&exe, test, "walk", Some(&spec), &[(WALK_ABOVE, me)]);
+    println!("LLCHECK {}", line_of(&mut c));
+    let _ = c.wait();
+}
+
+/// In the chat's domain: what derm may read of the process above the domain,
+/// and whether its "inside a chat" rule finds it.
+fn role_walk() {
+    use derm_core::peer;
+    let above: u32 = std::env::var(WALK_ABOVE).unwrap().parse().unwrap();
+    let me = std::process::id();
+    println!(
+        "LLCHECK {}",
+        json!({
+            "reached": peer::ancestors(me).contains(&above),
+            "path": peer::program(above).is_some(),
+            "found": peer::derm_run_ancestor(me) == Some(above),
+        })
+    );
+}
+
+/// The "inside a chat" rule in an account chat's domain, made by the real
+/// helper with the spec `derm run` builds. The `derm` above it is outside the
+/// domain, so its path is refused even where both are one uid
+/// (`hook_ptrace_access_check`, Linux v6.18 `security/landlock/task.c:85-121`);
+/// the domain reads `/proc`, where its parent and its command name are.
+#[test]
+fn inside_a_chats_domain_the_walk_finds_the_derm_run_above_it() {
+    const T: &str = "inside_a_chats_domain_the_walk_finds_the_derm_run_above_it";
+    role(T);
+    if too_old() {
+        return;
+    }
+    let exe = Exe::new();
+    let mut spec = chat_spec(&ChatPaths {
+        folders: &["/nonexistent/derm-llcheck/chat".into()],
+        account_home: "/nonexistent/derm-llcheck/home",
+        bridge: None,
+        path: "/usr/local/bin:/usr/bin:/bin",
+        require_scopes: false,
+    });
+    // No derm firewall table holds the test's uid (`netcheck.rs`).
+    spec.check_network = false;
+    spec.exec
+        .push(exe.path.parent().unwrap().to_string_lossy().into_owned());
+    let dir = std::path::Path::new("/tmp").join(format!(
+        "derm-llcheck-walk-{}",
+        uuid::Uuid::new_v4().simple()
+    ));
+    std::fs::create_dir(&dir).unwrap();
+    let mut got = Vec::new();
+    for name in ["derm", "other"] {
+        let above = dir.join(name);
+        if std::fs::hard_link(&exe.path, &above).is_err() {
+            crate::test_exec::copy_exec(&exe.path, &above, 0o755);
+        }
+        let mut c = Command::new(&above)
+            .args(["--exact", &test_name(T), "--nocapture", "--test-threads=1"])
+            .env(ROLE, "above")
+            .env(WALK_SPEC, serde_json::to_string(&spec).unwrap())
+            .env(WALK_EXE, &exe.path)
+            .env_remove(SPEC_VAR)
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let line = line_of(&mut c);
+        let _ = c.wait();
+        got.push((name, serde_json::from_str::<Value>(&line).unwrap()));
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+    assert_eq!(
+        got,
+        [
+            (
+                "derm",
+                json!({"reached": true, "path": false, "found": true})
+            ),
+            // Another program there is not a chat.
+            (
+                "other",
+                json!({"reached": true, "path": false, "found": false})
+            ),
+        ]
     );
 }
 

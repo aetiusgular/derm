@@ -2104,6 +2104,82 @@ mod tests {
         assert!(bad.is_empty(), "{bad:#?}\n{profile}");
     }
 
+    /// M1 step 11 (B-C16) under the helper's profile, on macOS (rust-macos, as
+    /// the runner's own user): the walk up finds the `derm run` above the chat,
+    /// outside its sandbox, by the path of its program. The profile allows
+    /// process info only `(target same-sandbox)`, and a chat was seen to read
+    /// that path all the same (contract C12). Another program there is no chat.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn macos_under_the_helpers_profile_the_walk_finds_the_derm_run_above_it() {
+        use derm_core::peer;
+        use std::process::Command;
+        const THIS: [&str; 4] = [
+            "run::user::macos::launch::tests::macos_under_the_helpers_profile_the_walk_finds_the_derm_run_above_it",
+            "--exact",
+            "--nocapture",
+            "--test-threads=1",
+        ];
+        match std::env::var("DERM_WALK_STEP").as_deref() {
+            // In `derm run`'s place, outside the sandbox.
+            Ok("above") => {
+                let st = Command::new("/usr/bin/sandbox-exec")
+                    .arg("-p")
+                    .arg(std::env::var_os("DERM_WALK_PROFILE").unwrap())
+                    .arg(std::env::var_os("DERM_WALK_EXE").unwrap())
+                    .args(THIS)
+                    .env("DERM_WALK_STEP", "chat")
+                    .status()
+                    .unwrap();
+                std::process::exit(st.code().unwrap_or(99));
+            }
+            Ok("chat") => {
+                let me = std::process::id();
+                let path = peer::parent(me).and_then(peer::program);
+                println!("WALK path={path:?} found={:?}", peer::derm_run_ancestor(me));
+                std::process::exit(0);
+            }
+            _ => {}
+        }
+        let base = std::env::temp_dir().join(format!("dwalk-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(&base).unwrap();
+        let home = std::fs::canonicalize(&base).unwrap().display().to_string();
+        let dir = format!("{home}/chats/c1");
+        let store = format!("{home}/signin/claude-code");
+        for d in [&dir, &store] {
+            std::fs::create_dir_all(d).unwrap();
+        }
+        let profile =
+            helper_profile("c1", &dir, &home, &store, CLAUDE, &ProfileArgs::default()).unwrap();
+        let exe = std::env::current_exe().unwrap();
+        let mut said = Vec::new();
+        for name in ["derm", "other"] {
+            let above = base.join(name);
+            crate::test_exec::copy_exec(&exe, &above, 0o755);
+            let child = Command::new(&above)
+                .args(THIS)
+                .env("DERM_WALK_STEP", "above")
+                .env("DERM_WALK_PROFILE", &profile)
+                .env("DERM_WALK_EXE", &exe)
+                .stdout(std::process::Stdio::piped())
+                .stderr(std::process::Stdio::piped())
+                .spawn()
+                .unwrap();
+            let pid = child.id();
+            let out = child.wait_with_output().unwrap();
+            let text = String::from_utf8_lossy(&out.stdout).into_owned();
+            // libtest prints "test <name> ... " before the test's own output.
+            let line = text.lines().find_map(|l| l.split_once("WALK "));
+            let line = line.unwrap_or_else(|| panic!("{name}: {out:?}\n{profile}"));
+            said.push((name, pid, line.1.to_string()));
+        }
+        let _ = std::fs::remove_dir_all(&base);
+        let (_, pid, derm) = &said[0];
+        assert!(derm.ends_with(&format!("found=Some({pid})")), "{said:?}");
+        assert!(said[1].2.ends_with("found=None"), "{said:?}");
+    }
+
     /// G2b PA-4 (design section 3.1; Look out for 2): a chat's zsh reads
     /// `$ZDOTDIR/.zshenv`, else `$HOME/.zshenv`, for every shell, `-c`
     /// included (zsh manual, Startup/Shutdown Files; PR-2), and `HOME` is
