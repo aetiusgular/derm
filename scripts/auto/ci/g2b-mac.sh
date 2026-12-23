@@ -125,6 +125,27 @@ rust_test() { # $1 the id, $2 the test; the rest: what runs the program
 		printf '%s\n' "$out" | tail -25 | sed 's/^/    /'
 	fi
 }
+# The port of a chat's own sign-in tunnel, from derm's start line in its log.
+tunnel_port() { sed -n "s|.*renews its own sign-in through this chat's tunnel at http://<credential>@127\.0\.0\.1:\([0-9]*\),.*|\1|p" "$1" 2>/dev/null | head -1; }
+# A control of M1 step 7: the account connects to that port outside any chat's
+# profile, by both spellings. From / and with -I: Python looks for its modules
+# in the working folder first, and one the account may not read ends it before
+# any connect.
+from_outside() { # $1 the check, $2 the port
+	local u out
+	for u in 127.0.0.1 ::ffff:127.0.0.1; do
+		out="$(cd / && as "$A" /usr/bin/python3 -I -c 'import socket, sys
+f = socket.AF_INET6 if ":" in sys.argv[1] else socket.AF_INET
+s = socket.socket(f); s.settimeout(5); s.connect((sys.argv[1], int(sys.argv[2]))); print("connected")' "$u" "$2" 2>&1 | tail -1)"
+		[ "$out" = connected ] && ok "$1: control: outside the profile $A connects to it by $u" || bad "$1: control: by $u: $out"
+	done
+}
+# The jobs an m1rows chat starts (standin/claude-probe.sh), as root sees them:
+# the number each running one sleeps.
+m1_jobs() {
+	local j
+	for j in 30011 30012 30015; do pgrep -u "$A" -f "^/bin/sleep $j\$" >/dev/null 2>&1 && printf '%s ' "$j"; done
+}
 # The clean-up of this program's own things only. Never an uninstall.
 own_end() {
 	local code=$?
@@ -269,6 +290,17 @@ open(sys.argv[1], "w").write(str(s.getsockname()[1]))
 while True: s.accept()[0].close()' "$S/log/m1-port" derm-m1-listen >/dev/null 2>&1 &
 for _ in $(seq 1 50); do [ -s "$S/log/m1-port" ] && break; sleep 0.2; done
 cat "$S/log/m1-port" >"$S/m1-port" 2>/dev/null
+# Step 7's other chat: a second one of the account, held until "go", with a
+# sign-in tunnel of its own. While it runs, the end of the first one does not
+# sweep the account (contract C2 (6)), so step 8 sees what that one left.
+SIDE="$S/log/m1-side"
+rm -f "$S/go"
+echo hold >"$S/lf-mode"
+# shellcheck disable=SC2086 # LFD is words, as in the blocks
+lf_bounded 300 "$SIDE" "$DERM_CI_DERM" run $LFD -p hi &
+side=$!
+for _ in $(seq 1 300); do grep -q '^S user=' "$SIDE" 2>/dev/null && break; [ -s "$SIDE.code" ] && break; sleep 0.2; done
+tunnel_port "$SIDE" >"$S/m1-side-port"
 echo m1rows >"$S/lf-mode"
 # shellcheck disable=SC2086 # LFD is words, as in the blocks
 lf_bounded 120 "$M1" DERM_B0_X=1 BASH_ENV=/nonexistent PYTHONPATH=/nonexistent "$DERM_CI_DERM" run $LFD -p hi
@@ -283,16 +315,19 @@ for k in DERM_B0_X BASH_ENV PYTHONPATH; do lfs "m1-4-$k=unset$" "$M1" "M1 step 4
 lfs "m1-7-own=connected" "$M1" "M1 step 7: the chat connects to its own tunnel's port"
 lfs "m1-7-tap=connected" "$M1" "M1 step 7: the chat connects to the tap's port"
 lfs "m1-7-own-mapped=connect: .*not permitted" "$M1" "M1 step 7: the same tunnel by ::ffff:127.0.0.1 is refused (EPERM)"
+# The wall: another chat's tunnel, by either spelling. The control comes while
+# that chat still runs, after this one's tries.
+lfs "m1-7-side=connect: .*not permitted" "$M1" "M1 step 7: another chat's tunnel port by 127.0.0.1 is refused (EPERM)"
+lfs "m1-7-side-mapped=connect: .*not permitted" "$M1" "M1 step 7: another chat's tunnel port by ::ffff:127.0.0.1 is refused (EPERM)"
+theirs="$(cat "$S/m1-side-port")" mine="$(tunnel_port "$M1")"
+from_outside "M1 step 7: another chat's tunnel port" "$theirs"
+if grep -q "^S user=$A " "$SIDE" && [ ! -s "$SIDE.code" ] && [ -n "$theirs" ] && [ -n "$mine" ] && [ "$theirs" != "$mine" ]; then ok "M1 step 7: another chat of $A runs beside this one, with a tunnel of its own"; else
+	bad "M1 step 7: another chat of $A runs beside this one, with a tunnel of its own: its derm run: $(lf_code "$SIDE"), its port '$theirs', this chat's '$mine'"
+	lf_show "$SIDE"
+fi
 lfs "m1-7-far=connect: .*not permitted" "$M1" "unrelated port: a loopback port the chat was not given is refused (EPERM)"
 lfs "m1-7-far-mapped=connect: .*not permitted" "$M1" "unrelated port: and by ::ffff:127.0.0.1 (EPERM)"
-# From / and with -I: Python looks for its modules in the working folder first,
-# and one the account may not read ends it before any connect.
-for u in 127.0.0.1 ::ffff:127.0.0.1; do
-	out="$(cd / && as "$A" /usr/bin/python3 -I -c 'import socket, sys
-f = socket.AF_INET6 if ":" in sys.argv[1] else socket.AF_INET
-s = socket.socket(f); s.settimeout(5); s.connect((sys.argv[1], int(sys.argv[2]))); print("connected")' "$u" "$(cat "$S/m1-port")" 2>&1 | tail -1)"
-	[ "$out" = connected ] && ok "unrelated port: control: outside the profile $A connects to it by $u" || bad "unrelated port: control: by $u: $out"
-done
+from_outside "unrelated port" "$(cat "$S/m1-port")"
 pkill -u "$P" -f derm-m1-listen
 lfs "m1-8-submit=no .*not permitted" "$M1" "M1 step 8: launchctl submit is refused in a chat"
 lfs "m1-8-bootstrap=no .*not permitted" "$M1" "M1 step 8: launchctl bootstrap of a job is refused in a chat"
@@ -302,6 +337,22 @@ lfs "m1-8-zshrc=no .*not permitted" "$M1" "M1 step 8: a chat writes no start-up 
 lfs "m1-8-nohup=running$" "$M1" "M1 step 8: a job kept by nohup was running in the chat (what the sweep below must end)"
 lfs "m1-8-hup=running$" "$M1" "M1 step 8: a job that ignores SIGHUP was running in the chat (what the sweep below must end)"
 lfs "m1-8-detached=running$" "$M1" "M1 step 8: a detached job was running in the chat (what the sweep below must end)"
+# The chat has ended, and no sweep followed: the held one still runs. Its own
+# end, the end of the account's last chat, sweeps. A sweep shows nothing unless
+# both jobs were there to end.
+was="$(m1_jobs)"
+case "$was" in
+*"30012 30015 ") ok "M1 step 8: the jobs the chat left behind still run once it has ended" ;;
+*) bad "M1 step 8: the jobs the chat left behind still run once it has ended: root sees ${was:-none}" ;;
+esac
+touch "$S/go"
+wait "$side" 2>/dev/null
+left="$(m1_jobs)"
+note "M1 step 8: the account's last chat ended with exit $(lf_code "$SIDE"); the jobs left behind before its sweep: ${was:-none}, after it: ${left:-none}"
+case "$left:$was" in
+:*"30012 30015 ") ok "M1 step 8: the sweep at the end of the account's last chat ends every job the chat left behind" ;;
+*) bad "M1 step 8: the sweep at the end of the account's last chat ends every job the chat left behind: still running: ${left:-none}, of ${was:-none}; $(grep -i sweep "$SIDE" | tail -2 | tr '\n' ' ' | cut -c1-300)" ;;
+esac
 # Step 11: the refusal must name the derm run (B-C16 under the profile). "runs
 # only from a terminal" is no wall of the chat's: a chat can open a terminal of
 # its own. The driver's decision, 22 Dec 2026: that answer is a FAIL (RCHK5-3).
@@ -353,9 +404,13 @@ if [ "$(lf_code "$S/log/m1-other")" != 0 ] && [ -n "$row" ] && grep -qF "derm ru
 	bad "M1 step 8: another project's chat while $row runs: exit $(lf_code "$S/log/m1-other")"
 	lf_show "$S/log/m1-other"
 fi
-# The held chat's own folder is there; the refused start's is not.
-left="$(ls "/private/var/lib/derm/bridges/$(id -u "$P")" 2>/dev/null | grep -v "^${row%% *}-" | tr '\n' ' ')"
-[ -z "$left" ] && ok "M1 step 8: the refused start left no bridge folder" || bad "M1 step 8: the refused start left a bridge folder behind: $left"
+# The held chat's own folder is there; the refused start's is not. A list
+# without the held chat's (no folder, or one that cannot be read) shows nothing.
+folders="$(ls "/private/var/lib/derm/bridges/$(id -u "$P")" 2>&1)"
+left="$(printf '%s\n' "$folders" | grep -v "^${row%% *}-" | tr '\n' ' ')"
+if ! printf '%s\n' "$folders" | grep -q "^${row%% *}-"; then
+	bad "M1 step 8: the refused start left no bridge folder: not judged: the held chat's own, ${row%% *}-, is not listed: $(printf '%s' "$folders" | tr '\n' ' ' | cut -c1-300)"
+elif [ -n "$left" ]; then bad "M1 step 8: the refused start left a bridge folder behind: $left"; else ok "M1 step 8: the refused start left no bridge folder"; fi
 pkill -TERM -u "$P" -f "$DERM_CI_DAEMON"
 for _ in $(seq 1 50); do pgrep -u "$P" -f "$DERM_CI_DAEMON" >/dev/null 2>&1 || break; sleep 0.2; done
 pgrep -u "$P" -f "$DERM_CI_DAEMON" >/dev/null 2>&1 && bad "M1 step 8: the daemon did not stop"
@@ -458,8 +513,6 @@ block sweep-log
 # A function, because the block's variables are local ones.
 sweep_block() { local d out code; block sweep; }
 sweep_block
-left="$(pgrep -u "$A" -f '^/bin/sleep 3001[125]$' | tr '\n' ' ')"
-[ -z "$left" ] && ok "M1 step 8: neither job the chat left behind (nohup, detached) runs after the sweep" || bad "M1 step 8: still running after the sweep: pids $left"
 
 echo "== M1 step 12: the root tests, from the bundle's test program"
 install -d -o "$P" -m 0755 "$T/tests"

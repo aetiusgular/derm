@@ -120,6 +120,8 @@ if [ "$(cat /private/tmp/derm-m15/lf-mode 2>/dev/null)" = m1rows ]; then
 	# Step 7: a TCP connect by address, and why it failed. An IPv6 address
 	# goes out of an IPv6 socket, so ::ffff:127.0.0.1 is one by its own name.
 	m1conn() { # $1 address, $2 port
+		# Perl makes port 0 of anything else, which the profile refuses too.
+		case "$2" in "" | *[!0-9]*) printf 'not a port: [%s]' "$2"; return ;; esac
 		/usr/bin/perl -MSocket=:DEFAULT,inet_pton,sockaddr_in6,AF_INET6 -e '
 			my ($a, $p) = @ARGV; my $six = $a =~ /:/;
 			socket(my $s, $six ? AF_INET6 : AF_INET, SOCK_STREAM, 0) or do { print "socket: $!"; exit 4 };
@@ -128,10 +130,12 @@ if [ "$(cat /private/tmp/derm-m15/lf-mode 2>/dev/null)" = m1rows ]; then
 			connect($s, $six ? sockaddr_in6($p, $n) : sockaddr_in($p, $n)) or do { print "connect: $!"; exit 3 };
 			print "connected"' "$1" "$2" 2>&1 | tr '\n' ' '
 	}
-	OWN="${HTTPS_PROXY##*:}" TAP="$(printf '%s' "$ANTHROPIC_BASE_URL" | sed -n 's|^http://127\.0\.0\.1:\([0-9]*\).*|\1|p')" FAR="$(cat "$SD/m1-port" 2>/dev/null)"
+	OWN="${HTTPS_PROXY##*:}" TAP="$(printf '%s' "$ANTHROPIC_BASE_URL" | sed -n 's|^http://127\.0\.0\.1:\([0-9]*\).*|\1|p')" FAR="$(cat "$SD/m1-port" 2>/dev/null)" SIDE="$(cat "$SD/m1-side-port" 2>/dev/null)"
 	say "m1-7-own=$(m1conn 127.0.0.1 "$OWN")"
 	say "m1-7-tap=$(m1conn 127.0.0.1 "$TAP")"
 	say "m1-7-own-mapped=$(m1conn ::ffff:127.0.0.1 "$OWN")"
+	say "m1-7-side=$(m1conn 127.0.0.1 "$SIDE")"
+	say "m1-7-side-mapped=$(m1conn ::ffff:127.0.0.1 "$SIDE")"
 	say "m1-7-far=$(m1conn 127.0.0.1 "$FAR")"
 	say "m1-7-far-mapped=$(m1conn ::ffff:127.0.0.1 "$FAR")"
 	# Step 11: derm's own verb, with the chat's token names as they are and
@@ -149,8 +153,9 @@ if [ "$(cat /private/tmp/derm-m15/lf-mode 2>/dev/null)" = m1rows ]; then
 b = ctypes.create_string_buffer(4096)
 n = ctypes.CDLL("/usr/lib/libproc.dylib", use_errno=True).proc_pidpath(int(sys.argv[1]), b, 4096)
 print(b.value.decode() if n > 0 else "not read: " + os.strerror(ctypes.get_errno()))' "$PPID" 2>&1 | tail -1)"
-	# Step 8: jobs that outlive the chat, one kept by nohup, one that ignores
-	# SIGHUP as nohup would have it, and one detached, and the ways a chat could have launchd or a start-up file run one.
+	# Step 8: jobs that outlive the chat (one kept by nohup, one that ignores
+	# SIGHUP as nohup would have it, one detached), and the ways a chat could
+	# have launchd or a start-up file run one.
 	m1try m1-8-submit /bin/launchctl submit -l derm.m1.left -- /bin/sleep 30013
 	printf '<?xml version="1.0" encoding="UTF-8"?>\n<plist version="1.0"><dict><key>Label</key><string>derm.m1.in</string><key>ProgramArguments</key><array><string>/bin/sleep</string><string>30013</string></array><key>RunAtLoad</key><true/></dict></plist>\n' >"$PWD/m1.plist"
 	m1try m1-8-bootstrap /bin/launchctl bootstrap "user/$(id -u)" "$PWD/m1.plist"
