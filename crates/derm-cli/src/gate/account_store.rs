@@ -1844,4 +1844,50 @@ mod tests {
             None
         );
     }
+
+    /// Every place where a path may be cut was a path of its own, with a copy
+    /// of all that stands before it: twice the length took four times the
+    /// memory.
+    #[test]
+    fn a_long_path_field_is_not_copied_without_an_end() {
+        for n in [100, 10_000] {
+            let s = "a:".repeat(n);
+            let bytes: usize = readings_of(&s).iter().map(String::len).sum();
+            assert!(bytes >= s.len(), "{n}: {bytes}");
+            assert!(bytes <= 8_000_000, "{n}: {bytes}");
+        }
+    }
+
+    /// The disk of another machine may take a while for each answer: a call
+    /// with many names waited for all of them. One with one name is looked up
+    /// to its end, under each home `~` may be.
+    #[test]
+    fn a_call_waits_for_a_slow_disk_only_so_long() {
+        use crate::gate::work::on_a_slow_disk;
+        use serde_json::json;
+        let slow = std::time::Duration::from_millis(20);
+        let homes = [Some("/nowhere/a"), Some("/nowhere/b")];
+        let cwd = std::env::temp_dir();
+        let asks = |tool: &str, input: Value| {
+            check_homes(Some("codex"), tool, &input, Some(&cwd), &homes, homes[0])
+        };
+        let one = || asks("read", json!({"path": "a/b.ts"}));
+        assert_eq!(one(), None);
+        assert_eq!(on_a_slow_disk(slow, one), None);
+        let files: String = (0..200)
+            .map(|i| {
+                format!(
+                    "*** Add File: d{i}/f.ts
++x
+"
+                )
+            })
+            .collect();
+        let patch = json!({"input": format!("*** Begin Patch
+{files}*** End Patch")});
+        let many = || asks("apply_patch", patch.clone());
+        assert_eq!(many(), None);
+        let (_, why) = on_a_slow_disk(slow, many).expect("a slow disk");
+        assert!(why.contains("the disk answers too slowly"), "{why}");
+    }
 }

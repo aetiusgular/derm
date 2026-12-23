@@ -34,6 +34,8 @@ pub mod policy;
 pub mod real;
 pub mod serve;
 pub mod taint;
+#[cfg(test)]
+pub mod work;
 
 #[cfg(test)]
 mod account_store_tests;

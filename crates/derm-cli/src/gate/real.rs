@@ -1151,3 +1151,145 @@ mod tests {
         assert_eq!(percent_decoded("/a%20b%2Fc%"), "/a b/c%");
     }
 }
+
+#[cfg(all(test, unix))]
+mod many_names_tests {
+    use super::*;
+    use crate::gate::work::on_a_slow_disk;
+    use serde_json::json;
+
+    const MANY: &str = "the call names more places than derm looks up";
+    const SLOW: &str = "the disk answers too slowly for derm to look up every place the call names";
+
+    /// A project with links into the home's `.ssh`, and the home.
+    struct Scratch(PathBuf);
+
+    impl Scratch {
+        fn new() -> Scratch {
+            let id = uuid::Uuid::new_v4().simple().to_string();
+            let dir = std::env::temp_dir().join(format!("derm-many-{}", &id[..8]));
+            for d in ["p/src", "p/far", "home/.ssh"] {
+                std::fs::create_dir_all(dir.join(d)).unwrap();
+            }
+            let dir = std::fs::canonicalize(dir).unwrap();
+            let link = |to: &str, at: &str| {
+                std::os::unix::fs::symlink(dir.join(to), dir.join(at)).unwrap();
+            };
+            link("home/.ssh", "p/l");
+            link("home/.ssh/key", "p/far/key");
+            Scratch(dir)
+        }
+
+        fn reason(&self, tool: &str, input: Value) -> Option<String> {
+            let (p, home) = (self.0.join("p"), self.0.join("home"));
+            super::reason(tool, &input, &[p], &[home], false)
+        }
+    }
+
+    impl Drop for Scratch {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    /// Every name was looked up in each of its forms, from every folder the
+    /// call names, without an end: the time a call took grew with all three.
+    #[test]
+    fn a_call_that_names_more_places_than_derm_looks_up_asks() {
+        let s = Scratch::new();
+        let names = |n: usize| -> Vec<String> {
+            (0..n)
+                .map(|i| format!("src/f{i}.ts:1:2:3:4:5:6:7"))
+                .collect()
+        };
+        let call = |n: usize| s.reason("files/change_many", json!({ "paths": names(n) }));
+        assert_eq!(call(20), None);
+        assert_eq!(call(1000).as_deref(), Some(MANY));
+        // The next call starts anew.
+        assert_eq!(call(20), None);
+        // The same name again is no new place.
+        let same = vec!["src/a.ts:1:2:3:4:5:6:7"; 1000];
+        assert_eq!(
+            s.reason("files/change_many", json!({ "paths": same })),
+            None
+        );
+    }
+
+    /// Nothing counted how long the disk takes to answer: with a folder on
+    /// another machine, a call with some hundred names could wait for minutes.
+    #[test]
+    fn a_call_that_waits_long_for_the_disk_asks() {
+        let s = Scratch::new();
+        let slow = std::time::Duration::from_millis(20);
+        let names: Vec<String> = (0..200).map(|i| format!("src/f{i}.ts")).collect();
+        let many = || s.reason("files/change_many", json!({ "paths": names }));
+        assert_eq!(many(), None);
+        assert_eq!(on_a_slow_disk(slow, many).as_deref(), Some(SLOW));
+        // One file is still looked up.
+        let one = json!({ "file_path": s.0.join("p/src/a.ts"), "content": "x" });
+        assert_eq!(on_a_slow_disk(slow, || s.reason("write", one)), None);
+    }
+
+    /// What the checks of one call wait for the disk counts together.
+    #[test]
+    fn a_call_on_a_slow_disk_is_decided_in_time() {
+        use crate::gate::core::{decide_call, GateCall, LoadedPolicy};
+        let s = Scratch::new();
+        let policy = r#"{"version":1,"servers":["files"],"rules":[{"tool":"*","action":"allow"}]}"#;
+        let loaded = LoadedPolicy {
+            policy: derm_core::policy::parse(policy).unwrap(),
+            problem: None,
+        };
+        let home = s.0.join("home").to_string_lossy().into_owned();
+        let env = crate::gate::daemon::Env::default().with("HOME", &home);
+        let decide = |tool: &str, input: Value| {
+            let call = GateCall {
+                harness: "claude-code".into(),
+                tool: tool.into(),
+                tool_input: input,
+                cwd: Some(s.0.join("p")),
+                folders: vec![s.0.join("p")],
+                ..GateCall::default()
+            };
+            let slow = std::time::Duration::from_millis(20);
+            on_a_slow_disk(slow, || decide_call(&loaded, &call, &env))
+        };
+        let one = json!({ "file_path": s.0.join("p/src/a.ts"), "content": "x" });
+        let a = decide("Write", one);
+        assert_eq!(a.action, derm_core::policy::Action::Allow, "{}", a.reason);
+        let names: Vec<String> = (0..200).map(|i| format!("src/f{i}.ts")).collect();
+        let a = decide("mcp__files__change_many", json!({ "paths": names }));
+        assert_eq!(a.action, derm_core::policy::Action::Ask, "{}", a.reason);
+        assert!(a.reason.contains(SLOW), "{}", a.reason);
+    }
+
+    /// Past 64 folders, and in a field past 4000 words, derm looked no
+    /// further and let the call run.
+    #[test]
+    fn what_derm_does_not_look_at_asks() {
+        let s = Scratch::new();
+        let mut input = json!({ "path": "key" });
+        for i in 0..70 {
+            input[format!("at{i}_cwd")] = json!(format!("src{i}"));
+        }
+        assert!(s.reason("files/change", json!({ "path": "key" })).is_none());
+        input["last_cwd"] = json!("far");
+        assert!(s.reason("files/change", input).is_some(), "70 folders");
+        // The same folder named often is one.
+        let row = json!({ "path": "src/a.ts", "database": "main" });
+        let rows = json!({ "rows": vec![row; 200] });
+        assert_eq!(s.reason("files/change", rows), None);
+        let words = |n: usize| -> String { (0..n).map(|i| format!("w{i}\n")).collect() };
+        for n in [10, 6000] {
+            let note = format!("{}l/key", words(n));
+            let input = json!({ "file_path": "src/a.ts", "note": note });
+            assert!(s.reason("edit", input).is_some(), "{n} words");
+        }
+        // Blanks around a name do not make it too long for one.
+        for n in [10, 70_000] {
+            let note = format!("{}l/key", " ".repeat(n));
+            assert!(s.reason("files/change", json!({ "note": note })).is_some());
+        }
+        assert_eq!(s.reason("files/change", json!({ "note": words(10) })), None);
+    }
+}
