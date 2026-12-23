@@ -2110,6 +2110,21 @@ fn sbt_17_a_logout_is_recorded_in_the_activity_log() {
         e.detail["revokeAsked"], false,
         "the stand-in reached no vendor"
     );
+    // The contract's eight fields and no other, as on macOS
+    // (`macos/tests.rs`).
+    assert_eq!(
+        e.detail,
+        serde_json::json!({
+            "account": "derm-max",
+            "exitCode": 0,
+            "hadFile": true,
+            "fileAfter": "no",
+            "revoked": false,
+            "revokeAsked": false,
+            "admitted": [],
+            "failed": [],
+        })
+    );
     assert!(!r.out.contains("no record of this logout"), "{}", r.out);
     // With no daemon, it says so.
     std::fs::write(c.join(".credentials.json"), "made-up").unwrap();
