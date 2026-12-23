@@ -63,8 +63,14 @@ A Claude Code or Codex chat that another program drives does not start on an age
 
 **What you can do.** Run one chat at a time on an agent account.
 
+## On Linux, Codex plugins your company turns on run programs with the account's sign-in in reach
+
+In a Codex chat on an agent account, derm turns Codex's plugins off. A project cannot turn them on again. Your company can, in the `requirements.toml` it sets for Codex. Codex then fetches plugins with the computer's own `git`, which does not go through derm's tool shell. That `git`, and what it starts, can read the account's sign-in.
+
+**What you can do.** Do not turn Codex plugins on for agent accounts.
+
 ## On Linux, a command in an account chat can shut the folder its sign-in is kept in
 
-derm hides an agent account's sign-in from the commands its chats run. A command can still change the permissions of the folder the sign-in is in, which Landlock does not cover. That does not show it the sign-in. But the chat can no longer renew its sign-in, and the account's next chats with that agent do not start.
+derm hides an agent account's sign-in from the commands its chats run. A command can still change the permissions of the folder the sign-in is in, which Landlock does not cover. That does not show it the sign-in. But the chat can no longer renew its sign-in, and the account's next chats with that agent do not start. A command can also shut the folder through which the agent finds the programs it starts. The agent then starts none of them until the chat ends.
 
 **What you can do.** derm names the folder when a chat does not start. As the agent account, run `chmod 700` on it, and start the chat again.

@@ -3848,6 +3848,34 @@ fn nobody_changes_what_a_name_starts_while_the_chat_runs() {
     assert!(out.ends_with(&format!("{dir}/{PROGRAM}\nx\n")), "{out}");
 }
 
+/// A command can still change the mode of the folder of links (Landlock has
+/// no right for a mode, and Ubuntu's profile for bubblewrap leaves what runs
+/// in the layer no capability to mount it read-only once the links are in).
+/// That stops the agent's own starts by name until the chat ends: none of
+/// them runs root's program instead, and a command still finds each one.
+#[test]
+fn a_folder_of_links_a_command_shuts_starts_nothing_in_its_place() {
+    let Some(derm) = ready() else { return };
+    let t = Tree::new();
+    let chat = route_chat(&t, "claude-code");
+    let projects = t.p("acct/projects");
+    let (dir, names) = (
+        format!("{projects}/{TOOL_DIR}"),
+        format!("{projects}/{NAMES_DIR}"),
+    );
+    let script = format!(
+        "echo before | cat; {dir}/bash -c 'chmod 0 {names}'; echo after | cat 2>/dev/null; echo agent=$?; \
+         {dir}/bash -c 'echo command | cat'; exit $?"
+    );
+    let (code, out) = run_route(&derm, &t, &chat, false, &["/bin/sh", "-c", &script]);
+    assert_eq!(code, 0, "{out}");
+    assert!(
+        out.contains("before\n") && out.ends_with("command\n") && !out.contains("after"),
+        "{out}"
+    );
+    assert!(!out.contains("agent=0"), "{out}");
+}
+
 /// An agent whose own start looks its program up by name would run without
 /// its sign-in: it does not start, and says why.
 #[test]
