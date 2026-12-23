@@ -242,7 +242,7 @@ fn agent_row(row: &Value, planned_row: bool, env: &Env, probe: bool) -> Value {
         .map(str::to_string);
     let found = cli.as_deref().and_then(|c| find_on_path(c, &env.path));
     let registered = if status == "built" {
-        register::check(&id, env)
+        register::check_here(&id, env)
     } else {
         Registered::NotBuilt
     };

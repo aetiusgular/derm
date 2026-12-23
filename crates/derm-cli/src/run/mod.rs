@@ -35,6 +35,7 @@ pub(crate) mod own_driven;
 pub(crate) mod plan;
 mod policy_log;
 mod preflight;
+pub(crate) mod project_files;
 // Wave 5's seams (the wave 5 base, `plans/parallel_build_tk.md` section 7c):
 // each folder is one lane's, and each stub changes nothing. The rest of
 // `run/` is integration's in wave 5.
@@ -1825,6 +1826,18 @@ fn run_io(argv: &[String], env: &RunEnv, filter: Option<StdioFilter>) -> Result<
         None
     };
 
+    // The gate that your own settings have on, which a project's files can switch
+    // off. An agent account's chat goes by the line that derm gives it.
+    let gate_is_yours = {
+        #[cfg(target_os = "linux")]
+        let on_account = account.is_some();
+        #[cfg(target_os = "macos")]
+        let on_account = mac_account.is_some();
+        #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+        let on_account = false;
+        !on_account && a.boundary != Boundary::Sbx
+    };
+
     // Step P (request PA-6 and the base's; contracts/projects.md 1.4,
     // events.md 7.1): the chat's project, by the registry's nearest-folder
     // and worktree rules, for `token.mint` and `run.start`. A registry that
@@ -2036,6 +2049,9 @@ fn run_io(argv: &[String], env: &RunEnv, filter: Option<StdioFilter>) -> Result<
         ..inputs
     };
     let mut p = plan::build(&inputs).map_err(|e| (2, e))?;
+    if gate_is_yours {
+        project_files::hold(&mut p, &a, Path::new(&home));
+    }
     // The re-review's FP13RR-5: srt 0.0.81 holds a missing `denyWrite` path by
     // mounting over its first missing part on the host for the chat's life
     // (`linux-sandbox-utils.js:178-190, 2314-2331`), which would leave an

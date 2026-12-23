@@ -83,6 +83,15 @@ pub fn check(id: &str, env: &Env) -> Registered {
     }
 }
 
+/// [`check`], and what the files of the project in `env`'s folder say, for an agent
+/// that you start there without `derm run`.
+pub fn check_here(id: &str, env: &Env) -> Registered {
+    match check(id, env) {
+        own @ (Registered::No(_) | Registered::NotBuilt) => own,
+        own => crate::run::project_files::here(id, env).map_or(own, Registered::No),
+    }
+}
+
 /// Reads a regular file of at most `MAX_FILE` bytes. `Ok(None)` when it
 /// does not exist.
 fn read(path: &Path) -> Result<Option<String>, String> {

@@ -527,7 +527,7 @@ pub fn doctor(row: &Value, env: &Env, probes: &Probes, live: bool, run_gate: boo
     // Registration, for a built gate.
     let status = s(row, "/coverage/gate/status");
     let registered = if status == "built" {
-        register::check(&id, env)
+        register::check_here(&id, env)
     } else {
         Registered::NotBuilt
     };
