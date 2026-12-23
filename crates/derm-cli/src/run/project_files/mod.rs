@@ -24,6 +24,7 @@ use crate::watch::register::{read, strip_jsonc, Registered};
 use crate::watch::status::Env;
 
 pub(crate) mod codex;
+mod droid;
 mod gemini;
 mod openclaude;
 pub(crate) mod pi;
@@ -66,6 +67,7 @@ pub fn refusal(a: &Args, cwd: &Path, acp: bool) -> Result<(), String> {
     env.cwd = Some(cwd.to_path_buf());
     let taken = match a.harness.id {
         "codex" => unread_config_of_codex(a, &env),
+        "droid" => droid::unread(&a.rest, &env),
         "gemini" => gemini::taken(&a.rest, &env),
         "openclaude" => openclaude::taken(&a.rest, &env, None),
         "pi" => pi::unread(&env),
@@ -120,6 +122,11 @@ pub fn hold(plan: &mut Plan, a: &Args, chat: &Chat) -> Result<Option<File>, Stri
         "codex" => {
             let codex_home = super::own_driven::codex_home(env.var("CODEX_HOME"), chat.home);
             codex::hold(plan, &a.rest, &codex_home, &etc(), derm.as_deref()).map(String::from)
+        }
+        "droid" => {
+            let own = droid::hold(plan, &a.rest, &env, &file);
+            settings = own.map_err(|taken| taken.why)?;
+            None
         }
         "gemini" => {
             plan.env_set.extend(gemini::variables(&env));
@@ -219,6 +226,7 @@ pub fn here(id: &str, env: &Env) -> Option<Registered> {
                 Ok(()) => None,
             }
         }
+        "droid" => droid::here(env),
         "codex" => {
             let codex_home = super::own_driven::codex_home(env.var("CODEX_HOME"), home);
             codex::here(cwd, &codex_home)
@@ -386,6 +394,12 @@ fn in_place(at: &str) -> Taken {
         fix: "take it out",
         sure: Sure::Is,
     }
+}
+
+/// Whether `settings`, your own for the agent `id`, run derm's gate before a tool call.
+fn runs_the_gate(settings: &Value, id: &str) -> bool {
+    let hooks = settings.pointer("/hooks/PreToolUse");
+    hooks.is_some_and(|hooks| has_the_gate(hooks, id))
 }
 
 /// Whether derm's gate for the agent `id` is among `hooks`.

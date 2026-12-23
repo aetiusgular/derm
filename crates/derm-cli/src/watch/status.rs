@@ -198,6 +198,7 @@ impl Env {
             "QWEN_CODE_SYSTEM_DEFAULTS_PATH",
             "QWEN_CODE_SAFE_MODE",
             "QWEN_CODE_SIMPLE",
+            "FACTORY_HOME_OVERRIDE",
         ];
         Env {
             home: derm_core::runtime::home_dir(),
