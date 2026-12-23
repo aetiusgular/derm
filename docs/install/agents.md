@@ -120,7 +120,7 @@ The setting is read from that file and nowhere else. It is off when the file is 
 - **A tool call that names `~/.derm` asks**, so one that names your policy file there does too. In a chat whose folder is `~/.derm`, every call your rules allow asks. If `~/.derm/policy.json` is a link, most paths to the file it leads to ask as well, but not all: keep it a plain file. This checks what a call says, not what a program does once it runs.
 - **None of this protects you from a project you trust.** It can run commands as you through hooks of its own. `claude -p` does not ask whether you trust a folder: running it in one you have not checked is unsafe.
 - **Crush:** if you set `XDG_CONFIG_HOME` or `XDG_DATA_HOME` yourself, some of its MCP calls now ask.
-- **The plugins for Codex, Gemini CLI, Pi, oh-my-pi, OpenCode, Kilo Code, OpenClaw, Amp and Cline run only an installed derm**: `~/.local/bin`, Homebrew's folder, `/usr/local/bin` or `/usr/bin`. A derm kept elsewhere (`~/.cargo/bin`, a checkout) no longer serves them, also under `derm run`, which warns.
+- **The plugins for Codex, Gemini CLI, Pi, oh-my-pi, OpenCode, Kilo Code, OpenClaw, Amp and Cline run only an installed derm**: `~/.local/bin`, Homebrew's folder, `/usr/local/bin` or `/usr/bin`. A derm kept elsewhere (`~/.cargo/bin`, a checkout) no longer serves them, also under `derm run`, which warns. In Codex, `derm run` has the gate run by the derm that you start.
 - **`HOME` must be your account's home folder** for `derm run`, `acp`, `connect`, `init` and `setup`. They stop and say so when it is not.
 
 ## Files that run later

@@ -47,6 +47,12 @@ pub(crate) fn hooks_pair(hooks: toml_edit::InlineTable) -> String {
     format!("hooks={}", hooks.trim())
 }
 
+/// Whether derm's hooks stand on Codex's line `args`. They name the derm that judges.
+pub(crate) fn on_line(args: &[String]) -> bool {
+    let is_derms = |w: &String| w.starts_with("hooks=") && w.contains(CODEX_FLAGS_KEY);
+    args.iter().any(is_derms)
+}
+
 /// The value of that `hooks` pair: derm's two hooks ([`codex_hook_lines`]) and their
 /// trust.
 pub(crate) fn codex_hooks(derm: &str, named: Option<[&str; 2]>) -> Option<toml_edit::InlineTable> {

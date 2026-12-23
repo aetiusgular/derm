@@ -1514,6 +1514,8 @@ mod tests {
         );
         let args = codex_gate_args("/usr/local/bin/derm", None).unwrap();
         assert_eq!(args[0], "-c");
+        use crate::run::user::codex_gate::on_line;
+        assert!(on_line(&args) && !on_line(&["-c".into(), "hooks={}".into()]));
         // Lane PG (SBT-4): Codex's own sandbox off after the hooks.
         assert_eq!(
             args[2..],

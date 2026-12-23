@@ -2589,7 +2589,8 @@ fn run_io(argv: &[String], env: &RunEnv, filter: Option<StdioFilter>) -> Result<
             .map_err(|e| (1, format!("{}: {e}", route.display())))?;
         cleanup.files.push(route);
     }
-    if a.boundary != Boundary::Sbx {
+    // derm's hooks on Codex's line run this derm. Any other gate looks for one.
+    if a.boundary != Boundary::Sbx && !user::codex_gate::on_line(&p.args) {
         if let Some(why) = crate::connect::gate::another_derm(a.harness.id, Path::new(&home)) {
             eprintln!("derm run: {why}");
         }
