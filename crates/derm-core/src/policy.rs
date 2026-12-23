@@ -708,15 +708,27 @@ pub fn narrowing_names(raw: &str, servers: &[String], harness: &str) -> (Vec<Str
 
 /// The name of an MCP tool, read as one that an agent shows.
 struct Shown {
-    /// The name with one `_` between its parts, and without the hashes in it.
+    /// The name with one `_` between its parts: all of it, without the hash at its end, and
+    /// without any in it. A date reads as a hash too, and a cut may be within one.
+    whole: String,
+    begin: String,
     left: String,
     /// Its length with them.
     len: usize,
     /// Whether there is one, and whether all are hex.
     hashed: bool,
     hex: bool,
-    /// Whether the agent cut the name, so that `left` is only a beginning.
+    /// Whether the agent cut the name, so that `begin` is only a beginning, and `left` too.
     cut: bool,
+    left_cut: bool,
+}
+
+impl Shown {
+    /// Whether this is what an agent left of the name `other`.
+    fn begins(&self, other: &Shown) -> bool {
+        self.cut && other.whole.starts_with(&self.begin)
+            || self.left_cut && other.left.starts_with(&self.left)
+    }
 }
 
 /// Reads `name` as `agent` shows it, or as any does that writes its hashes in hex.
@@ -728,7 +740,8 @@ struct Shown {
 /// `__` in the other, and one less in both where the cut is behind a `_`.
 fn shown(name: &str, agent: &str) -> Shown {
     let mut parts: Vec<&str> = name.split(['/', '_']).filter(|p| !p.is_empty()).collect();
-    let len = parts.join("_").len();
+    let whole = parts.join("_");
+    let len = whole.len();
     let is_hex = |p: &str| p.len() >= 8 && p.bytes().all(|b| b.is_ascii_hexdigit());
     let last = parts.last().copied().unwrap_or_default();
     let base36 = !is_hex(last)
@@ -741,15 +754,22 @@ fn shown(name: &str, agent: &str) -> Shown {
     if at_its_end {
         parts.pop();
     }
+    let begin = parts.join("_");
     // Codex puts one behind the server's name too.
     parts.retain(|p| !is_hex(p));
     let left = parts.join("_");
+    // What an agent keeps of a name that it cuts is longer than this: in Pi 48 characters.
+    let cut = |kept: &str| {
+        at_its_end && kept.len() >= 40 || agent == "openclaw" && matches!(len, 62 | 63)
+    };
     Shown {
         len,
         hashed: left.len() < len,
         hex: !base36,
-        // What an agent keeps of a name that it cuts is longer than this: in Pi 48 characters.
-        cut: at_its_end && left.len() >= 40 || agent == "openclaw" && matches!(len, 62 | 63),
+        cut: cut(&begin),
+        left_cut: cut(&left),
+        whole,
+        begin,
         left,
     }
 }
@@ -782,9 +802,7 @@ fn shortened(rule: &str, name: &str, agent: &str) -> bool {
         if own.hashed && b.hashed && own.len == b.len && own.hex == b.hex {
             return false;
         }
-        (a.hashed || b.hashed) && a.left == b.left
-            || a.cut && b.left.starts_with(&a.left)
-            || b.cut && a.left.starts_with(&b.left)
+        (a.hashed || b.hashed) && a.left == b.left || a.begins(&b) || b.begins(&a)
     };
     let server_cut = agent == "openclaw"
         && matches!(its_server.len(), 29 | 30)
@@ -803,6 +821,26 @@ fn shortened(rule: &str, name: &str, agent: &str) -> bool {
         left_out.unwrap_or(tool)
     );
     known != rule && known == name || one(&known, name)
+}
+
+/// The tools that a rule for `rule` can mean: `rule`, and where that is a name as an agent
+/// writes it (contract section 4, step 3b), the name of step 3. That is `kb/drop_it` for
+/// `mcp__kb__drop_it`, and for `kb_drop_it` with `kb` among `servers`, and `kb/*` for `mcp__kb`.
+fn as_written(rule: &str, servers: &[String]) -> Vec<String> {
+    let mut names = vec![rule.to_string()];
+    let behind = rule.strip_prefix("mcp__");
+    if rule.contains('/') {
+        // `mcp__kb/*`. No other rule with a `/` is an agent's name: a server may be `mcp_kb`.
+        names.extend(behind.map(String::from));
+        return names;
+    }
+    if let Some(server) = behind.filter(|b| !b.contains("__")) {
+        names.push(format!("{server}/*"));
+    }
+    // `mcp__bash` does not name the agent's own `bash`.
+    let read = normalize_tool_name(rule, servers);
+    names.extend(Some(read).filter(|name| name.contains('/')));
+    names
 }
 
 /// The Unicode version of `fold_text`'s tables (Node's ICU when they were
@@ -1885,21 +1923,13 @@ pub fn evaluate(policy: &PolicyFile, call: &Call) -> Decision {
         .iter()
         .copied()
         .filter(|r| {
-            // `mcp__kb__drop_it`, as an agent writes `kb/drop_it`, is no name of step 3.
-            // One with a `/` is a rule's own form, for a server `mcp_kb` too.
-            let as_shown =
-                !r.tool.contains('/') && (r.tool.starts_with("mcp_") || r.tool.contains("__"));
-            let tool = if as_shown {
-                normalize_tool_name(&r.tool, &policy.servers)
-            } else {
-                r.tool.clone()
-            };
-            let named = |n: &String| tool_rank(&tool, n).is_some() || shortened(&tool, n, &harness);
-            r.tool != "*"
-                && applies(r)
-                && (other.iter().any(named)
-                    || shortened(&tool, &normalized, &harness)
-                    || tool != r.tool && tool_rank(&tool, &normalized).is_some())
+            let tools = as_written(&r.tool, &policy.servers);
+            let ranks = |tool: &String, name: &str| tool_rank(tool, name).is_some();
+            let short = |tool: &String, name: &str| shortened(tool, name, &harness);
+            let named = |n: &String| tools.iter().any(|t| ranks(t, n) || short(t, n));
+            // As written, the rule is step 3's.
+            let read = |t: &String| short(t, &normalized) || *t != r.tool && ranks(t, &normalized);
+            r.tool != "*" && applies(r) && (other.iter().any(named) || tools.iter().any(read))
         })
         .collect();
     if let Some(r) = narrowing.iter().find(|r| r.action == Action::Deny) {
