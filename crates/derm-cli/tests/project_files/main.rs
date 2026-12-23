@@ -10,6 +10,7 @@
 mod exec;
 
 mod codex;
+mod pi;
 
 use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
