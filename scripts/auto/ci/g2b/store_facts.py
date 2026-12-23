@@ -6,7 +6,7 @@
 
 Prints one JSON line: {"state": "there", "expiresAt", "mode", "links", "own"},
 or {"state": "gone"} (no file), "cleared" (a file with no expiry time and no
-field named like a token anywhere) or "unread" (a link, no plain file, not a
+field named like a token that holds anything) or "unread" (a link, no plain file, not a
 JSON object, or a token with no expiry time that is a number). Of the sign-in itself it prints
 the expiry time and nothing else; the tokens pass through its memory while it
 runs. The file's shape is derm's own tests' (crates/derm-cli/tests/
@@ -22,7 +22,7 @@ import sys
 
 def has_token(v):
     if isinstance(v, dict):
-        return any("token" in k.lower() or has_token(x) for k, x in v.items())
+        return any(("token" in k.lower() and bool(x)) or has_token(x) for k, x in v.items())
     return isinstance(v, list) and any(has_token(x) for x in v)
 
 

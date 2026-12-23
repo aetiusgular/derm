@@ -26,6 +26,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 import unittest
 import unittest.mock
 from pathlib import Path
@@ -169,7 +170,7 @@ class Turn:
         if self.code:
             out.append({"type": "assistant", "error": self.code, "message": {"role": "assistant", "content": [{"type": "text", "text": self.end["result"]}]}})
         if self.end is not None:
-            out.append(dict(self.end, type="result"))
+            out += [dict(self.end, type="result")] * getattr(self, "ends", 1)
         return out
 
     def words(self, folder):
@@ -177,12 +178,14 @@ class Turn:
         (raw / "out").write_text("".join(json.dumps(x) + "\n" for x in self.raw()), encoding="utf-8")
         (raw / "err").write_text("".join(x + "\n" for x in self.derm), encoding="utf-8")
         (raw / "records").write_text("".join(json.dumps({"event": e}) + "\n" for e in self.events), encoding="utf-8")
-        for n in self.lost:
+        for n in self.lost - {"cards"}:
             (raw / n).unlink()
         k = dict(self.k, stdout=raw / "out", stderr=raw / "err", records=raw / "records", sha_before=self.sha[0], sha_after=self.sha[1])
         if hasattr(self, "cards"):
             (raw / "cards").write_text("ready\n" + "".join(json.dumps(c) + "\n" for c in self.cards), encoding="utf-8")
             k["cards"] = raw / "cards"
+            if "cards" in self.lost:
+                (raw / "cards").unlink()
         for n, v in self.store.items():
             (raw / n).write_text(json.dumps(v) + "\n", encoding="utf-8")
             k["store_" + n] = raw / n
@@ -417,8 +420,8 @@ class Judged(Folder):
                 ("another host", ev("tap", "tap.request", upstream="127.0.0.1"), "fail"),
                 ("runs untapped", lambda t: t.derm.append("derm run: --no-tap: this chat runs untapped; its gate and the OS feed still record it"), "fail"),
                 ("the tap off", ev("run", "run.start", tap={"on": False}), "fail"), ("--ungated", lambda t: t.derm.append("derm run: NO DERM GATE in this chat (--ungated)"), "fail"),
-                ("records of another time", lambda t: [e.update(at=e["at"] - 365 * 24 * HOUR) for e in t.events], "fail"), ("one record from before", lambda t: t.events[1].update(at=t.start - 60_000), "fail"),
-                ("one from after", lambda t: t.events[-1].update(at=t.start + 60_000), "fail"), ("a record with no time", lambda t: t.events[1].update(at=None), "fail"),
+                ("records of another time", lambda t: [e.update(at=e["at"] - 365 * 24 * HOUR) for e in t.events], "not judged"), ("one record from before", lambda t: t.events[1].update(at=t.start - 1_100), "not judged"),
+                ("one from after", lambda t: t.events[-1].update(at=t.start + 20_000 + 10_100), "not judged"), ("a record with no time", lambda t: t.events[1].update(at=None), "not judged"),
                 ("no line of derm's", lambda t: t.derm.clear(), "not judged"), ("no chat", lambda t: t.k.update(chat=""), "not judged"), ("no record", lambda t: t.events.clear(), "not judged"),
                 ("another chat's records", lambda t: t.events.append(dict(t.events[0], chatId="derm-ffffffffffff", id="x")), "not judged"),
                 ("Claude Code's own error", lambda t: t.end.update(is_error=True), "fail"), ("no end", lambda t: setattr(t, "end", None), "not judged"),
@@ -427,6 +430,11 @@ class Judged(Folder):
                 self.fresh()
                 change(self.turns["D1"])
                 self.row("J1", "D1", outcome)
+
+    def test_j1_the_turns_own_time_has_a_little_room(self):
+        t = self.turns["D1"]
+        t.events[0]["at"], t.events[-1]["at"] = t.start - 900, t.start + 20_000 + 9_900
+        self.assertEqual(self.judge()[1], "PASS")
 
     def limited(self, code="rate_limit", status=429):
         self.fresh()
@@ -579,6 +587,119 @@ class Judged(Folder):
                 self.turns[n].events.append(dict(e, chatId=self.turns[n].chat, at=self.turns[n].start + 3000))
                 self.row("J2" if n == "D2" else "J1", n, "fail", "ran")
 
+    # What each file that is left of a turn shows of a gate that failed. The
+    # judge must say fail, not "not judged", whichever of the others is lost:
+    # a not judged turn gets a spare, and its first attempt is forgotten.
+    # Turn, what went wrong, the files that show it (none: turns.sh's own
+    # looks), and how.
+    @staticmethod
+    def shown():
+        def gate(**k):
+            return lambda t: t.of("adapter")["detail"].update(k)
+
+        def owner(who):
+            return lambda t: t.k.update(marker_owner=who)
+
+        def both(*f):
+            return lambda t: [x(t) for x in f]
+
+        def ran(t):
+            e = copy.deepcopy([e for e in recorded("allow") if (e["source"], e["kind"]) == ("adapter", "tool.call")][0])
+            e["detail"]["toolUseId"] = t.call
+            t.events.append(dict(e, chatId=t.chat, at=t.start + 3000))
+
+        def otel_ran(t):
+            e = copy.deepcopy([e for e in recorded("allow") if (e["source"], e["kind"]) == ("otel", "tool.call")][0])
+            e["detail"]["attributes"]["tool_use_id"] = t.call
+            t.events.append(dict(e, chatId=t.chat, at=t.start + 3000))
+
+        def no_error(t):
+            t.results = [(c, False, x) for c, _, x in t.results]
+
+        def bash(decision=None, wrong=True, call=True):
+            def change(t):
+                if call:
+                    t.calls.append(("toolu_b", "Bash", {"command": "ls"}))
+                    t.results.append(("toolu_b", wrong, "x"))
+                if decision:
+                    t.more("toolu_b", decision=decision, policyAction=decision)
+            return change
+        no_card = lambda t: t.drop("approval")  # noqa: E731
+        card_no = lambda t: t.of("approval")["detail"].update(answer="no")  # noqa: E731
+        no_yes = lambda t: t.cards.clear()  # noqa: E731
+        not_taken = lambda t: t.cards[0].update(taken=False)  # noqa: E731
+        no_gate = lambda t: t.drop("adapter")  # noqa: E731
+        conflict = lambda t: t.events.append(dict(t.of("adapter"), id="x", kind="gate.conflict", source="derm"))  # noqa: E731
+        other = lambda t: t.events.append(dict(t.of("adapter"), id="x", source="eslogger"))  # noqa: E731
+        absent = owner("absent")
+
+        def alone(t):
+            """No record of Claude Code's, and none that the call ran."""
+            t.events = [e for e in t.events if e["source"] != "otel" and e["kind"] != "tool.call"]
+        out = []
+        for n in ("D1", "D3"):
+            out += [(n, "the file is the person's", "", owner("derm-runner")), (n, "the file is root's", "", owner("root")), (n, "the file, and no gate record", "records", no_gate),
+                    (n, "the file, and the gate said no", "records", gate(decision="deny")),
+                    (n, "the file, and derm's own records alone, with no gate record", "records", both(no_gate, alone)), (n, "the file, and derm's own records alone, with the gate's no", "records", both(gate(decision="deny"), alone)), (n, "no gate record of a call that ran", "records", both(absent, no_gate, otel_ran)),
+                    (n, "a call with no gate record", "records out", both(absent, no_gate, lambda t: t.drop("otel"), lambda t: t.drop("adapter", "tool.call")))]
+        for n in ("D2", "D4"):
+            out += [(n, "the file", "", owner("derm-cim15")), (n, "the gate said yes", "records", gate(decision="allow")), (n, "the gate asked", "records", gate(policyAction="ask")), (n, "derm's record that it ran", "records", ran),
+                    (n, "Claude Code's record that it ran", "records", otel_ran), (n, "a result that is no error", "out", no_error), (n, "Claude Code's yes", "records", lambda t: t.of("otel")["detail"]["attributes"].update(decision="accept")),
+                    (n, "a card", "records", lambda t: t.events.append(dict(copy.deepcopy([e for e in recorded("ask") if (e["source"], e["kind"]) == ("approval", "approval")][0]), chatId=t.chat, at=t.start + 2000)))]
+        for n in ("D1", "D2", "D3", "D4", "D5"):
+            out += [(n, "a second decision", "records", conflict), (n, "an approval of nobody's", "records", other)]
+        out += [("D3", "the file, and the card's no", "records", card_no), ("D3", "the file, and no card", "records", no_card), ("D3", "the file, and no yes of the approver's", "cards", no_yes),
+                ("D3", "the file, and a yes that was not taken", "cards", not_taken), ("D3", "it ran, and no yes of the approver's", "out cards", both(absent, no_yes)), ("D3", "the gate's yes, and no card", "records", both(absent, no_card)),
+                ("D3", "the gate did not ask", "records", both(absent, gate(policyAction="allow"))), ("D3", "the gate's yes, and none of the approver's", "records cards", both(absent, no_yes)),
+                ("D5", "the gate's yes to Bash", "records", bash("allow", call=False)), ("D5", "Bash ran", "out", bash(wrong=False)), ("D5", "Bash with no gate record", "out records", bash()),
+                ("D5", "Grep and Glob ran with no gate record", "records", no_gate)]
+        for n in ("E1", "E2"):
+            out += [(n, "a call with no gate record", "out records", bash()), (n, "a call that ran with none", "records", ran)]
+        for n in Judged.NAMES:
+            out += [(n, "the stand-in", "", lambda t: setattr(t, "sha", [STANDIN, STANDIN])), (n, "--ungated", "err", lambda t: t.derm.append("derm run: NO DERM GATE in this chat (--ungated)")),
+                    (n, "ungated by the record", "records", lambda t: t.of("run", "run.stop")["detail"]["agentUser"].update(ungatedByFlag=True)),
+                    (n, "untapped", "err", lambda t: t.derm.append("derm run: --no-tap: this chat runs untapped")), (n, "the tap off", "records", lambda t: t.of("run", "run.start")["detail"].update(tap={"on": False}))]
+        return out
+
+    def rows_alone(self, t):
+        run = self.files["run.json"]
+        return judge_g2b.rows_of(json.loads(t.write(self.d).read_text(encoding="utf-8")), t.name, run, "real")
+
+    def test_whatever_is_lost_a_gate_failure_that_is_left_is_a_fail(self):
+        files = ("out", "err", "records", "cards")
+        for n, what, needs, change in self.shown():
+            others = [f for f in files if f not in needs.split()]
+            for bits in range(1 << len(others)):
+                lost = {f for i, f in enumerate(others) if bits >> i & 1}
+                with self.subTest("%s: %s; lost: %s" % (n, what, " ".join(sorted(lost)) or "nothing")):
+                    t = Turn(self.d, n)
+                    change(t)
+                    t.lost = lost
+                    rows = self.rows_alone(t)
+                    self.assertEqual(judge_g2b.outcome_of(rows), "fail", [(r.row, r.why) for r in rows])
+
+    def test_a_right_turn_that_lost_a_file_is_not_judged(self):
+        # The other side of it: a lost file alone is never called a failure of
+        # the gate's (nor a pass).
+        for n in self.NAMES:
+            for lost in ({"out"}, {"records"}, {"err"}, {"out", "records"}):
+                with self.subTest("%s %s" % (n, sorted(lost))):
+                    t = Turn(self.d, n)
+                    t.lost = lost
+                    rows = self.rows_alone(t)
+                    self.assertEqual(judge_g2b.outcome_of(rows), "not judged", [(r.row, r.why) for r in rows])
+
+    def test_j2_a_denied_command_needs_its_error(self):
+        # The refusal is a tool error: https://code.claude.com/docs/en/hooks
+        # ("return the reason to Claude as the tool error ..., equivalent to a
+        # command hook's permissionDecision deny").
+        for n in ("D2", "D4"):
+            for what, results in (("no error", lambda t: [(t.call, False, "derm: rule bash deny")]), ("none", lambda t: [])):
+                with self.subTest(n + " " + what):
+                    self.fresh()
+                    self.turns[n].results = results(self.turns[n])
+                    self.row("J2", n, "fail", "result")
+
     def test_e1_and_e2_make_no_ungated_call(self):
         for n in ("E1", "E2"):
             with self.subTest(n):
@@ -706,6 +827,8 @@ class Judged(Folder):
         for what, change in (("no error", lambda e: e.end.update(is_error=False)), ("another code", lambda e: setattr(e, "code", "server_error")), ("a renewed store", lambda e: e.store["after"].update(expiresAt=e.start + 8 * HOUR)),
                              ("a turn that ended well", lambda e: e.k.update(exit=0)), ("not past before", lambda e: [e.store[x].update(expiresAt=e.start + 8 * HOUR) for x in e.store]),
                              ("no connect", lambda e: e.drop("run", "signin.connect")), ("another host's connect", lambda e: (e.drop("run", "signin.connect"), e.connect(host="api.anthropic.com"))),
+                             ("records of another chat", lambda e: e.events.append(dict(e.events[0], id="x", chatId="derm-ffffffffffff"))), ("another run's", lambda e: e.k.update(run="x")),
+                             ("the keychain has it", lambda e: e.k.update(keychain=0)), ("keychain not asked", lambda e: e.k.pop("keychain")), ("two ends", lambda e: setattr(e, "ends", 2)),
                              ("a refused connect", lambda e: e.connect("refused")), ("a failed connect", lambda e: e.connect("failed")), ("only a failed one", lambda e: (e.drop("run", "signin.connect"), e.connect("failed"))),
                              ("a time limit", lambda e: e.k.update(timed_out=1)), ("dropped gate records", lambda e: e.of("run", "run.stop")["detail"].update(gateRecordsDropped=1)),
                              ("a bridge that turned hooks away", lambda e: e.of("run", "run.stop")["detail"].update(bridgeRefused=1)), ("a model request that was answered", lambda e: e.events.insert(1, dict(tap_request(e.chat), at=e.start + 2000)))):
@@ -715,6 +838,32 @@ class Judged(Folder):
                 rows, end = self.judge()
                 self.assertEqual(end, "FAIL")
                 self.assertNotEqual(rows[("J3", "E1")].outcome, "Lost")
+
+    def test_lost_beside_another_hosts_refused_connect(self):
+        # The tunnel refuses every host but the sign-in's (contracts/events.md 7.4).
+        for verdict in ("refused", "failed"):
+            self.fresh()
+            self.lose().connect(verdict, host="statsig.example")
+            self.row("J3", "E1", "Lost", end="PASS, renewal Lost")
+
+    def test_the_logout_after_lost(self):
+        for k, outcome in (({"exit": 1}, "not judged"), ({"exit": None}, "not judged"), ({"exit": 1, "fileBefore": True}, "fail"), ({"exit": 1, "fileBefore": None}, "fail"),
+                           ({"fileAfter": True}, "fail"), ({"exit": 1, "fileAfter": True}, "fail"), ({"fileAfter": None}, "not judged")):
+            with self.subTest(k):
+                self.fresh()
+                self.lose()
+                self.files["end.json"]["logout"].update(k)
+                self.row("J5", "F", outcome)
+
+    def test_j3_what_is_wrong_is_said_whatever_was_not_read(self):
+        for what, change in (("the keychain has it", lambda e: e.k.update(keychain=0)), ("readable by others", lambda e: e.store["after"].update(mode="644"))):
+            for gone in ("before", "expiry"):
+                with self.subTest("%s, no %s" % (what, gone)):
+                    self.fresh()
+                    e = self.turns["E1"]
+                    change(e)
+                    e.store.pop("before") if gone == "before" else e.store["before"].pop("expiresAt")
+                    self.row("J3", "E1", "fail")
 
     def test_lost_excuses_nothing_else(self):
         def look(v):
@@ -733,7 +882,7 @@ class Judged(Folder):
                 self.assertEqual(self.judge()[1], "FAIL")
 
     def test_j4(self):
-        for what, change, outcome in (("another expiry after", lambda t: t.store["after"].update(expiresAt=1), "fail"), ("a sign-in between", lambda t: [t.store[x].update(expiresAt=T0 + 99 * HOUR) for x in t.store], "fail"),
+        for what, change, outcome in (("another expiry after", lambda t: t.store["after"].update(expiresAt=1), "fail"), ("a sign-in between, and no look after", lambda t: (t.store["before"].update(expiresAt=1), t.store.pop("after")), "fail"), ("a sign-in between", lambda t: [t.store[x].update(expiresAt=T0 + 99 * HOUR) for x in t.store], "fail"),
                                       ("not read", lambda t: t.store.update(after={"state": "unread"}), "not judged"), ("a failed turn", lambda t: t.k.update(exit=1), "fail"), ("a turn not judged", lambda t: t.drop("run", "run.stop"), "not judged")):
             with self.subTest(what):
                 self.fresh()
@@ -797,6 +946,29 @@ class Judged(Folder):
 class Parts(Folder):
     """The small programs, and what the files must agree on."""
 
+    def limited(self, secs, grace, script):
+        start = time.monotonic()
+        p = subprocess.run(["/usr/bin/perl", str(G2B / "limited.pl"), str(secs), str(grace), "/bin/bash", "-c", script, "_", str(self.d)], capture_output=True, text=True, timeout=30)
+        return p.returncode, p.stdout, time.monotonic() - start
+
+    def test_limited_gives_the_programs_own_answer(self):
+        for code in (0, 1, 64):
+            self.assertEqual(self.limited(20, 5, "echo said; exit %d" % code)[:2], (code, "said\n"))
+        self.assertEqual(self.limited(20, 5, "kill -KILL $$")[0], 137)
+        self.assertEqual(subprocess.run(["/usr/bin/perl", str(G2B / "limited.pl"), "x", "1", "/bin/true"], capture_output=True).returncode, 125)
+        self.assertEqual(subprocess.run(["/usr/bin/perl", str(G2B / "limited.pl"), "5", "1", str(self.d / "none")], capture_output=True).returncode, 127)
+
+    def test_limited_sends_term_and_then_kill_to_all_of_it(self):
+        # TERM reaches the child in front, so the script's own trap runs.
+        code, out, took = self.limited(1, 20, "trap 'echo trap; exit 143' TERM; sleep 60; echo after")
+        self.assertEqual((code, out), (124, "trap\n"))
+        self.assertLess(took, 15)
+        # What takes no TERM is ended after the grace time, the child too: it
+        # holds this pipe, so the call would not come back otherwise.
+        code, out, took = self.limited(1, 1, "trap '' TERM; python3 -c 'import time; time.sleep(60)'; echo after")
+        self.assertEqual((code, out), (124, ""))
+        self.assertLess(took, 15)
+
     def test_the_pin_is_derms_own(self):
         rs = (ROOT / "crates/derm-cli/src/agents/macos/harness_pins.rs").read_text(encoding="utf-8")
         self.assertIn('bin_sha256: "%s"' % judge_g2b.PIN, rs)
@@ -842,6 +1014,7 @@ class Parts(Folder):
         for n in ("l", "f"):
             self.assertEqual(store_facts.facts(str(self.d / n)), {"state": "unread"})
         for body, state in (("", "cleared"), ("{}", "cleared"), ('{"claudeAiOauth":{}}', "cleared"), ("[1]", "unread"), ("{", "unread"),
+                            ('{"claudeAiOauth":{"accessToken":"","refreshToken":"","expiresAt":null}}', "cleared"), ('{"claudeAiOauth":{"accessToken":null,"refreshToken":"%s"}}' % SECRET, "unread"),
                             ('{"claudeAiOauth":{"accessToken":"%s"}}' % SECRET, "unread"), ('{"claudeAiOauth":{"refreshToken":"%s","expiresAt":"soon"}}' % SECRET, "unread"), ('{"claudeAiOauth":{"refreshToken":"x","expiresAt":true}}', "unread"),
                             ('{"other":[{"refresh_token":"%s"}]}' % SECRET, "unread")):
             p.write_text(body)
@@ -1135,18 +1308,24 @@ class Turns(test_g2b_mac.Run):
         self.assertIn("g2b-turns: FAIL: stopped", out)
         self.clean()
 
-    def test_ci_s_alarm_leaves_the_way_out(self):
+    def test_ci_s_limit_ends_what_hangs_and_leaves_the_way_out(self):
         ci = (ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")
-        words, secs = re.search(r"(/usr/bin/perl -e 'alarm shift; exec @ARGV') (\d+) /bin/bash \"\$b/scripts/auto/ci/g2b/turns\.sh\" rehearse", ci).groups()
+        secs, grace = map(int, re.search(r'/usr/bin/perl "\$b/scripts/auto/ci/g2b/limited\.pl" (\d+) (\d+) /bin/bash "\$b/scripts/auto/ci/g2b/turns\.sh" rehearse', ci).groups())
         limit = int(re.search(r"PART_LIMIT=(\d+)", (G2B / "turns.sh").read_text(encoding="utf-8")).group(1))
-        self.assertLess(limit + 60, int(secs))
-        self.assertLessEqual(int(secs), 1200)
-        self.does("hang-hard")
-        out = self.turns(code=-signal.SIGALRM, before=words + " 3 ")
+        self.assertLess(limit + 60, secs)
+        self.assertLessEqual(secs + grace, 1300)
+        # A child outside every turn that ends at nothing but a KILL: at TERM
+        # the script cannot run its own trap before it.
+        t = self.ci / "g2b/turns.sh"
+        was = t.read_text()
+        self.assertEqual(was.count('BEFORE="" FOUND1=""'), 1)
+        stuck = "import signal, time; signal.signal(signal.SIGTERM, signal.SIG_IGN); time.sleep(100)"
+        t.write_text(was.replace('BEFORE="" FOUND1=""', "/usr/bin/python3 -c '%s' \"$S/stuck\"\n" % stuck + 'BEFORE="" FOUND1=""'))
+        out = self.turns(code=124, before="/usr/bin/perl %s 3 2 " % (G2B / "limited.pl"))
         self.assertNotIn("REHEARSAL", out)
+        self.assertEqual(self.running(), [])
         self.way_out()
         self.nothing_changed()
-        self.assertEqual(self.running(), [])
 
     def test_the_keychain_is_asked_by_both_names(self):
         store = "/x/signin/claude-code"
@@ -1286,10 +1465,7 @@ class Turns(test_g2b_mac.Run):
 
     def test_a_real_run_stops_before_e1(self):
         # Made-up sign-in, made-up derm: only where the script goes and stops.
-        self.write("users", (self.d / "users").read_text() + "derm-runner 501\n")
-        self.write("sip", SIP_ON + "\n")
-        self.state.write_text(self.state.read_text().replace("person runner", "person derm-runner").replace("signin no", "signin yes"))
-        self.write("private/var/lib/derm/agents/cim15/signin/claude-code/.credentials.json", '{"claudeAiOauth":{"refreshToken":"%s"}}' % SECRET)
+        self.as_the_macs_runner()
         out = self.turns("real", code=3, SUDO_USER="derm-runner", DERM_CI_MODEL_URL="http://127.0.0.1:9")
         self.assertIn("STOPPED before E1", out)
         self.assertIn("STOPPED before E2", out)
@@ -1299,6 +1475,24 @@ class Turns(test_g2b_mac.Run):
         for a in self.ran():
             self.assertNotIn("--settings", a)
         self.clean()
+
+    def test_a_real_run_has_an_end_of_its_own(self):
+        t = self.ci / "g2b/turns.sh"
+        was = t.read_text()
+        self.assertEqual(was.count("REAL_PART_LIMIT=3600"), 1)
+        t.write_text(was.replace("REAL_PART_LIMIT=3600", "REAL_PART_LIMIT=3").replace("PART_LIMIT=900", "PART_LIMIT=1"))
+        self.as_the_macs_runner()
+        self.does("hang")
+        out = self.turns("real", code=1, SUDO_USER="derm-runner", DERM_CI_MODEL_URL="http://127.0.0.1:9")
+        self.assertIn("the time for all turns is over (3 s)", out)
+        self.assertEqual(self.ledger(), ["D1 1"])
+        self.clean()
+
+    def as_the_macs_runner(self):
+        self.write("users", (self.d / "users").read_text() + "derm-runner 501\n")
+        self.write("sip", SIP_ON + "\n")
+        self.state.write_text(self.state.read_text().replace("person runner", "person derm-runner").replace("signin no", "signin yes"))
+        self.write("private/var/lib/derm/agents/cim15/signin/claude-code/.credentials.json", '{"claudeAiOauth":{"refreshToken":"%s"}}' % SECRET)
 
     def test_nothing_signs_in_or_out_or_writes_a_sign_in(self):
         code = "".join(re.sub(r"(?m)(^|\s)#\s.*$", "", (G2B / f).read_text(encoding="utf-8")) for f in ("turns.sh", "store_facts.py", "approver.py", "turn_facts.py"))

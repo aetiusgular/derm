@@ -405,7 +405,7 @@ jobs:
           cp "$ci/g2b-mac.sh" "$ci/g2b-exit.sh" "$st/$ci/"
           cp "$ci/g2b/checks.py" /private/tmp/derm-ci-checks/g2b-required "$st/$ci/g2b/"
           # B3 and B4: the turns and their judge.
-          cp "$ci"/g2b/{turns.sh,turn_facts.py,store_facts.py,approver.py,judge_g2b.py} "$st/$ci/g2b/"
+          cp "$ci"/g2b/{turns.sh,turn_facts.py,store_facts.py,approver.py,judge_g2b.py,limited.pl} "$st/$ci/g2b/"
           cp -R "$ci/g2b/policies" "$st/$ci/g2b/policies"
           "$ci/g2b/cut.sh" "$ci/root-macos-chat.sh" "$ci/root-macos.sh" "$st/$ci/g2b/blocks"
           for c in spawn lf_tfp lf_target lf_swap; do cc -O0 -o "$st/bin/g2b-$c" "$ci/g2b/$c.c"; done
@@ -487,11 +487,11 @@ jobs:
             DERM_G2B_NAMES="$names" /bin/bash "$b/scripts/auto/ci/g2b-mac.sh" || rc=$?
           # B3: the turns, rehearsed on the install g2b-mac.sh left, with the
           # real Claude Code on the loopback stand-in model. No turn of anybody's.
-          # It ends itself after 15 minutes; the alarm is for a hang outside its
+          # It ends itself after 15 minutes; limited.pl is for a hang outside its
           # turns, so that the way out still has its time in this step's hour.
           sudo install -d -o root -g wheel -m 0700 "$b/evidence" || { echo "::error::no evidence folder"; rc=1; }
           run DERM_CI_DERM="$b/bin/derm" DERM_CI_DAEMON="$b/bin/derm-daemon" DERM_G2B_EVIDENCE="$b/evidence" \
-            /usr/bin/perl -e 'alarm shift; exec @ARGV' 1200 /bin/bash "$b/scripts/auto/ci/g2b/turns.sh" rehearse || { echo "::error::the rehearsal of the turns did not end REHEARSAL OK"; rc=1; }
+            /usr/bin/perl "$b/scripts/auto/ci/g2b/limited.pl" 1200 60 /bin/bash "$b/scripts/auto/ci/g2b/turns.sh" rehearse || { echo "::error::the rehearsal of the turns did not end REHEARSAL OK"; rc=1; }
           run /bin/bash "$b/scripts/auto/ci/g2b-exit.sh" || { echo "::error::g2b-exit.sh did not end with everything gone"; rc=1; }
           python3 scripts/auto/ci/g2b/checks.py compare /private/tmp/derm-ci-checks/g2b-required "$names" || rc=1
           sudo rm -rf "$b"

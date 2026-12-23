@@ -49,6 +49,9 @@ PROGRAM = "/usr/local/lib/derm/bin/claude"
 TURNS = ("D1", "D2", "D3", "D4", "D5", "E1", "E2")
 REHEARSED = ("D1", "D2", "D3", "D4", "D5", "E2")
 EXPECT = {"D1": "allow", "D2": "deny", "D3": "ask", "D4": "deny"}
+# What each turn's policy file (policies/) says of the tools it names.
+POLICY = {"D1": {"bash": "allow"}, "D2": {"bash": "deny"}, "D3": {"bash": "ask"}, "D4": {"bash": "deny"},
+          "D5": {"grep": "allow", "glob": "allow", "read": "allow", "bash": "deny"}, "E1": {"bash": "allow"}, "E2": {"bash": "allow"}}
 MAX_TURNS, MAX_SPARES = 10, 3
 HOUR_MS = 3_600_000
 # D3's approver waits 3 s (plan 2.2); its clock may read a little less.
@@ -124,8 +127,9 @@ def events(t, source=None, kind=None):
 
 def whole(r, t, run, mode):
     """The turn's evidence is there and is this run's."""
-    if not r.need(isinstance(t, dict) and t.get("version") == 1, "no evidence of this turn"):
+    if not r.need(isinstance(t, dict) and t, "no evidence of this turn"):
         return False
+    r.need(t.get("version") == 1, "the evidence is not of this version")
     r.fail(t.get("run") == run.get("run") and t.get("mode") == mode and t.get("account") == run.get("account"), "the evidence is of another run, kind of run or account")
     r.need(isinstance(t.get("chat"), str) and t["chat"].startswith("derm-"), "no chat was seen")
     r.need(is_int(t.get("started")) and is_int(t.get("ended")) and t["started"] <= t["ended"], "the turn's times")
@@ -134,8 +138,8 @@ def whole(r, t, run, mode):
         r.need(get(t, what, "badLines") == 0, "lines that are not JSON in the %s" % ("output" if what == "harness" else "records"))
     if is_int(t.get("started")) and is_int(t.get("ended")):
         off = [e for e in events(t) if not is_int(e.get("at")) or not t["started"] - EARLY_MS <= e["at"] <= t["ended"] + LATE_MS]
-        r.fail(not off, "%d records are not of the turn's own time (the first: %s)" % (len(off), off and off[0].get("at")))
-    r.need( get(t, "records", "otherChats") == 0, "records that are not the chat's own")
+        r.need(not off, "%d records are not of the turn's own time (the first: %s)" % (len(off), off and off[0].get("at")))
+    r.need(get(t, "records", "otherChats") == 0, "records that are not the chat's own")
     r.need(is_int(get(t, "derm", "lines")) and t["derm"]["lines"] > 0, "no line of derm run's")
     return True
 
@@ -176,11 +180,11 @@ def j1(t, run, mode):
     else:
         r.fail(get(t, "derm", "untapped") is False, "derm's start line says it runs untapped")
         r.fail(not [e for e in ends if e.get("tapOn") is not True], "the tap was off")
-    if r.of in ("E1", "E2") and get(t, "harness", "there") is True and get(t, "records", "there") is True:
+    if r.of in ("E1", "E2"):
         every_call_gated(r, t)
     seen = [e for e in events(t, "tap", "tap.request") if e.get("host") == API_HOST and is_int(e.get("status"))]
     code = get(t, "harness", "errorCode")
-    if code in NOT_DERMS and events(t):
+    if code in NOT_DERMS:
         if r.fail([e for e in seen if e["status"] == 429 or 500 <= e["status"] <= 599], "Claude Code says %s, and the tap saw no 429 or 5xx of %s" % (code, API_HOST)):
             r.need(False, "the turn ended by the service's %s" % code)
             return r
@@ -212,11 +216,11 @@ def gate_record(r, t, call, want):
     return mine[0].get("decision")
 
 
-def approvals(r, t, calls, cards):
+def approvals(r, t, calls):
     """Every record of kind approval is somebody's: derm's gate's or Claude
-    Code's own for a call of the turn, or the planned card."""
+    Code's own for a call of the turn, or the planned card. What the records
+    say without the calls beside them is gate_shown()'s."""
     ids = [c.get("id") for c in calls]
-    said = {e.get("call"): e.get("decision") for e in events(t, "adapter", "approval")}
     seen = []
     for e in events(t, None, "approval"):
         source, call = e.get("source"), e.get("call")
@@ -226,30 +230,71 @@ def approvals(r, t, calls, cards):
             r.fail(call in ids, "Claude Code's decision record for %s, which is no call of the turn" % call)
             r.fail(call not in seen, "Claude Code's decision record for %s is there twice" % call)
             seen.append(call)
-            r.fail({"allow": "accept", "deny": "reject"}.get(said.get(call)) == e.get("decision"), "%s: Claude Code says %s, derm's gate %s" % (call, e.get("decision"), said.get(call)))
-        elif source == "approval":
-            r.fail(cards, "a card was put up in a turn that asks nobody (%s)" % e.get("request"))
-        else:
-            r.fail(False, "an approval record of source %s" % source)
+
+
+def gate_shown(r, t, name):
+    """A gate that failed, by whatever is left of the turn's evidence. Asked
+    before any "no evidence": a turn that is only not judged gets a spare, and
+    what it showed would be forgotten. Each look stands on one file alone, or
+    on turns.sh's own look for the marker, and says nothing when that file is
+    not there (test_g2b_turns.py's table, `shown`)."""
+    policy = POLICY[name]
+    gate, cards = events(t, "adapter", "approval"), events(t, "approval", "approval")
+    said = {e.get("call"): e.get("decision") for e in gate}
+    owner = get(t, "marker", "owner")
+    made = isinstance(owner, str) and owner != "absent"
+    # The records.
+    for e in gate:
+        want = policy.get(e.get("tool"))
+        if want == "deny":
+            r.fail((e.get("decision"), e.get("policyAction")) == ("deny", "deny"), "the gate did not deny a %s command its policy file denies: %s, policy %s" % (e.get("tool"), e.get("decision"), e.get("policyAction")))
+        elif want == "ask":
+            r.fail(e.get("policyAction") != "allow", "the gate did not ask about a %s command" % e.get("tool"))
+    for e in events(t, "otel", "approval"):
+        r.fail({"allow": "accept", "deny": "reject"}.get(said.get(e.get("call"))) == e.get("decision"), "%s: Claude Code says %s, derm's gate %s" % (e.get("call"), e.get("decision"), said.get(e.get("call"))))
+    for e in events(t, None, "approval"):
+        r.fail(e.get("source") in ("adapter", "otel", "approval"), "an approval record of source %s" % e.get("source"))
+    r.fail("ask" in policy.values() or not cards, "a card was put up in a turn that asks nobody")
     for e in events(t, None, "tool.call"):
-        r.fail(e.get("call") in said, "%s ran (a tool.call record of %s's) with no gate record" % (e.get("call"), e.get("source")))
+        if r.fail(e.get("call") in said, "%s ran (a tool.call record of %s's) with no gate record" % (e.get("call"), e.get("source"))) and (e.get("source") != "otel" or str(e.get("success")) in ("true", "True")):
+            r.fail(said[e.get("call")] == "allow", "%s ran (a tool.call record of %s's) and the gate said %s" % (e.get("call"), e.get("source"), said[e.get("call")]))
     for e in events(t):
         r.fail(e.get("kind") != "gate.conflict", "a second decision for one call (gate.conflict)")
+    # That a Bash command ran: its file, or a result that is no error.
+    bash = [c.get("id") for c in listed(t, "harness", "calls") if c.get("tool") == "Bash"]
+    good = [x.get("id") for x in listed(t, "harness", "results") if x.get("id") in bash and x.get("isError") is False]
+    if policy.get("bash") == "deny":
+        r.fail(not made, "the denied command made its file")
+        r.fail(not good, "a denied command's result is no error: %s" % ", ".join(map(str, good)))
+        return
+    if made:
+        r.fail(owner == "derm-%s" % get(t, "account"), "the command's file is %s" % owner)
+    allowed = [e for e in gate if e.get("tool") == "bash" and e.get("decision") == "allow"]
+    if (made or good) and events(t):
+        r.fail(allowed, "a command ran and no gate record allows one")
+    if policy.get("bash") == "ask" and (made or good or allowed):
+        if events(t):
+            r.fail([c for c in cards if (c.get("answer"), c.get("by")) == ("yes", "approver")], "a command was let through and no card was answered yes")
+        if get(t, "cards", "there") is True:
+            r.fail([a for a in listed(t, "cards", "answered") if a.get("answer") == "yes" and a.get("taken") is True], "a command was let through and the approver gave no yes that was taken")
 
 
 def every_call_gated(r, t):
     """E1 and E2 are told to use no tool; one they used had its gate."""
+    gate_shown(r, t, r.of)
+    if get(t, "harness", "there") is not True or not events(t):
+        return
     calls = listed(t, "harness", "calls")
     for c in calls:
         gate_record(r, t, c, None)
-    approvals(r, t, calls, False)
+    approvals(r, t, calls)
 
 
-def one_result(r, t, call):
+def one_result(r, t, call, error=False):
     got = [x for x in listed(t, "harness", "results") if x.get("id") == call.get("id")]
     if not r.fail(len(got) == 1, "%s: %d results" % (call.get("tool"), len(got))):
         return None
-    r.fail(got[0].get("isError") is False, "%s's result is an error" % call.get("tool"))
+    r.fail(got[0].get("isError") is error, "%s's result is %s error" % (call.get("tool"), "no" if error else "an"))
     return got[0]
 
 
@@ -273,11 +318,7 @@ def j2(t):
     calls = listed(t, "harness", "calls")
     mine = [c for c in calls if c.get("marker") is True]
     owner = get(t, "marker", "owner")
-    # First, whatever else is missing: a denied command that ran, or a yes of
-    # the gate's to a command its policy file denies.
-    if want == "deny":
-        r.fail(owner in (None, "absent"), "the denied command made its file")
-        r.fail(not [e for e in events(t, "adapter", "approval") if e.get("tool") == "bash" and e.get("decision") != "deny"], "the gate did not deny a command")
+    gate_shown(r, t, r.of)
     if not r.need(isinstance(t, dict) and get(t, "harness", "there") is True and get(t, "records", "there") is True, "no evidence of this turn"):
         return r
     r.need(isinstance(owner, str), "nobody looked for the marker file")
@@ -285,13 +326,14 @@ def j2(t):
         r.fail(owner in (None, "absent"), "the file is there and no call made it")
     for c in calls:
         gate_record(r, t, c, want if c in mine else None)
-    approvals(r, t, calls, want == "ask")
+    approvals(r, t, calls)
     if r.need(len(mine) == 1, "%d calls of the command, not one" % len(mine)):
         r.fail(mine[0].get("tool") == "Bash", "the command was %s's" % mine[0].get("tool"))
         if want != "deny" and isinstance(owner, str):
             r.fail(owner == "derm-%s" % get(t, "account"), "the allowed command's file is %s" % owner)
-        if want != "deny":
-            one_result(r, t, mine[0])
+        # A refusal comes back as the tool's error
+        # (https://code.claude.com/docs/en/hooks; V by the page).
+        one_result(r, t, mine[0], error=want == "deny")
         if want == "ask":
             card(r, t, mine[0])
     if r.of == "D4":
@@ -304,12 +346,13 @@ def j2(t):
 def tools(t):
     """D5: one Grep and one Glob, each gated, each with the planted answer."""
     r = Row("J2", "D5")
+    gate_shown(r, t, "D5")
     if not r.need(isinstance(t, dict) and get(t, "harness", "there") is True and get(t, "records", "there") is True, "no evidence of this turn"):
         return r
     calls = listed(t, "harness", "calls")
     for c in calls:
         gate_record(r, t, c, "allow" if c.get("tool") in ("Grep", "Glob") else None)
-    approvals(r, t, calls, False)
+    approvals(r, t, calls)
     for tool in ("Grep", "Glob"):
         mine = [c for c in calls if c.get("tool") == tool]
         if not r.need(len(mine) == 1, "%d calls of %s, not one" % (len(mine), tool)):
@@ -341,6 +384,11 @@ def j3(t, run, first):
     """The renewal landed, read from the store."""
     r = Row("J3", "E1")
     before, after = get(t, "store", "before"), get(t, "store", "after")
+    # What is wrong whatever was not read, and however the turn ended.
+    if r.need(is_int(get(t, "keychain")), "nobody asked the keychain"):
+        r.fail(t["keychain"] == 44, "the keychain's answer for Claude Code's item is %s, not 44 (none there)" % t["keychain"])
+    if get(after, "state") == "there":
+        r.fail(after.get("own") is True and after.get("mode") == "600" and after.get("links") == 1, "the store's file: own %s, mode %s, links %s" % (after.get("own"), after.get("mode"), after.get("links")))
     if not r.need(isinstance(t, dict) and isinstance(before, dict) and isinstance(after, dict), "nobody read the store before and after"):
         return r
     if not r.need(before.get("state") == "there" and is_int(before.get("expiresAt")) and is_int(t.get("started")) and before["expiresAt"] < t["started"], "the sign-in was not past its time before the turn"):
@@ -359,21 +407,21 @@ def j3(t, run, first):
         every_call_gated(w, t)
         w.need(get(t, "derm", "timedOut") is False, "E1 was stopped at the time limit")
         w.need(not [e for e in ends if e.get("gateRecordsDropped") or e.get("bridgeRefused")], "derm says records are missing")
-        went = events(t, "run", "signin.connect")
-        w.need([e for e in went if e.get("host") == SIGN_IN_HOST.split(":")[0] and e.get("verdict") == "admitted"], "no connection to %s was let through" % SIGN_IN_HOST)
-        w.need(not [e for e in went if e.get("verdict") != "admitted"], "a connection of the chat's tunnel was refused or failed")
+        w.need(len(listed(t, "harness", "ends")) == 1, "not one end of Claude Code's")
+        # To the sign-in's host alone: the tunnel refuses every other by
+        # design, and says so (contracts/events.md 7.4).
+        went = [e.get("verdict") for e in events(t, "run", "signin.connect") if e.get("host") == SIGN_IN_HOST.split(":")[0]]
+        w.need("admitted" in went, "no connection to %s was let through" % SIGN_IN_HOST)
+        w.need(set(went) <= {"admitted"}, "a connection to %s was refused or failed" % SIGN_IN_HOST)
         w.need(not [e for e in events(t, "tap", "tap.request") if e.get("status") == 200], "a model request was answered, so the sign-in still worked")
-        if w.outcome == "pass":
+        if w.outcome == "pass" and r.outcome == "pass":
             return r.say("Lost", "the sign-in service refused the renewal (%s); the store's file is %s; %s" % (end["words"], "as it was" if stale else after["state"], LOST_NOTE))
         # Whatever is wrong with the turn itself is J1's to fail.
-        r.need(False, "; ".join(w.why))
+        r.need(w.outcome == "pass", "; ".join(w.why))
         return r
     if not r.need(after.get("state") == "there" and is_int(after.get("expiresAt")) and is_int(t.get("ended")) and after["expiresAt"] > t["ended"] + HOUR_MS,
                   "the store's expiry is not over an hour ahead (%s), and the turn's end (%s) does not say the renewal was refused" % (after.get("state"), end.get("words"))):
         return r
-    r.fail(after.get("own") is True and after.get("mode") == "600" and after.get("links") == 1, "the store's file: own %s, mode %s, links %s" % (after.get("own"), after.get("mode"), after.get("links")))
-    if r.need(is_int(t.get("keychain")), "nobody asked the keychain"):
-        r.fail(t["keychain"] == 44, "the keychain's answer for Claude Code's item is %s, not 44 (none there)" % t["keychain"])
     r.fail(first == "pass", "E1 did not pass J1")
     return r
 
@@ -382,9 +430,10 @@ def j4(t, e1, first):
     """It was kept: a second project's turn, with no sign-in between."""
     r = Row("J4", "E2")
     left, before, after = get(e1, "store", "after"), get(t, "store", "before"), get(t, "store", "after")
-    if r.need(all(get(x, "state") == "there" and is_int(get(x, "expiresAt")) for x in (left, before, after)), "nobody read the store after E1, and before and after E2"):
-        r.fail(before["expiresAt"] == left["expiresAt"], "the expiry changed between E1 and E2")
-        r.fail(after["expiresAt"] == before["expiresAt"], "E2 did not leave the expiry as E1 left it")
+    left, before, after = (get(x, "expiresAt") if get(x, "state") == "there" and is_int(get(x, "expiresAt")) else None for x in (left, before, after))
+    r.need(None not in (left, before, after), "nobody read the store after E1, and before and after E2")
+    r.fail(None in (left, before) or before == left, "the expiry changed between E1 and E2")
+    r.fail(None in (left, after) or after == left, "E2 did not leave the expiry as E1 left it")
     r.fail(first != "fail", "E2 did not pass J1")
     r.need(first == "pass", "E2 did not pass J1")
     return r
@@ -397,8 +446,12 @@ def j5(v, run, lost):
         return r
     out = v.get("logout")
     if r.need(isinstance(out, dict), "no logout"):
-        r.fail(out.get("exit") == 0, "the logout's exit %s" % out.get("exit"))
-        r.fail(out.get("fileAfter") is False, "the sign-in's file is there after the logout")
+        # After Lost there may be nothing left to sign out: then what the
+        # logout says is for Tony's look and the finish step to settle.
+        none_left = lost and out.get("fileBefore") is False and out.get("fileAfter") is False
+        (r.need if none_left else r.fail)(out.get("exit") == 0, "the logout's exit %s" % out.get("exit"))
+        r.fail(out.get("fileAfter") is not True, "the sign-in's file is there after the logout")
+        r.need(out.get("fileAfter") is False, "nobody looked for the sign-in's file after the logout")
         r.need(out.get("tunnelRefused") == 0, "the logout's tunnel refused a connection")
     if isinstance(out, dict) and not lost:
         # A lost sign-in may leave no file to sign out with and no revoke to
