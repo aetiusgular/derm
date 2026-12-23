@@ -2823,6 +2823,11 @@ facts: exit 0
         self.assertNotIn("inventory", self.result.read_text())
         self.assertFalse(self.calls.exists(), "a fetch was made")
         self.assertFalse(Path(self.d, "tests-ran").exists(), "the tests ran")
+        # The start returns once the record is there. The work takes its lock and
+        # its copy away a moment later.
+        late = time.monotonic() + 30
+        while time.monotonic() < late and (self.lock.exists() or any(self.tmp.iterdir()) or any(self.work.iterdir())):
+            time.sleep(0.05)
         self.assertEqual([*self.work.iterdir(), *self.tmp.iterdir()], [], "a folder or a copy is left")
         self.assertFalse(self.lock.exists(), "the lock is left")
 
