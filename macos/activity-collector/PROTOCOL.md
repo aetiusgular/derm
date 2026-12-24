@@ -164,9 +164,8 @@ Same framing. One request a connection.
   `truncated` is true.
 - With `"check":false` an `events` answer says nothing about the log's chain,
   and the newest events come from memory: no file is read, checked or
-  unpacked, and an edit to the log is not noticed. derm-daemon asks this way
-  every 2 seconds for its own feed. A report asks without it, and only that
-  ask checks the log. The events, their order and `truncated` are the ones the
+  unpacked. derm-daemon asks this way every 2 seconds for its own feed. A
+  report asks without it, and that ask checks the log. The events, their order and `truncated` are the ones the
   files would give. The closing line is
   `{"end":true,"truncated":<bool>,"chainOk":<bool or null>,"logged":<text or null>}`.
   The collector keeps at most 16 MiB of events in memory, about 20,000 of the
