@@ -74,6 +74,14 @@ So, outside sbx, the chat can change settings and hooks that later Claude Code c
 
 **What you can do.** Let only programs you trust drive Claude Code. Check `~/.claude/settings.json` and your projects' `.claude` folders for hooks you did not add.
 
+## In Pi, another extension's change to an allowed call stops the call
+
+In Pi, an extension that runs after derm's cannot change a call that derm has allowed. The call then fails instead of running. pi-claude-bridge 0.13.3 adds a time limit to each shell command that has none, so with its models such a command fails with "Cannot add property timeout, object is not extensible".
+
+Shell commands that carry a time limit of their own run, and so do those of other providers' models.
+
+**What you can do.** With pi-claude-bridge's models, tell the agent to give each shell command a time limit, or use another provider's model.
+
 ## Two account chats at once can affect each other
 
 If two Claude Code chats run on the same agent account at the same time, one can leave a settings file that the other's next start does not see in time. derm checks the file when each chat starts, not while it runs.
