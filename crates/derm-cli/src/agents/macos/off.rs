@@ -217,6 +217,47 @@ pub(crate) fn chat(
 mod tests {
     use super::*;
 
+    /// Red first: a settings file derm cannot read, on a Mac with no agent
+    /// account, still starts nothing, and the refusal says what is wrong
+    /// with the file and how to mend it, not how to remove an account that
+    /// nobody set up. One with accounts keeps their words.
+    #[test]
+    fn an_unreadable_settings_file_refuses_with_how_to_mend_it() {
+        let dir = std::env::temp_dir().join(format!("derm-off-{}", uuid::Uuid::new_v4().simple()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("settings.json");
+        let refusal = |text: &str, accounts: Result<usize, &str>| {
+            std::fs::write(&file, text).unwrap();
+            let (default, unread) = crate::run::user::accounts::default_from(&file);
+            chat(default.as_deref(), unread.as_deref(), accounts).unwrap_err()
+        };
+        for (text, says) in [
+            (r#"{"tap": {"on": false}}"#, "add \"version\": 1,"),
+            (r#"{"version": 1, "tapp": {}}"#, "tapp"),
+            ("{", "is not JSON"),
+        ] {
+            let why = refusal(text, Ok(0));
+            assert!(
+                why.contains(&file.display().to_string()) && why.contains(says),
+                "{why}"
+            );
+            assert!(why.contains("not starting the harness"), "{why}");
+            for not in [NOT_READY, "uninstall", "Remove what names"] {
+                assert!(!why.contains(not), "{not}: {why}");
+            }
+            let with = refusal(text, Ok(1));
+            assert!(
+                with.starts_with(NOT_READY) && with.contains(says) && with.contains("uninstall.sh"),
+                "{with}"
+            );
+        }
+        // Mended, it starts.
+        std::fs::write(&file, r#"{"version": 1, "tap": {"on": false}}"#).unwrap();
+        let (default, unread) = crate::run::user::accounts::default_from(&file);
+        assert_eq!(chat(default.as_deref(), unread.as_deref(), Ok(0)), Ok(()));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn c18_every_spelling_of_an_account_chat_is_seen_and_none_runs_as_the_person() {
         let s = |w: &[&str]| w.iter().map(|x| x.to_string()).collect::<Vec<_>>();
@@ -234,7 +275,7 @@ mod tests {
         assert_eq!(chat(None, None, Ok(0)), Ok(()));
         for r in [
             chat(Some("m"), None, Ok(0)),
-            chat(None, Some("settings.json is not JSON"), Ok(0)),
+            chat(None, Some("settings.json is not JSON"), Ok(1)),
             chat(None, None, Ok(1)),
             chat(None, None, Err("agents.json is a link")),
         ] {

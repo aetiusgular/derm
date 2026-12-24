@@ -200,6 +200,11 @@ fn no_one_to_answer_stops_unless_pre_answered_case_129() {
         msg.contains("--boundary none") && msg.contains("preAnswer"),
         "{msg}"
     );
+    // The file it gives is a whole one, and says what it should.
+    assert_eq!(
+        super::settings::parse(&crate::setup::settings::given_in(&msg)),
+        Ok(Some(PreAnswer::RunAsYou))
+    );
     assert!(f.asked.is_empty(), "no question with no one there");
     assert!(
         f.said.join("\n").contains("srt is not installed"),

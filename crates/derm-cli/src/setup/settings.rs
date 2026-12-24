@@ -133,3 +133,26 @@ pub fn problem(text: &str) -> Result<(), String> {
     }
     Ok(())
 }
+
+/// The whole settings file that a message of derm's gives, with its
+/// placeholder filled in; it has to hold against the schema.
+#[cfg(test)]
+pub(crate) fn given_in(message: &str) -> String {
+    let start = message
+        .find("{\"version\": 1")
+        .unwrap_or_else(|| panic!("gives no whole file: {message}"));
+    let mut depth = 0;
+    let end = message[start..]
+        .find(|c| {
+            depth += i32::from(c == '{') - i32::from(c == '}');
+            depth == 0
+        })
+        .expect("the file's end");
+    let file = message[start..=start + end].replace("<slug>", "max");
+    problem(&file).unwrap_or_else(|why| panic!("{file} {why}"));
+    assert!(
+        message.contains("a file you have needs \"version\": 1 too"),
+        "{message}"
+    );
+    file
+}

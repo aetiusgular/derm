@@ -229,6 +229,8 @@ fn case_113_a_base_url_set_elsewhere_refuses_the_start_and_names_where() {
         why.contains(&user.display().to_string()) && why.contains("tap\": {\"on\": false}"),
         "{why}"
     );
+    let file = crate::setup::settings::given_in(&why);
+    assert!(!derm_tap::settings::parse(&file).unwrap().tap_on);
     std::fs::remove_file(&user).unwrap();
 
     let local = d.work.join(".claude/settings.local.json");

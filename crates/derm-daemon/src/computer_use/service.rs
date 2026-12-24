@@ -1120,6 +1120,13 @@ mod daemon_tests {
             "{off}"
         );
         assert!(off.contains("restart derm-daemon"), "{off}");
+        // The file it gives is a whole one, and turns it on.
+        let file = r#"{"version": 1, "computerUse": {"on": true}}"#;
+        assert!(
+            off.contains(file) && off.contains("a file you have needs \"version\": 1 too"),
+            "{off}"
+        );
+        assert_eq!(crate::computer_use::settings::parse(file), Ok(true));
         let failed = not_running_reason_for(true, Some(true), Some("bridge: refused"));
         assert!(
             failed.contains("did not start: bridge: refused"),

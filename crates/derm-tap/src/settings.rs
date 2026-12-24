@@ -402,6 +402,30 @@ fn parse_upstreams(
 mod tests {
     use super::*;
 
+    /// Red first: a file with no version says how to mend it, and one of
+    /// another version is not told to say 1.
+    #[test]
+    fn a_file_with_no_version_says_how_to_mend_it() {
+        for text in [r#"{"tap":{"on":false}}"#, "{}"] {
+            let why = parse(text).unwrap_err();
+            assert!(
+                why.starts_with("has no \"version\": 1") && why.contains("add \"version\": 1,"),
+                "{why}"
+            );
+        }
+        for text in [
+            r#"{"version":2}"#,
+            r#"{"version":"1"}"#,
+            r#"{"version":null}"#,
+        ] {
+            let why = parse(text).unwrap_err();
+            assert!(
+                why.contains("\"version\"") && why.contains("other than 1") && !why.contains("add"),
+                "{why}"
+            );
+        }
+    }
+
     #[test]
     fn the_schema_examples_and_defaults() {
         let ex = include_str!("../../../contracts/fixtures/tap/settings.example.json");

@@ -567,4 +567,17 @@ mod tests {
             assert!(!plain_slug(no), "{no}");
         }
     }
+
+    /// Red first: both messages that name `agents.default` give a whole
+    /// settings file.
+    #[test]
+    fn a_message_that_names_agents_default_gives_a_whole_file() {
+        for why in [
+            choose(&[account("max", 991)], None, None).unwrap_err(),
+            crate::agents::registry::pick(&[], None, None).unwrap_err(),
+        ] {
+            let file = crate::setup::settings::given_in(&why);
+            assert_eq!(parse_default(&file), Ok(Some("max".into())), "{why}");
+        }
+    }
 }
