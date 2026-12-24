@@ -352,6 +352,96 @@ mod session_tests {
         }
     }
 
+    /// The processor time this thread has used.
+    fn cpu() -> Duration {
+        // SAFETY: clock_gettime into a zeroed timespec.
+        unsafe {
+            let mut t: libc::timespec = std::mem::zeroed();
+            assert_eq!(
+                libc::clock_gettime(libc::CLOCK_THREAD_CPUTIME_ID, &mut t),
+                0
+            );
+            Duration::new(t.tv_sec as u64, t.tv_nsec as u32)
+        }
+    }
+
+    /// poll(2) answers POLLNVAL at once, each time, for a descriptor that is
+    /// not open: the wait took a whole core until the harness ended.
+    #[test]
+    fn a_closed_input_leaves_derm_waiting_and_not_spinning() {
+        let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
+        let p = Person::new();
+        let term = Terminal {
+            // Never open: past every limit on descriptors.
+            input: i32::MAX,
+            output: p.slave.as_raw_fd(),
+        };
+        let mut s = session::spawn(&sh("sleep 1; echo end"), &cwd(), term).unwrap();
+        let before = cpu();
+        assert!(s.wait(None).unwrap().success());
+        let used = cpu() - before;
+        p.wait_for("end");
+        assert!(used < Duration::from_millis(300), "{used:?} in one second");
+    }
+
+    /// `derm run < /dev/tty`: macOS's poll(2) answers POLLNVAL for /dev/tty,
+    /// so no key reached the harness. Runs again in a process whose
+    /// controlling terminal is the test's pty.
+    #[test]
+    fn keys_from_dev_tty_reach_the_harness() {
+        use std::os::unix::process::CommandExt;
+        const AGAIN: &str = "DERM_PTY_DEV_TTY_AGAIN";
+        if std::env::var_os(AGAIN).is_some() {
+            let tty = std::fs::File::open("/dev/tty").unwrap();
+            let term = Terminal {
+                input: tty.as_raw_fd(),
+                output: libc::STDOUT_FILENO,
+            };
+            let script = "echo ready; read a; sleep 1; echo \"got $a\"";
+            let mut s = session::spawn(&sh(script), &cwd(), term).unwrap();
+            let before = cpu();
+            assert!(s.wait(None).unwrap().success());
+            let used = cpu() - before;
+            assert!(used < Duration::from_millis(300), "{used:?} in one second");
+            println!("quiet");
+            return;
+        }
+        struct Ended(std::process::Child);
+        impl Drop for Ended {
+            fn drop(&mut self) {
+                let _ = self.0.kill();
+                let _ = self.0.wait();
+            }
+        }
+        let p = Person::new();
+        let mut c = std::process::Command::new(std::env::current_exe().unwrap());
+        c.args([
+            "--exact",
+            "run::pty::tests::session_tests::keys_from_dev_tty_reach_the_harness",
+            "--nocapture",
+        ])
+        .env(AGAIN, "1")
+        .stdin(p.slave.try_clone().unwrap())
+        .stdout(p.slave.try_clone().unwrap())
+        .stderr(p.slave.try_clone().unwrap());
+        // SAFETY: setsid and ioctl are async-signal-safe; the child's fd 0
+        // is the pty by now.
+        unsafe {
+            c.pre_exec(|| {
+                if libc::setsid() < 0 || libc::ioctl(0, libc::TIOCSCTTY as _, 0) < 0 {
+                    return Err(std::io::Error::last_os_error());
+                }
+                Ok(())
+            });
+        }
+        let mut c = Ended(c.spawn().unwrap());
+        p.wait_for("ready");
+        p.typed(b"hello\r");
+        p.wait_for("got hello");
+        p.wait_for("quiet");
+        assert!(c.0.wait().unwrap().success(), "{}", p.seen());
+    }
+
     #[test]
     fn output_reaches_the_person_unchanged_and_the_reader_renders_it() {
         let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
