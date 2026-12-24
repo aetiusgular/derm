@@ -419,7 +419,10 @@ pub(crate) fn not_running_reason_for(
     }
     match (on, start_error) {
         (None, _) => "computer use is off: there is no ~/.derm/settings.json to read (HOME is not an absolute path)".into(),
-        (Some(false), _) => "computer use is off: computerUse.on is not set in ~/.derm/settings.json (derm setup asks; the daemon reads it when it starts, so restart derm-daemon after)".into(),
+        (Some(false), _) => format!(
+            "computer use is off: computerUse.on is not set in a ~/.derm/settings.json that derm can use. derm setup asks, or set {}. The daemon reads it when it starts, so restart derm-daemon after",
+            derm_tap::settings::in_file(r#""computerUse": {"on": true}"#)
+        ),
         (Some(true), Some(e)) => format!("computer use is on in ~/.derm/settings.json but did not start: {e}"),
         (Some(true), None) => "computer use is on in ~/.derm/settings.json but was off when this daemon started: restart derm-daemon to start it".into(),
     }

@@ -6,8 +6,9 @@ firewall table that lets the accounts reach loopback only. `install.sh
 --owner` (further down) is wave 5's single agents' user, which `derm run
 --boundary none` still reads on a machine with no `/etc/derm/agents.json`.
 With that file, every `--boundary none` chat runs as one of its accounts
-(`derm run --account <slug>`, else `agents.default` in
-`~/.derm/settings.json`), in its own Landlock domain, after the account's
+(`derm run --account <slug>`, else the one that `~/.derm/settings.json` names:
+`{"version": 1, "agents": {"default": "<slug>"}}`; a file you have needs `"version": 1` too),
+in its own Landlock domain, after the account's
 own helper has checked, as the account, that this table still refuses its
 network. The helper is derm itself from a root-owned place:
 `sudo install -m 0755 "$(command -v derm)" /usr/local/bin/derm`, again after

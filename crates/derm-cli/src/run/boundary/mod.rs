@@ -352,9 +352,11 @@ pub(crate) fn choose_with(argv: &[String], probe: &mut dyn Probe) -> Result<Choi
         )),
         None => Err((
             STOPPED,
-            "stopped: no boundary, and no one is at a terminal to answer (stdin or stderr is not a terminal). \
-             To run without one anyway, pass --boundary none, or set \"boundary\": {\"preAnswer\": \"run-as-you\"} in ~/.derm/settings.json"
-                .into(),
+            format!(
+                "stopped: no boundary, and no one is at a terminal to answer (stdin or stderr is not a terminal). \
+                 To run without one anyway, pass --boundary none, or set {}",
+                derm_tap::settings::in_file(r#""boundary": {"preAnswer": "run-as-you"}"#)
+            ),
         )),
     }
 }

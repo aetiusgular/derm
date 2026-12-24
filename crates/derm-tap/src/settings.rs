@@ -119,6 +119,26 @@ pub fn path_for(home: &str) -> PathBuf {
     Path::new(home).join(".derm").join("settings.json")
 }
 
+/// `entry` (one key of the file, as JSON) as every message gives it: with a
+/// whole file, since one with no `"version": 1` is ignored, all of it.
+pub fn in_file(entry: &str) -> String {
+    format!(
+        "{entry} in ~/.derm/settings.json (a new file: {{\"version\": 1, {entry}}}; a file you have needs \"version\": 1 too, or derm ignores all of it)"
+    )
+}
+
+/// Why a settings file's `version` is not one this derm reads, and how to
+/// mend it; `None` when it is.
+pub fn version_problem(file: &serde_json::Map<String, Value>) -> Option<&'static str> {
+    match file.get("version") {
+        Some(v) if v.as_i64() == Some(1) => None,
+        Some(_) => Some("has a \"version\" other than 1, the only one this derm reads"),
+        None => Some(
+            "has no \"version\": 1, and derm ignores a file without it; add \"version\": 1, right after its first {",
+        ),
+    }
+}
+
 /// A regular file of this user's, one link, that no one else may write.
 #[cfg(unix)]
 fn owner_only_writes(_path: &Path, meta: &std::fs::Metadata) -> bool {
@@ -171,8 +191,8 @@ pub fn load(path: &Path) -> (Settings, Option<String>) {
 pub fn parse(text: &str) -> Result<Settings, String> {
     let v: Value = serde_json::from_str(text).map_err(|_| "is not JSON".to_string())?;
     let obj = v.as_object().ok_or("is not a JSON object")?;
-    if obj.get("version").and_then(Value::as_i64) != Some(1) {
-        return Err("has no \"version\": 1".into());
+    if let Some(why) = version_problem(obj) {
+        return Err(why.into());
     }
     for k in obj.keys() {
         if !matches!(

@@ -26,7 +26,7 @@ It needs a terminal: a script, a scheduled run or an agent's tool gets "needs a 
 | derm's gate in each agent whose gate is built and not registered | no | through `derm connect <agent> --gate --write`, which shows the change and asks again |
 | A shim per agent in `~/.derm/bin` that runs it through `derm run` | no | `~/.derm/bin/<program>` |
 
-The settings keys are `contracts/settings.schema.json`. derm setup checks the whole file against it before it writes: a file that fails the schema is ignored by every reader, and its `boundary.preAnswer` counts as unset.
+The settings keys are `contracts/settings.schema.json`, and the file is `~/.derm/settings.json`. By hand, a new file is `{"version": 1, "tap": {"on": false}}`, with the key you want; a file you have needs `"version": 1` too, or derm ignores all of it. derm setup checks the whole file against it before it writes: a file that fails the schema is ignored by every reader, and its `boundary.preAnswer` counts as unset.
 
 ## The policy presets
 

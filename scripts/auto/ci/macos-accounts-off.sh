@@ -151,7 +151,8 @@ runs() { # the spellings of an account chat, $1 where
 	off "$1: agents.default" derm "$D" run claude-code --boundary none --no-daemon
 	off "$1: agents.default, --dry-run" derm "$D" run codex --boundary none --no-daemon --dry-run
 	settings ',"agents":{"default":7}'
-	off "$1: an agents.default derm cannot read" derm "$D" run claude-code --boundary none --no-daemon
+	# With no account here the refusal is about the file, so it has no OFF.
+	refused_by "$1: an agents.default derm cannot read" 1 "$SET has " "derm cannot tell whether it names an" derm "$D" run claude-code --boundary none --no-daemon
 	settings ""
 }
 

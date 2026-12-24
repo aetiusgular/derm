@@ -106,8 +106,8 @@ pub fn load_settings(path: &Path) -> (CheckSettings, Option<String>) {
 pub fn parse_settings(text: &str) -> Result<CheckSettings, String> {
     let v: Value = serde_json::from_str(text).map_err(|_| "is not JSON".to_string())?;
     let obj = v.as_object().ok_or("is not a JSON object")?;
-    if obj.get("version").and_then(Value::as_i64) != Some(1) {
-        return Err("has no \"version\": 1".into());
+    if let Some(why) = derm_tap::settings::version_problem(obj) {
+        return Err(why.into());
     }
     for k in obj.keys() {
         if !matches!(

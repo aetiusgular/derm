@@ -51,7 +51,7 @@ This is the limit [Known security limits](security-limits.md) gives as SR-5: a p
 | Files that run later | `RUNS_LATER_PATHS` and `CONTROL_PATHS`, steps 7a and 7d; an agent account's Pi chat folders, `gate/account_store.rs` | srt's own read-only list |
 | Network | `METADATA_ADDRESSES`, step 7d | `network.allowedDomains`, `run/plan.rs` |
 | Running downloaded code | `command::stdin_program` (step 7d); package installs, `crates/derm-core/src/installs/` | the same allow list |
-| Computer use | `computerUse.on` in `~/.derm/settings.json`, off by default (`crates/derm-cli/src/setup/mod.rs`) | `derm cu` ([docs](verbs/cu.md)) |
+| Computer use | `{"version": 1, "computerUse": {"on": true}}` in `~/.derm/settings.json` (a file you have needs `"version": 1` too), off by default (`crates/derm-cli/src/setup/mod.rs`) | `derm cu` ([docs](verbs/cu.md)) |
 | derm itself | `CONTROL_PATHS`, step 7a; the preset's `derm` command rules | `~/.derm` in `denyRead` |
 
 The matcher's steps are in [`contracts/policy.md`](../contracts/policy.md), section 4.

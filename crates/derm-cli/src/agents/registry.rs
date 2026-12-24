@@ -114,10 +114,10 @@ pub fn pick<'a>(
         (Some(s), _) => (s, "--account"),
         (None, Some(s)) => (s, "agents.default"),
         (None, None) => {
-            return Err(
-                "no account named: give --account <slug>, or set agents.default in ~/.derm/settings.json; `derm agents add <slug> --subscription <label>` makes one"
-                    .into(),
-            )
+            return Err(format!(
+                "no account named: give --account <slug>; `derm agents add <slug> --subscription <label>` makes one; to name one for every chat, set {}",
+                derm_tap::settings::in_file(r#""agents": {"default": "<slug>"}"#)
+            ))
         }
     };
     accounts.iter().find(|a| a.slug == slug).ok_or_else(|| {

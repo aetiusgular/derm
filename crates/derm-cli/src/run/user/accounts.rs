@@ -218,8 +218,9 @@ pub fn choose<'a>(
             return Ok(None);
         }
         return Err(format!(
-            "this machine has agent accounts ({}); choose one with derm run --account <slug> or agents.default in ~/.derm/settings.json, or add one with derm agents add <slug>",
-            names()
+            "this machine has agent accounts ({}); choose one with derm run --account <slug>, or add one with derm agents add <slug>; to choose one for every chat, set {}",
+            names(),
+            derm_tap::settings::in_file(r#""agents": {"default": "<slug>"}"#)
         ));
     };
     let from = if flag.is_some() {

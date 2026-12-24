@@ -193,12 +193,21 @@ pub(crate) fn named(argv: &[String]) -> bool {
 /// `derm run --boundary none` with no `--account`: whether this Mac still
 /// says the chat is an account's, so that it must not run as the person
 /// instead: `agents.default` names one, it cannot be read, or accounts are
-/// set up (or their file cannot be read).
+/// set up (or their file cannot be read). With no account here, a settings
+/// file that cannot be read is the whole reason, so the refusal says how to
+/// mend it and nothing of accounts to remove.
 pub(crate) fn chat(
     default: Option<&str>,
     unread: Option<&str>,
     accounts: Result<usize, &str>,
 ) -> Result<(), String> {
+    if let (None, Some(why), Ok(0)) = (default, unread, accounts) {
+        return Err(format!(
+            "{why}. derm starts no chat as you while derm cannot tell whether it names an agent \
+             account for it. Mend that file, or move it away to go without its settings, and start \
+             the chat again; not starting the harness"
+        ));
+    }
     let why = match (default, unread, accounts) {
         (Some(slug), _, _) => format!("agents.default in ~/.derm/settings.json names {slug:?}"),
         (_, Some(why), _) => format!("{why}, so derm cannot tell whether it names an account"),

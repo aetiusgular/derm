@@ -218,7 +218,8 @@ pub(crate) fn environment_with(
             1,
             format!(
                 "{why}, so {harness} would not reach the model tap. Remove it, or turn the tap off \
-                 (\"tap\": {{\"on\": false}} in ~/.derm/settings.json) to run this chat untapped"
+                 to run this chat untapped: set {}",
+                derm_tap::settings::in_file(r#""tap": {"on": false}"#)
             ),
         ));
     }
