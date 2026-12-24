@@ -428,7 +428,17 @@ fn settings_follow_the_schema_and_a_bad_file_keeps_the_check_off() {
             min_age_hours: 0
         })
     );
+    assert_eq!(
+        parse_settings(
+            r#"{"version":1,"installs":{"check":true},"pi":{"redactResults":false,"freezeInput":false}}"#
+        )
+        .map(|s| s.on),
+        Ok(true),
+        "derm-pi's switches leave the check as set"
+    );
     for bad in [
+        r#"{"version":1,"installs":{"check":true},"pi":{"other":true}}"#,
+        r#"{"version":1,"installs":{"check":true},"pi":{"redactResults":"no"}}"#,
         r#"{"version":1,"installs":{"check":"yes"}}"#,
         r#"{"version":1,"installs":{"minAgeHours":9000}}"#,
         r#"{"version":1,"installs":{"other":1}}"#,

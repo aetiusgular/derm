@@ -487,6 +487,52 @@ mod tests {
         );
     }
 
+    /// `pi` (contracts/settings.schema.json): derm-pi's two switches, each
+    /// true or false. A file with them keeps its other keys; anything else
+    /// inside `pi` refuses the file, and the reason names it.
+    #[test]
+    fn the_pi_key_takes_derm_pis_two_switches_and_nothing_else() {
+        for pi in [
+            r#"{}"#,
+            r#"{"redactResults":false}"#,
+            r#"{"freezeInput":false}"#,
+            r#"{"freezeInput":true,"redactResults":true}"#,
+        ] {
+            let s = parse(&format!(
+                r#"{{"version":1,"tap":{{"on":false}},"pi":{pi}}}"#
+            ))
+            .unwrap_or_else(|why| panic!("{pi}: {why}"));
+            assert!(!s.tap_on, "{pi}");
+        }
+        for (pi, why) in [
+            (r#"false"#, "has pi that is not an object"),
+            (r#"null"#, "has pi that is not an object"),
+            (r#"["redactResults"]"#, "has pi that is not an object"),
+            (
+                r#"{"redactResults":"no"}"#,
+                "has pi.redactResults that is not true or false",
+            ),
+            (
+                r#"{"freezeInput":null}"#,
+                "has pi.freezeInput that is not true or false",
+            ),
+            (
+                r#"{"redactresults":false}"#,
+                "has pi.redactresults the schema does not allow",
+            ),
+            (
+                r#"{"redactResults":false,"other":1}"#,
+                "has pi.other the schema does not allow",
+            ),
+        ] {
+            assert_eq!(
+                parse(&format!(r#"{{"version":1,"pi":{pi}}}"#)),
+                Err(why.to_string()),
+                "{pi}"
+            );
+        }
+    }
+
     /// The wave 6 base: `tier` and `taint` (contracts/settings.schema.json)
     /// are named, so a file that sets them keeps the tap's own keys.
     #[test]

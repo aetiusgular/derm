@@ -424,6 +424,11 @@ describe("wave 6 contracts", () => {
     expect(check("settings.schema.json", { version: 1, taint: { verdict: "allow" } })).not.toEqual([]);
   });
 
+  it("settings take derm-pi's two switches under pi, and nothing else there", () => {
+    for (const pi of [{}, { redactResults: false }, { freezeInput: false }, { freezeInput: true, redactResults: true }]) expect(check("settings.schema.json", { version: 1, pi }), JSON.stringify(pi)).toEqual([]);
+    for (const pi of [false, null, ["redactResults"], { redactResults: "no" }, { freezeInput: null }, { redactresults: false }, { redactResults: false, other: 1 }]) expect(check("settings.schema.json", { version: 1, pi }), JSON.stringify(pi)).not.toEqual([]);
+  });
+
   it("the wave 6 sandbox table merges and its schema takes a full row", () => {
     const t = loadPresetTable();
     expect(t.harnesses.every((r) => !("sandbox" in r) || r.sandbox === null || typeof r.sandbox === "object")).toBe(true);

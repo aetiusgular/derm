@@ -128,8 +128,16 @@ mod tests {
             parse(r#"{"version":1,"boundary":{"preAnswer":null}}"#),
             Ok(None)
         );
+        // derm-pi's switches beside it: still read.
+        assert_eq!(
+            parse(
+                r#"{"version":1,"boundary":{"preAnswer":"run-as-you"},"pi":{"redactResults":false}}"#
+            ),
+            parse(r#"{"version":1,"boundary":{"preAnswer":"run-as-you"}}"#)
+        );
         // A bad value, a bad key, a bad neighbour, a bad version: unset.
         for bad in [
+            r#"{"version":1,"boundary":{"preAnswer":"run-as-you"},"pi":{"other":true}}"#,
             r#"{"version":1,"boundary":{"preAnswer":"yes"}}"#,
             r#"{"version":1,"boundary":{"preAnswer":"Run-As-You"}}"#,
             r#"{"version":1,"boundary":{"preAnswer":"run-as-you","default":"none"}}"#,

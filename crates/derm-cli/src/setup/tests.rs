@@ -465,6 +465,42 @@ fn a_policy_this_derms_matcher_refuses_is_never_written() {
     );
 }
 
+/// derm-pi's switches in the file: derm setup reads it, changes what is
+/// answered and leaves them as they are.
+#[test]
+fn a_file_with_derm_pis_switches_is_changed_and_keeps_them() {
+    let home = scratch("pi-switches");
+    let file = home.join(".derm/settings.json");
+    std::fs::create_dir_all(home.join(".derm")).unwrap();
+    std::fs::set_permissions(home.join(".derm"), std::fs::Permissions::from_mode(0o700)).unwrap();
+    std::fs::write(&file, r#"{"version":1,"pi":{"redactResults":false}}"#).unwrap();
+    std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600)).unwrap();
+    let (code, script, _) = setup(
+        &home,
+        &[
+            "none",
+            "run-as-you",
+            "off",
+            "off",
+            "yes",
+            "box",
+            "http://192.0.2.7:8080/v1",
+            "yes",
+            "on",
+            "",
+            "",
+            "",
+        ],
+        ok_matcher,
+        None,
+        false,
+    );
+    assert_eq!(code, 0, "{}", script.said);
+    let v: Value = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+    assert_eq!(v["computerUse"]["on"], true, "{}", script.said);
+    assert_eq!(v["pi"], json!({"redactResults": false}));
+}
+
 #[test]
 fn the_pre_answer_an_upstream_and_computer_use_are_written_as_the_schema_says() {
     let home = scratch("settings");
