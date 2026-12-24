@@ -347,14 +347,30 @@ pub struct Granted {
 /// The accounts' group's number (`derm-agents`), when it exists.
 pub fn group_id() -> Option<u32> {
     let name = std::ffi::CString::new(crate::agents::registry::GROUP).ok()?;
-    // SAFETY: getgrnam returns a pointer into static storage or null; it is
-    // read at once on this thread.
-    let g = unsafe { libc::getgrnam(name.as_ptr()) };
-    if g.is_null() {
-        return None;
+    // Not getgrnam: its answer is in a place of the whole process's, which musl
+    // frees at the next call, on any thread.
+    let mut buf = vec![0u8; 16 * 1024];
+    loop {
+        // SAFETY: an all-zero group is a valid out-parameter; the buffer
+        // outlives the pointers getgrnam_r stores in it.
+        let mut g: libc::group = unsafe { std::mem::zeroed() };
+        let mut out: *mut libc::group = std::ptr::null_mut();
+        let rc = unsafe {
+            libc::getgrnam_r(
+                name.as_ptr(),
+                &mut g,
+                buf.as_mut_ptr().cast(),
+                buf.len(),
+                &mut out,
+            )
+        };
+        // A group with many members needs more room.
+        if rc == libc::ERANGE && buf.len() < 16 * 1024 * 1024 {
+            buf.resize(buf.len() * 2, 0);
+            continue;
+        }
+        return (rc == 0 && !out.is_null()).then_some(g.gr_gid);
     }
-    // SAFETY: non-null, as checked.
-    Some(unsafe { (*g).gr_gid })
 }
 
 fn no_lists(path: &Path, why: &str) -> String {
@@ -1655,6 +1671,39 @@ mod tests {
     fn me() -> u32 {
         // SAFETY: no preconditions.
         unsafe { libc::geteuid() }
+    }
+
+    /// Red first, on musl: a group or a user was looked up in a place of the
+    /// whole process's, so two threads that did it at once broke its memory,
+    /// and the test program ended with a signal. Runs in a child, whose end it is.
+    #[test]
+    fn many_threads_look_up_a_group_and_a_user_at_once() {
+        use crate::agents::macos::install::root_cmd::{RealEnv, RootEnv};
+        const AGAIN: &str = "DERM_GROUP_AGAIN";
+        if std::env::var_os(AGAIN).is_some() {
+            std::thread::scope(|s| {
+                for _ in 0..8 {
+                    s.spawn(|| {
+                        for _ in 0..5000 {
+                            let _ = group_id();
+                            assert_eq!(RealEnv.uid_of("root"), Some(0));
+                        }
+                    });
+                }
+            });
+            return;
+        }
+        let out = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "project::grant::tests::many_threads_look_up_a_group_and_a_user_at_once",
+            ])
+            .env(AGAIN, "1")
+            .output()
+            .unwrap();
+        let said = String::from_utf8_lossy(&out.stdout);
+        let ended = out.status.success() && said.contains("1 passed");
+        assert!(ended, "{}: {said}", out.status);
     }
 
     fn list(p: &Path, name: &str) -> Option<Vec<Entry>> {
