@@ -2117,7 +2117,7 @@ class Bridge(unittest.TestCase):
         self.rstep.write_text(text)
         self.rstep.chmod(0o755)
 
-    def write_pin(self, size, sha, commit=BRIDGE_COMMIT, artifact="5150", repo="opone111/derm"):
+    def write_pin(self, size, sha, commit=BRIDGE_COMMIT, artifact="5150", repo="aetiusgular/derm"):
         self.pin.write_text(f"repo {repo}\ncommit {commit}\nartifact {artifact}\nbytes {size}\nsha256 {sha}\n")
 
     def run_step(self, *args, folder=None, name=None, **env):
@@ -2196,9 +2196,9 @@ class Bridge(unittest.TestCase):
         self.assertEqual(rc, 64, out)
         self.assertIn("refused: no pin at", out)
         self.nothing_happened()
-        good = ["repo opone111/derm", f"commit {BRIDGE_COMMIT}", "artifact 5150", "bytes 10", "sha256 " + "a" * 64]
+        good = ["repo aetiusgular/derm", f"commit {BRIDGE_COMMIT}", "artifact 5150", "bytes 10", "sha256 " + "a" * 64]
         bad = [
-            "repo opone111/../x",
+            "repo aetiusgular/../x",
             "commit " + "1" * 39,
             "artifact 0150",
             "bytes 1e9",
@@ -2277,7 +2277,7 @@ class Bridge(unittest.TestCase):
         self.assertIn(res, out)
         calls = self.calls.read_text().splitlines()
         self.assertEqual(len(calls), 1, calls)
-        self.assertIn(" https://api.example.invalid/repos/opone111/derm/actions/artifacts/5150/zip", calls[0])
+        self.assertIn(" https://api.example.invalid/repos/aetiusgular/derm/actions/artifacts/5150/zip", calls[0])
         for w in ("--proto =https", "--proto-redir =https", f"--max-filesize {size}"):
             self.assertIn(w, calls[0])
         self.assertNotRegex(calls[0], r"(?i)authorization|--user|-u |--netrc|-H |--header|token")
@@ -2286,7 +2286,7 @@ class Bridge(unittest.TestCase):
         self.assertIn("facts: args derm-runner nobody", res)
         self.assertIn("  pass: control: this chat's hook gets the daemon's allow (test 6)", res)
         self.assertNotIn("secret-looking line", res)
-        self.assertIn(f"pin: repo opone111/derm, commit {BRIDGE_COMMIT}, artifact 5150, {size} bytes, sha256 {sha}", res)
+        self.assertIn(f"pin: repo aetiusgular/derm, commit {BRIDGE_COMMIT}, artifact 5150, {size} bytes, sha256 {sha}", res)
         self.assertEqual(list(self.work.iterdir()), [], "the work folder is left")
         self.assertFalse(self.lock.exists(), "the lock is left")
         self.assertFalse(self.switch.exists())
@@ -3235,7 +3235,7 @@ facts: exit 0
         self.pin.write_text(self.of_by_hand_sh('pin_of "$1" "$2"', z, tar))
         self.assertEqual(
             self.pin.read_text(),
-            f"repo opone111/derm\ncommit {BRIDGE_COMMIT}\nartifact 1\nbytes {len(data)}\nsha256 {hashlib.sha256(data).hexdigest()}\n",
+            f"repo aetiusgular/derm\ncommit {BRIDGE_COMMIT}\nartifact 1\nbytes {len(data)}\nsha256 {hashlib.sha256(data).hexdigest()}\n",
         )
         self.of_by_hand_sh('stand_in_curl "$1" "$2"', self.bin, z)
         self.step.write_text(self.of_by_hand_sh('for_ci "$1" /x/bin', self.step))
@@ -3251,12 +3251,12 @@ facts: exit 0
         rc, out = self.run_step(**off)
         self.assertEqual(rc, 0, out)
         self.assertIn("started by hand (audit user 501)", out)
-        self.assertIn("/repos/opone111/derm/actions/artifacts/1/zip: exit 0, http 200\n", out)
+        self.assertIn("/repos/aetiusgular/derm/actions/artifacts/1/zip: exit 0, http 200\n", out)
         self.assertTrue(out.endswith("end: PASS (tests 6 to 12: PASS, 7 passed, 0 failed, exit 0; inventory: equal)\n"), out)
         asked = (self.bin / "asked").read_text().splitlines()
         self.assertEqual(len(asked), 2, asked)
         for line in asked:
-            self.assertTrue(line.endswith("/repos/opone111/derm/actions/artifacts/1/zip"), line)
+            self.assertTrue(line.endswith("/repos/aetiusgular/derm/actions/artifacts/1/zip"), line)
             self.assertNotIn("ci_not_a_token", line)
 
     def test_the_result_step_says_when_there_is_none_or_a_run_is_going(self):

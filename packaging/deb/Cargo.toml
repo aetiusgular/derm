@@ -15,8 +15,8 @@ version = "0.2.1"
 edition = "2021"
 description = "A gate, a boundary and an audit around any coding agent"
 license = "MIT"
-homepage = "https://github.com/opone111/derm"
-repository = "https://github.com/opone111/derm"
+homepage = "https://github.com/aetiusgular/derm"
+repository = "https://github.com/aetiusgular/derm"
 authors = ["Aetius Gular <aetiusgular@gmail.com>"]
 publish = false
 

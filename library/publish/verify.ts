@@ -22,13 +22,13 @@ import { catalogRules, entryVersion, isProof, publishName } from "./publish.ts";
 
 export type VerifyDeps = { fetchImpl?: FetchLike; resolveTxt?: ResolveTxt; fetchWellKnown?: FetchWellKnown };
 
-/** The library's owner: the one account whose `own` entries need no proof. The repository moved to opone111 (launch contract L1). */
-export const LIBRARY_OWNER = "opone111";
+/** The library's owner: the one account whose `own` entries need no proof. */
+export const LIBRARY_OWNER = "aetiusgular";
 
-/** Logins the owner held before and no longer does: anyone may register one,
- *  so a pull request by it is refused outright, not taken for the owner, nor
- *  for the owner of its old namespace io.github.<login>. */
-export const RETIRED_LOGINS: readonly string[] = ["aetiusgular"];
+/** Logins that older texts name for the owner and that are not its own: a pull
+ *  request by one is refused outright, not taken for the owner, nor for the
+ *  owner of the namespace io.github.<login>. */
+export const RETIRED_LOGINS: readonly string[] = ["opone111"];
 
 /** A retired login, in any case, the list's own entries in any case too. */
 export function isRetiredLogin(login: string): boolean {
@@ -44,9 +44,8 @@ const isOwner = (login: string): boolean => login.toLowerCase() === LIBRARY_OWNE
  *  userinfo, the scp form `git@github.com:<login>/<repo>`; and, as a URL
  *  parser and git read it (fix round 6), dot segments (`/./`, `/x/../`,
  *  `%2e`), backslashes, tabs and newlines, a trailing-dot or fullwidth host,
- *  a percent-encoded owner. Anyone may register the login and then the
- *  repository, so an installer that follows the URL fetches a stranger's
- *  files. */
+ *  a percent-encoded owner. An installer that follows such a URL does not
+ *  fetch the library's files. */
 export function namesRetiredRepo(s: string): boolean {
   const t = s.toLowerCase().replace(/%2f/g, "/").replace(/%3a/g, ":").replace(/%40/g, "@").replace(/\\/g, "/");
   for (const m of t.matchAll(/(?:^|[^a-z0-9.-])(?:www\.)?github\.com(?::[0-9]*)?[/:]+([a-z0-9-]+)\/+[^/]/g)) if (isRetiredLogin(m[1]!)) return true;
@@ -103,7 +102,7 @@ function retiredRepoPackages(data: Record<string, unknown>): Finding[] {
     if (!p || typeof p !== "object") continue;
     const url = (p as Record<string, unknown>)["url"];
     if ((p as Record<string, unknown>)["registryType"] === "git" && typeof url === "string" && namesRetiredRepo(url))
-      out.push(f("verify/old-repo", "error", `the git package ${JSON.stringify(url.slice(0, 200))} names a repository of a retired login, free for anyone to register; the library is https://github.com/${LIBRARY_OWNER}/derm`));
+      out.push(f("verify/old-repo", "error", `the git package ${JSON.stringify(url.slice(0, 200))} names a repository of a login that is not the library's; the library is https://github.com/${LIBRARY_OWNER}/derm`));
   }
   return out;
 }
@@ -116,7 +115,7 @@ export async function verifyEntry(o: { prLibrary: string; baseLibrary: string; i
   const out: Finding[] = [];
   if (!/^[a-z0-9][a-z0-9-]{0,63}$/.test(o.id)) return [f("verify/id", "error", "the catalog folder name is not a library id")];
   if (isRetiredLogin(o.prAuthor))
-    return [f("verify/retired-login", "error", `${o.prAuthor} is a login the library's owner gave up, free for anyone to register; the owner is ${LIBRARY_OWNER}`)];
+    return [f("verify/retired-login", "error", `${o.prAuthor} is not the library's owner, though older texts name it; the owner is ${LIBRARY_OWNER}`)];
   const prRoot = resolve(o.prLibrary);
   const dir = join(prRoot, "library", "catalog", o.id);
   const entry = existsSync(dir) ? loadEntry(dir, prRoot) : undefined;
@@ -183,8 +182,7 @@ export async function verifyEntry(o: { prLibrary: string; baseLibrary: string; i
     const ns = namespaceOf(name);
     if ("error" in ns) out.push(f("verify/namespace", "error", ns.error));
     else if (ns.kind === "github") {
-      // The old login's namespace is the library owner's; anyone may register
-      // the login. The owner's own login is a user's, no org's: nobody else
+      // A retired login's namespace is the library owner's. The owner's own login is a user's, no org's: nobody else
       // publishes in it either (review of round 4, R1).
       if (isRetiredLogin(ns.owner) || isOwner(ns.owner)) {
         if (!isOwner(o.prAuthor)) out.push(f("verify/namespace", "error", `io.github.${ns.owner} is the library owner's; only ${LIBRARY_OWNER} publishes there`));

@@ -26,14 +26,14 @@ const PLUGIN = path.join(REPO, "packages", "derm-codex-plugin");
 const PRESET = path.join(REPO, "crates", "derm-cli", "src", "setup", "presets", "workspace-write.json");
 /**
  * Where the release's tags are (run 5's inbox entry 11: the rig's derm-pi is
- * a clone of it at v0.2.1). The repository's home since 16 Dec 2026; the old
- * name works only while GitHub forwards it (tb-pi review F1).
+ * a clone of it at v0.2.1). By the repository's own name, not one that
+ * GitHub forwards (tb-pi review F1).
  */
-export const PI_REPO = "https://github.com/opone111/derm";
+export const PI_REPO = "https://github.com/aetiusgular/derm";
 /**
  * The commit each release tag peels to, so a clone that resolves the tag to
  * anything else is refused (tb-pi review F1). From `git ls-remote
- * https://github.com/opone111/derm refs/tags/<tag>^{}`.
+ * https://github.com/aetiusgular/derm refs/tags/<tag>^{}`.
  */
 export const PI_COMMITS = Object.freeze({
   "v0.2.1": "5f017d6eda0de57dc87e24eb2ad76400cd0165be", // 18 Dec 2026

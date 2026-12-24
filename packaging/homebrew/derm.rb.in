@@ -1,5 +1,5 @@
 # Homebrew formula for derm, rendered by packaging/homebrew/render.mjs from a
-# release's SHA256SUMS. It goes in opone111/homebrew-tap as Formula/derm.rb.
+# release's SHA256SUMS. It goes in aetiusgular/homebrew-tap as Formula/derm.rb.
 #
 # Prebuilt binaries from the GitHub release: the macOS zip (universal, signed,
 # notarized) and the Linux x86_64 musl tarball. Homebrew marks only casks as
@@ -14,27 +14,27 @@
 # Mac itself.
 class Derm < Formula
   desc "Gate, boundary and audit around any coding agent"
-  homepage "https://github.com/opone111/derm"
+  homepage "https://github.com/aetiusgular/derm"
   license "MIT"
 
   # One universal zip for both; brew style allows url only under on_arm and
   # on_intel inside on_macos (FormulaAudit/ComponentsOrder).
   on_macos do
     on_arm do
-      url "https://github.com/opone111/derm/releases/download/v@VERSION@/derm-@VERSION@-macos.zip"
+      url "https://github.com/aetiusgular/derm/releases/download/v@VERSION@/derm-@VERSION@-macos.zip"
       sha256 "@MACOS_SHA256@"
 
       resource "vm-derm" do
-        url "https://github.com/opone111/derm/releases/download/v@VERSION@/derm-@VERSION@-aarch64-unknown-linux-musl.tar.gz"
+        url "https://github.com/aetiusgular/derm/releases/download/v@VERSION@/derm-@VERSION@-aarch64-unknown-linux-musl.tar.gz"
         sha256 "@LINUX_ARM64_SHA256@"
       end
     end
     on_intel do
-      url "https://github.com/opone111/derm/releases/download/v@VERSION@/derm-@VERSION@-macos.zip"
+      url "https://github.com/aetiusgular/derm/releases/download/v@VERSION@/derm-@VERSION@-macos.zip"
       sha256 "@MACOS_SHA256@"
 
       resource "vm-derm" do
-        url "https://github.com/opone111/derm/releases/download/v@VERSION@/derm-@VERSION@-x86_64-unknown-linux-musl.tar.gz"
+        url "https://github.com/aetiusgular/derm/releases/download/v@VERSION@/derm-@VERSION@-x86_64-unknown-linux-musl.tar.gz"
         sha256 "@LINUX_SHA256@"
       end
     end
@@ -42,7 +42,7 @@ class Derm < Formula
 
   on_linux do
     on_intel do
-      url "https://github.com/opone111/derm/releases/download/v@VERSION@/derm-@VERSION@-x86_64-unknown-linux-musl.tar.gz"
+      url "https://github.com/aetiusgular/derm/releases/download/v@VERSION@/derm-@VERSION@-x86_64-unknown-linux-musl.tar.gz"
       sha256 "@LINUX_SHA256@"
     end
   end

@@ -6,7 +6,7 @@
   "version": "0.2.1",
   "description": "derm's approver in Orca: each ask derm's daemon holds (a gated tool call, a sign-in in ask mode) as a card you can answer No to (Yes stays in derm's terminal approver), and a count in the status bar.",
   "license": "MIT",
-  "repository": "https://github.com/opone111/derm",
+  "repository": "https://github.com/aetiusgular/derm",
   "engines": {
     "orca": ">=1.4.248"
   },

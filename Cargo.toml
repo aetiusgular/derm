@@ -22,7 +22,7 @@ version = "0.2.1"
 edition = "2021"
 rust-version = "1.97"
 license = "MIT"
-repository = "https://github.com/opone111/derm"
+repository = "https://github.com/aetiusgular/derm"
 
 # Versions are exact and match the fork's Cargo.lock at w3/integration 159ef3e,
 # so the copied modules compile against what they were tested with.

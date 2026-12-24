@@ -47,7 +47,7 @@ const LEAVE: Leave[] = [
   },
   {
     path: /^scripts\/auto\/mac\/(g2a-bridge\.pin|root-block\.sh|steps\/g2a-bridge|test_mac_runner\.py)$/,
-    line: /repos?[ /]opone111\/|^# of opone111\/derm, by its id/,
+    line: /^(repo |# of | +r"\\Arepo )opone111\/derm/,
     reason: "the block as it is installed, its pin and their tests: a new block changes them together",
   },
 ];

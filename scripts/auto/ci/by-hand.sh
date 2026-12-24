@@ -100,7 +100,7 @@ stand_in_curl() { # $1 the folder it goes in, $2 the zip it serves
 # Root's pin of the zip $1, whose tar is $2: the five lines the driver writes
 # from what CI built (the commit is the one the tar's own MANIFEST names).
 pin_of() {
-	printf 'repo opone111/derm\ncommit %s\nartifact 1\nbytes %s\nsha256 %s\n' \
+	printf 'repo aetiusgular/derm\ncommit %s\nartifact 1\nbytes %s\nsha256 %s\n' \
 		"$(tar -xOf "$2" ./MANIFEST | sed -n 's/^commit \([0-9a-f]\{40\}\)$/\1/p')" "$(wc -c <"$1" | tr -d ' ')" "$(shasum -a 256 "$1" | cut -d' ' -f1)"
 }
 
@@ -243,7 +243,7 @@ bridge() {
 	fi
 	grep -q "^g2a-bridge: started by hand (audit user $MINE), " "$S/said" && grep -qx "audit user: $WANT (derm-runner is $WANT)" "$RECORD" &&
 		ok "$WHO started it, and its work ran as an audit session of derm-runner's" || bad "whose sessions these were: $(grep -h 'audit user' "$S/said" "$RECORD" | tr '\n' ';')"
-	grep -q ' https://api.github.com/repos/opone111/derm/actions/artifacts/1/zip$' "$S/bin/asked" 2>/dev/null && [ "$(grep -c '' "$S/bin/asked")" = 1 ] &&
+	grep -q ' https://api.github.com/repos/aetiusgular/derm/actions/artifacts/1/zip$' "$S/bin/asked" 2>/dev/null && [ "$(grep -c '' "$S/bin/asked")" = 1 ] &&
 		ok "it fetched once, what root's pin names" || bad "what it asked of curl: $(cat "$S/bin/asked" 2>&1)"
 	out="$(cd / && lim 60 /usr/bin/sudo -n -u derm-runner "$LIB/steps/g2a-bridge-result" </dev/null 2>&1)"
 	[ -n "$last" ] && [ "$out" = "$(cat "$RECORD")" ] && ok "g2a-bridge-result gives derm-runner the whole record" || bad "g2a-bridge-result: $(printf '%s' "$out" | tail -n 3 | tr '\n' ' ')"

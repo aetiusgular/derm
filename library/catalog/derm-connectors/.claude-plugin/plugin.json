@@ -5,10 +5,10 @@
   "description": "Entry skills for the connectors in the derm library: web search, library docs, Hugging Face Hub, meeting notes, deployments.",
   "author": {
     "name": "Aetius Gular",
-    "url": "https://github.com/opone111"
+    "url": "https://github.com/aetiusgular"
   },
   "license": "MIT",
-  "repository": "https://github.com/opone111/derm",
+  "repository": "https://github.com/aetiusgular/derm",
   "keywords": [
     "derm",
     "connectors",

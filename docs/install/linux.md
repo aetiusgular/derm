@@ -8,7 +8,7 @@ Each release lists every file's SHA-256 in `SHA256SUMS`, and GitHub keeps a buil
 
 ```sh
 sha256sum -c --ignore-missing SHA256SUMS
-gh attestation verify derm_<version>_amd64.deb --repo opone111/derm
+gh attestation verify derm_<version>_amd64.deb --repo aetiusgular/derm
 ```
 
 ## The .deb (Debian, Ubuntu)
