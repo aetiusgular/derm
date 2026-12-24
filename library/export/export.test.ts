@@ -39,7 +39,7 @@ describe("marketplace export (Claude Code and Codex)", () => {
   });
   it("pins every git source to a full sha and lists the bundle and the six servers", () => {
     const bundle = m.plugins.find((p) => p.name === "derm-connectors")!;
-    expect(bundle.source).toEqual({ source: "git-subdir", url: "https://github.com/opone111/derm.git", path: "library/catalog/derm-connectors", ref: "main", sha: SHA });
+    expect(bundle.source).toEqual({ source: "git-subdir", url: "https://github.com/aetiusgular/derm.git", path: "library/catalog/derm-connectors", ref: "main", sha: SHA });
     expect(m.plugins.map((p) => p.name).sort()).toEqual(["context7", "derm-connectors", "exa", "granola", "hugging-face", "shopify-dev", "vercel"]);
     for (const p of m.plugins) if (typeof p.source === "string") expect(p.source).toMatch(/^\.\/plugins\/[a-z0-9-]+$/);
   });

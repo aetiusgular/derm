@@ -75,10 +75,9 @@ describe("terminal-bench bundle", () => {
   });
 
   it("clones derm-pi from the repository's current home, and only at the commit pinned for the tag", () => {
-    // The repository moved to opone111/derm on 16 Dec 2026; the old name
-    // works only while GitHub forwards it (review F1, 18 Dec 2026).
-    expect(PI_REPO).toBe("https://github.com/opone111/derm");
-    // `git ls-remote https://github.com/opone111/derm refs/tags/v0.2.1^{}`, 18 Dec 2026.
+    // By its own name, not by one that GitHub forwards (review F1, 18 Dec 2026).
+    expect(PI_REPO).toBe("https://github.com/aetiusgular/derm");
+    // `git ls-remote https://github.com/aetiusgular/derm refs/tags/v0.2.1^{}`, 18 Dec 2026.
     expect(PI_COMMITS["v0.2.1"]).toBe("5f017d6eda0de57dc87e24eb2ad76400cd0165be");
     const repo = path.join(root, "pinned-repo");
     mkdirSync(path.join(repo, "packages", "derm-pi"), { recursive: true });

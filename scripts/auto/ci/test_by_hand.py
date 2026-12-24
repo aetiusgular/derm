@@ -320,7 +320,7 @@ cat "@R@/flag-after" >"@R@/flag"
 [ ! -e "@R@/record" ] || cp "@R@/record" "@R@/private/var/db/derm-g2a-bridge.txt"
 exit "$(cat "@R@/exit")"
 """
-ZIP_URL = "https://api.github.com/repos/opone111/derm/actions/artifacts/1/zip"
+ZIP_URL = "https://api.github.com/repos/aetiusgular/derm/actions/artifacts/1/zip"
 END = "g2a-bridge: end: PASS (tests 6 to 12: PASS, 21 passed, 0 failed, exit 0; inventory: equal)"
 WENT = "note: @R@/private/var/at/cron.deny: flag compressed went (macOS's own, not compared)\n"
 MACHINE = {

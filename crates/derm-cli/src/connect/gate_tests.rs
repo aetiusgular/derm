@@ -774,7 +774,7 @@ fn print_only_agents_print_and_write_nothing() {
     assert_eq!(r.code, 0, "{}", r.err);
     assert!(
         r.out.contains(&format!(
-            "codex plugin marketplace add opone111/derm --ref v{}",
+            "codex plugin marketplace add aetiusgular/derm --ref v{}",
             env!("CARGO_PKG_VERSION")
         )),
         "{}",
@@ -1243,7 +1243,7 @@ fn plugin_agents_print_the_marketplace_of_the_folder_given() {
         "{}",
         r.out
     );
-    assert!(!r.out.contains("opone111/derm\n"), "{}", r.out);
+    assert!(!r.out.contains("aetiusgular/derm\n"), "{}", r.out);
     let r = go(&home, &["codex", "--gate", "--hook", &codex]);
     assert_eq!(r.code, 0, "{}", r.err);
     assert!(
@@ -1318,7 +1318,7 @@ fn plugin_agents_print_the_marketplace_of_the_folder_given() {
     let r = go(&home, &["claude-code", "--gate"]);
     assert!(
         r.out
-            .contains("claude plugin marketplace add opone111/derm"),
+            .contains("claude plugin marketplace add aetiusgular/derm"),
         "{}",
         r.out
     );
