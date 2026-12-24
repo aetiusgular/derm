@@ -158,6 +158,11 @@ impl Case {
 
     /// What `derm <words>` prints in the project.
     fn says(&self, words: &str) -> String {
+        String::from_utf8(self.command(words).output().unwrap().stdout).unwrap()
+    }
+
+    /// `derm <words>` in the project.
+    fn command(&self, words: &str) -> Command {
         let mut derm = Command::new(DERM);
         derm.args(words.split_whitespace())
             .env_clear()
@@ -166,7 +171,7 @@ impl Case {
             .env("PATH", format!("{}/bin:/usr/bin:/bin", self.root.display()))
             .current_dir(self.root.join("project"))
             .stdin(Stdio::null());
-        String::from_utf8(derm.output().unwrap().stdout).unwrap()
+        derm
     }
 
     /// `derm doctor` and `derm status` say `why` of the agent here: its gate is `on` (yes,

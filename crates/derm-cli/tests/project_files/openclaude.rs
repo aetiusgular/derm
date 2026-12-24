@@ -249,6 +249,9 @@ fn derm_does_not_start_beside_a_condition_too_long_to_match() {
         let more = format!("{TIMEOUT},\"if\":\"Bash({})\"", "a".repeat(length));
         with_gate(" x", &more).replacen("[{\"type", "[\n{\"type", 1)
     };
+    std::fs::create_dir_all(c.root.join("lib")).unwrap();
+    std::fs::create_dir_all(c.root.join("project/sub")).unwrap();
+    std::os::unix::fs::symlink(c.root.join("lib"), c.root.join("project/sub/lib")).unwrap();
     // A worktree has the folders of its repository too.
     let git = c.root.join("main/.git/worktrees/w");
     std::fs::create_dir_all(&git).unwrap();
@@ -274,6 +277,8 @@ fn derm_does_not_start_beside_a_condition_too_long_to_match() {
         ("../added/.openclaude/skills/x/SKILL.md", false),
         // OpenClaude finds it once it works on a file there.
         ("sub/a/.openclaude/skills/x/SKILL.md", false),
+        // In a folder that is there by a link: `sub/lib` is `../lib`.
+        ("../lib/.openclaude/skills/x/SKILL.md", false),
     ] {
         let with = |length: usize| match is_json {
             true => settings(length),
@@ -292,7 +297,10 @@ fn derm_does_not_start_beside_a_condition_too_long_to_match() {
             ),
             false => (" has hooks and over 8000 characters", "shorten that"),
         };
-        let says = format!("{}{at}", file.display());
+        let shown = file.display().to_string();
+        let by_link = c.root.join("project/sub/lib").display().to_string();
+        let shown = shown.replace(&c.root.join("lib").display().to_string(), &by_link);
+        let says = format!("{shown}{at}");
         let end = format!("derm's gate included: {fix}, or start with --ungated\nexit Some(2)");
         assert!(why.contains(&says) && why.ends_with(&end), "{says}\n{why}");
         let status = c.says("status");
@@ -329,6 +337,33 @@ fn derm_does_not_start_beside_a_condition_too_long_to_match() {
     }
 }
 
+/// derm looks in many folders below the project and not in all of a very large one, and says
+/// so. This derm takes the number from the test.
+#[test]
+fn derm_says_where_it_did_not_look_in_all_folders_below() {
+    let c = openclaude("oc-many");
+    for n in 0..4 {
+        std::fs::create_dir_all(c.root.join(format!("project/{n}"))).unwrap();
+    }
+    let says = format!(
+        "{} has more than 3 folders below it",
+        c.root.join("project").display()
+    );
+    let with = |most: &str| {
+        let mut derm = c.derm("", "-p hi");
+        let said = derm.env("DERM_TEST_FOLDERS", most).output().unwrap().stderr;
+        assert!(denied_once(&c.call_by(derm.env("DERM_TEST_FOLDERS", most))));
+        let mut told = String::from_utf8(said).unwrap().contains(&says) as u32;
+        for words in ["status", "doctor openclaude"] {
+            let mut derm = c.command(words);
+            let said = derm.env("DERM_TEST_FOLDERS", most).output().unwrap().stdout;
+            told += String::from_utf8(said).unwrap().contains(&says) as u32;
+        }
+        told
+    };
+    assert_eq!((with("3"), with("4")), (3, 0));
+}
+
 /// OpenClaude takes up the files of the project while it runs.
 #[test]
 fn a_chat_ends_where_a_condition_too_long_to_match_comes_in() {
@@ -340,8 +375,13 @@ fn a_chat_ends_where_a_condition_too_long_to_match_comes_in() {
             ".openclaude/worktrees/w/.openclaude/skills/x/SKILL.md",
         ),
         ("oc-below", "sub/a/.openclaude/skills/x/SKILL.md"),
+        ("oc-link", "lib/.openclaude/skills/x/SKILL.md"),
     ] {
         let c = openclaude(name);
+        if name == "oc-link" {
+            std::fs::create_dir(c.root.join("lib")).unwrap();
+            std::os::unix::fs::symlink("../lib", c.root.join("project/lib")).unwrap();
+        }
         let mut chat = c.stays("stay");
         c.brings(file, &note_if(" x", 900));
         std::thread::sleep(std::time::Duration::from_millis(700));
@@ -396,6 +436,37 @@ fn a_chat_ends_where_your_own_settings_lose_the_gate() {
     let said = String::from_utf8(chat.wait_with_output().unwrap().stderr).unwrap();
     let why = "ended this chat, since your own settings for OpenClaude no longer have derm's gate";
     assert!(said.contains(why), "{said}");
+}
+
+/// The entry that a chat began with was for every call. One that you made narrower before is
+/// as you want it.
+#[test]
+fn a_chat_ends_where_your_own_entry_gets_narrower() {
+    let whole = with_gate(LINE, TIMEOUT);
+    let narrower = [
+        with_gate(LINE, ASYNC),
+        with_gate(LINE, r#""timeout":120,"if":"Bash(ls)""#),
+        whole.replace(r#""matcher":"*""#, r#""matcher":"Read""#),
+    ];
+    for (n, text) in narrower.iter().enumerate() {
+        let c = openclaude(&format!("oc-narrow-{n}"));
+        let chat = c.stays("stay");
+        c.yours(".openclaude/settings.json", text);
+        let said = String::from_utf8(chat.wait_with_output().unwrap().stderr).unwrap();
+        let why = format!(
+            "ended this chat, since derm's entry in {} is no longer for every call",
+            c.home(".openclaude/settings.json").display()
+        );
+        assert!(said.contains(&why), "{text}: {said}");
+    }
+    let c = openclaude("oc-narrow");
+    c.yours(".openclaude/settings.json", &narrower[2]);
+    let mut chat = c.stays("stay");
+    c.yours(".openclaude/settings.json", &narrower[1]);
+    std::thread::sleep(std::time::Duration::from_millis(900));
+    assert!(chat.try_wait().unwrap().is_none());
+    let _ = Command::new("kill").arg(chat.id().to_string()).output();
+    let _ = chat.wait();
 }
 
 /// A project can hold your own settings, by a link to them.

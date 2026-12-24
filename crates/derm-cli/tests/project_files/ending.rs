@@ -68,22 +68,25 @@ fn many_other_files_do_not_hold_up_the_look_at_the_settings() {
     }
 }
 
-/// An agent takes a hook that ends without an answer for none, and runs the call. So
-/// the agent ends before derm's hook, which waits for you here.
+/// An agent takes a hook that ends without an answer for none, and runs the call. So the
+/// agent ends before derm's hook, which waits for you here: for what a pipe has to say.
 #[test]
 fn a_call_that_waits_for_an_answer_does_not_run_as_the_chat_ends() {
     let text = r#"#!/bin/sh
 trap : TERM
+mkfifo "@ROOT/pipe" 2>/dev/null
+exec 3<>"@ROOT/pipe"
 echo >"@ROOT/up"
-{ sleep 20 | '@DERM' hook copilot-cli pre; } >/dev/null 2>&1
+'@DERM' hook copilot-cli pre <&3 >/dev/null 2>&1
 echo ran >"@ROOT/said"
 sleep 20 >/dev/null 2>&1
 "#;
     let c = Case::new("end-waits", "copilot-cli", "copilot", text, "");
     c.yours(".copilot/hooks/derm.json", &copilot_cli::own(""));
-    for _ in 0..3 {
+    for _ in 0..5 {
         let chat = c.stays("stay");
         std::thread::sleep(Duration::from_millis(500));
+        assert!(!c.root.join("said").exists());
         let file = c.root.join("project/.github/copilot/settings.json");
         let took = ends_after(chat, || {
             drop(c.brings(".github/copilot/settings.json", SWITCH))
