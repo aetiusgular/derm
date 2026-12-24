@@ -186,15 +186,13 @@ fn a_call_is_judged_once_in_an_older_codex() {
     }
 }
 
-/// derm's plugin comes from its repository, which had another address until
-/// December 2026, or from a folder.
+/// derm's plugin comes from its repository or from a folder.
 #[test]
-fn a_plugin_from_any_address_of_derms_is_held_on() {
+fn a_plugin_from_either_place_of_derms_is_held_on() {
     let c = codex("address");
     c.brings(".codex/config.toml", NO_HOOKS);
     let mut wrong = Vec::new();
     for (kind, source) in [
-        ("git", "https://github.com/opone111/derm.git"),
         ("git", "https://github.com/aetiusgular/derm.git"),
         ("local", "/opt/derm"),
     ] {

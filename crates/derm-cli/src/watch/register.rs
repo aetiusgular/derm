@@ -1234,7 +1234,7 @@ mod tests {
         let claude = check("claude-code", &env).detail().unwrap();
         assert!(
             claude.contains(&format!(
-                "claude plugin marketplace add 'opone111/derm#v{}'",
+                "claude plugin marketplace add 'aetiusgular/derm#v{}'",
                 env!("CARGO_PKG_VERSION")
             )),
             "{claude}"
@@ -1242,7 +1242,7 @@ mod tests {
         let codex = check("codex", &env).detail().unwrap();
         // Fix pass review F5: pinned to this release's tag, not the branch.
         let pinned = format!(
-            "codex plugin marketplace add opone111/derm --ref v{}",
+            "codex plugin marketplace add aetiusgular/derm --ref v{}",
             env!("CARGO_PKG_VERSION")
         );
         assert!(codex.contains(&pinned), "{codex}");
@@ -1269,7 +1269,7 @@ mod tests {
         let (h, env) = home("rc7");
         let cfg = h.0.join(".codex/config.toml");
         let v = env!("CARGO_PKG_VERSION");
-        let pinned = format!("codex plugin marketplace add opone111/derm --ref v{v}");
+        let pinned = format!("codex plugin marketplace add aetiusgular/derm --ref v{v}");
         let hint = |text: &str| {
             put(&cfg, text);
             check("codex", &env)
@@ -1296,9 +1296,6 @@ mod tests {
         )));
         plugin_only(hint(&format!("marketplaces.derm.source_type = \"git\"\nmarketplaces.derm.source = \"https://github.com/aetiusgular/derm\"\nmarketplaces.derm.ref = \"v{v}\"\n")));
         plugin_only(hint(&format!("[marketplaces.derm]\nsource_type = \"git\"\nsource = \"https://GitHub.com/AetiusGular/derm.git\"\nref = \"v{v}\"\n")));
-        // The repository's new place (launch contract L1), in both spellings.
-        plugin_only(hint(&format!("[marketplaces.derm]\nsource_type = \"git\"\nsource = \"https://github.com/opone111/derm.git\"\nref = \"v{v}\"\n")));
-        plugin_only(hint(&format!("[marketplaces.derm]\nsource_type = \"git\"\nsource = \"https://github.com/opone111/derm\"\nref = \"v{v}\"\n")));
         // The folder form, as Codex 0.166.0 wrote it on the box.
         plugin_only(hint(
             "[marketplaces.derm]\nsource_type = \"local\"\nsource = \"/home/u/derm-0.1.1\"\n",
@@ -1321,7 +1318,8 @@ mod tests {
         for foreign in [
             "[marketplaces.derm]\nsource_type = \"git\"\nsource = \"https://github.com/evil-x/derm.git\"\n",
             "[marketplaces.derm]\nsource_type = \"git\"\nsource = \"https://github.com/aetiusgular/derm.git.evil-x.example\"\n",
-            "[marketplaces.derm]\nsource_type = \"git\"\nsource = \"https://github.com/opone111/derm.git.evil-x.example\"\n",
+            "[marketplaces.derm]\nsource_type = \"git\"\nsource = \"https://github.com/opone111/derm.git\"\n",
+            "[marketplaces.derm]\nsource_type = \"git\"\nsource = \"https://github.com/opone111/derm\"\n",
             "[marketplaces.derm]\nsource_type = \"url\"\nsource = \"https://evil-x.example/derm\"\n",
             "[marketplaces]\nderm = \"evil-x\"\n",
         ] {
@@ -1329,7 +1327,7 @@ mod tests {
                 let r = hint(&text);
                 let d = r.detail().unwrap().to_string();
                 assert_eq!(r.word(), "no", "{text}: {d}");
-                assert!(d.contains("not opone111/derm's") && d.contains("codex plugin marketplace remove derm") && d.contains(&pinned), "{d}");
+                assert!(d.contains("not aetiusgular/derm's") && d.contains("codex plugin marketplace remove derm") && d.contains(&pinned), "{d}");
                 assert!(!d.contains("evil-x"), "{d}");
             }
         }
