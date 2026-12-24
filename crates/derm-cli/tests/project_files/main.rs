@@ -58,8 +58,16 @@ impl Case {
             );
             c.yours(&format!(".derm/{name}.json"), &rules);
         }
-        let settings = format!(r#"{{"version":1,"signin":{{"{agent}":"auto"}}}}"#);
-        c.yours(".derm/settings.json", &settings);
+        // Of these agents derm has a sign-in mode for three. A setting that derm cannot
+        // read ends every chat on macOS, which may name an account there.
+        let signin = match agent {
+            "claude-code" | "codex" | "pi" => format!(r#","signin":{{"{agent}":"auto"}}"#),
+            _ => String::new(),
+        };
+        c.yours(
+            ".derm/settings.json",
+            &format!(r#"{{"version":1{signin}}}"#),
+        );
         for dir in ["bin", "project"] {
             std::fs::create_dir_all(c.root.join(dir)).unwrap();
         }
