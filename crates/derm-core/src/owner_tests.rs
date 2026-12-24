@@ -463,3 +463,20 @@ fn g2a_6_u1_the_root_files_paths_hold_no_link_on_macos() {
         }
     }
 }
+
+/// Red first: what a test sets counts on its own thread. It was the whole
+/// process's, and a test running beside it saw an agent account.
+#[test]
+fn owners_set_for_a_test_are_not_seen_by_the_test_beside_it() {
+    let real = trusted_owners().unwrap();
+    let set = trusted(&[4711], !real.agent);
+    set_owners_for_test(Some(set.clone()));
+    let here = trusted_owners().unwrap();
+    let beside = std::thread::spawn(|| trusted_owners().unwrap())
+        .join()
+        .unwrap();
+    set_owners_for_test(None);
+    assert_eq!(here, set);
+    assert_eq!(beside, real);
+    assert_eq!(trusted_owners().unwrap(), real);
+}
