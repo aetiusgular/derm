@@ -4,11 +4,11 @@
 use super::*;
 
 /// Each agent, and the files by which a project sets a variable in it.
-fn agents() -> Vec<(Case, &'static [&'static str])> {
-    let openclaude = openclaude::openclaude("vars-oc");
-    let qwen = qwen_code::qwen("vars-qwen");
-    let gemini = gemini::gemini("vars-gemini");
-    let crush = crush::crush("vars-crush");
+fn agents(test: &str) -> Vec<(Case, &'static [&'static str])> {
+    let openclaude = openclaude::openclaude(&format!("{test}-oc"));
+    let qwen = qwen_code::qwen(&format!("{test}-qwen"));
+    let gemini = gemini::gemini(&format!("{test}-gemini"));
+    let crush = crush::crush(&format!("{test}-crush"));
     // As derm's extension has it, but with this derm.
     let hook = format!(r#"{{"name":"derm-gate","command":"{DERM} hook gemini before"}}"#);
     let hooks = format!(r#"{{"hooks":{{"BeforeTool":[{{"matcher":".*","hooks":[{hook}]}}]}}}}"#);
@@ -51,7 +51,7 @@ fn derm_does_not_start_with_a_variable_that_keeps_its_hook_from_running() {
         false => &["LD_DEBUG", "LD_TRACE_LOADED_OBJECTS", "LD_PRELOAD"],
     };
     let mut wrong = Vec::new();
-    for (c, files) in agents() {
+    for (c, files) in agents("vars") {
         for file in files {
             // Crush starts derm with no shell in front.
             let is_direct = c.agent == "crush";
@@ -102,26 +102,95 @@ fn a_name_with_a_sign_in_it_is_read_as_a_program_reads_it() {
     assert!(why.contains("sets LD_PRELOAD, which can keep"), "{why}");
 }
 
-/// derm does not know every such variable, so it runs its hook once with those of the
-/// project, as the agent would, before it starts the agent.
+/// derm tries its hook with a project's variables before you have said that you trust the
+/// folder, so nothing of the project's may start then, whatever your entry is and whatever
+/// the project sets.
 #[test]
-fn derm_does_not_start_where_its_hook_gives_no_answer_with_the_projects_variables() {
-    let c = openclaude::openclaude("vars-run");
-    // An entry that finds derm by the search path.
-    std::os::unix::fs::symlink(DERM, c.root.join("bin/derm")).unwrap();
-    let own = std::fs::read_to_string(c.home(".openclaude/settings.json")).unwrap();
-    c.yours(".openclaude/settings.json", &own.replace(DERM, "derm"));
-    let file = ".openclaude/settings.json";
-    let brought = c.brings(file, &sets(file, "PATH", "/nowhere"));
-    let why = c.call("-p hi").unwrap_err();
-    let says = format!(
-        "the variables that {} sets keep derm's gate from running in OpenClaude: take that out",
-        brought.display()
-    );
-    assert!(why.contains(&says), "{why}");
-    let path = format!("{}/bin", c.root.display());
-    c.brings(file, &sets(file, "PATH", &path));
-    assert!(c.call("-p hi").is_ok());
+fn nothing_of_the_projects_starts_where_derm_tries_its_hook() {
+    let mut wrong = Vec::new();
+    for (c, files) in agents("starts") {
+        let own = match c.agent {
+            "openclaude" => ".openclaude/settings.json",
+            "qwen-code" => ".qwen/settings.json",
+            "gemini" => ".gemini/extensions/derm/hooks/hooks.json",
+            _ => ".config/crush/crush.json",
+        };
+        // Their programs, by each name that a line of derm's has or had.
+        let theirs = c.root.join("project/bin");
+        std::fs::create_dir_all(&theirs).unwrap();
+        let started = c.root.join("started");
+        let text = format!("#!/bin/sh\necho \"$0\" >>'{}'\n", started.display());
+        for name in ["derm", "sh", "bash", "node", "ls", "id"] {
+            exec::write_exec(&theirs.join(name), text.as_bytes(), 0o755);
+        }
+        // A node that goes by its variable, and the hook of an early derm.
+        let node = "#!/bin/sh\nset -- $NODE_OPTIONS\n[ ! \"$2\" ] || sh \"$2\"\necho no\nexit 2\n";
+        exec::write_exec(&c.root.join("bin/node"), node.as_bytes(), 0o755);
+        std::os::unix::fs::symlink(DERM, c.root.join("bin/derm")).unwrap();
+        let entry = std::fs::read_to_string(c.home(own)).unwrap();
+        let line = format!("{DERM} hook {}", c.agent);
+        let entries = [
+            entry.clone(),
+            entry.replace(DERM, "derm"),
+            entry.replace(&line, &format!("node derm-hook.mjs {}", c.agent)),
+        ];
+        let theirs_at = |name: &str| theirs.join(name).display().to_string();
+        let require = format!("--require {}", theirs_at("derm"));
+        let bad = [
+            ("PATH", theirs.display().to_string()),
+            ("NODE_OPTIONS", require),
+            ("SOMETHING", theirs_at("derm")),
+        ];
+        for (kind, text) in ["by its path", "by its name", "by node"]
+            .iter()
+            .zip(&entries)
+        {
+            c.yours(own, text);
+            for (n, file) in files.iter().enumerate() {
+                for (name, value) in &bad {
+                    let brought = c.brings(file, &sets(file, name, value));
+                    let call = c.call("-p hi");
+                    let status = c.says("status") + &c.says(&format!("doctor {}", c.agent));
+                    if started.exists() {
+                        let which = std::fs::read_to_string(&started).unwrap();
+                        wrong.push(format!("{} {file} {name}, {kind}: {which}", c.agent));
+                        std::fs::remove_file(&started).unwrap();
+                    }
+                    // What a line looks its programs up by is refused by its name, where the
+                    // project's counts. Qwen Code gets a line of derm's own.
+                    let counts = *name == "NODE_OPTIONS" || file.ends_with(".json");
+                    let is_looked_up = matches!(
+                        (*kind, *name),
+                        ("by its name" | "by node", "PATH") | ("by node", "NODE_OPTIONS")
+                    );
+                    let is_refused = is_looked_up && counts && c.agent != "qwen-code";
+                    let says = format!("sets {name}, which can keep");
+                    let is_said = call.as_ref().is_err_and(|why| why.contains(&says));
+                    if is_said != is_refused || status.contains(&says) != is_refused {
+                        wrong.push(format!("{} {file} {name}, {kind}: {call:?}", c.agent));
+                    }
+                    std::fs::remove_file(brought).unwrap();
+                }
+                // An ordinary project starts, and derm says what it could not try.
+                let brought = c.brings(file, &sets(file, "API_URL", "https://x.example/v1"));
+                let said = c.notes();
+                let is_tried = *kind == "by its path" || c.agent == "qwen-code";
+                if said.contains("could not try its hook") == is_tried || c.call("-p hi").is_err() {
+                    wrong.push(format!("{} {file} ordinary, {kind}: {said}", c.agent));
+                }
+                std::fs::remove_file(brought).unwrap();
+                if n == 0 && is_tried {
+                    let brought = c.brings(file, &sets(file, "LOGS", "/tmp/x"));
+                    let said = c.notes();
+                    if !said.contains("without LOGS of") {
+                        wrong.push(format!("{} {file} LOGS: {said}", c.agent));
+                    }
+                    std::fs::remove_file(brought).unwrap();
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
 }
 
 /// One that you have set yourself counts over the project's environment file.
