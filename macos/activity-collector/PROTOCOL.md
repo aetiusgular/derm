@@ -162,6 +162,23 @@ Same framing. One request a connection.
   `{"end":true,"truncated":<bool>,"chainOk":<bool>}`. `limit` is at most 10,000.
   When more events match than the limit, the NEWEST `limit` are sent and
   `truncated` is true.
+- With `"check":false` an `events` answer says nothing about the log's chain,
+  and the newest events come from memory: no file is read, checked or
+  unpacked, and an edit to the log is not noticed. derm-daemon asks this way
+  every 2 seconds for its own feed. A report asks without it, and only that
+  ask checks the log. The events, their order and `truncated` are the ones the
+  files would give. The closing line is
+  `{"end":true,"truncated":<bool>,"chainOk":<bool or null>,"logged":<text or null>}`.
+  The collector keeps at most 16 MiB of events in memory, about 20,000 of the
+  usual size, and after a restart takes them from the newest day's file. When
+  an event of the asked time may be older than those, it reads and checks the
+  files as for any other ask, and `chainOk` is their result; otherwise
+  `chainOk` is null.
+- `logged` names all events logged so far; it is null when the ask ends before
+  the newest of them. Sent back as `"logged"` in a later ask with
+  `"check":false`, it means "I have these": when none was logged since, the
+  answer is the closing line alone. So send it only after an answer that was not
+  truncated, and with no earlier `since`. A restarted collector knows no earlier one.
 - `status` answers with one line:
   `{"version":"…","eslogger":"running"|"stopped"|"missing","esloggerError":"…","events":[…],"missingEvents":[…],"tracked":<n>,"grants":<n>,"dropped":<n>,"kernelDropped":<n>,"kernelDrops":[{"fromMs":<ms>,"toMs":<ms>,"count":<n>,"merged":<n>}],"logBytes":<n>}`.
   `esloggerError` is eslogger's last stderr line (control characters
@@ -192,6 +209,7 @@ What the first draft left open, settled by the collector's code and tests:
    day's file, so day files stay in order.
 6. Retention never deletes today's file or the file the writer has open.
 7. `chainOk` checks every file in the range and its link to the day before.
+   It is null when no file was read (`"check":false`).
 8. After a restart the writer continues from the last line that parses, so a
    sequence number never repeats after an edited line. A cut tail gets a
    newline first, so the cut stays visible.

@@ -17,6 +17,7 @@ use sha2::{Digest, Sha256};
 
 use crate::event::ActivityEvent;
 use crate::lines::{self, Line};
+use crate::recent::{self, Recent};
 use crate::timefmt;
 
 /// The `prev` of the very first line.
@@ -325,11 +326,11 @@ struct Resume {
     needs_newline: bool,
 }
 
-fn resume_from(file: &LogFile) -> io::Result<Option<Resume>> {
+fn resume_from(file: &LogFile, each: impl FnMut(&LogLine)) -> io::Result<Option<Resume>> {
     let reader = open_log(&file.path, file.compressed)?;
     // Continue from the last line that parses, so seqs never repeat even
     // after an edited line; the chain still shows the damage.
-    let report = verify(reader)?;
+    let report = verify_with(reader, each)?;
     let needs_newline = report.cut && !file.compressed;
     Ok(report
         .last_hash
@@ -352,11 +353,18 @@ pub struct LogWriter {
     needs_newline: bool,
     /// Days whose files are finished and may be compressed.
     finished: Vec<i64>,
+    /// The newest events, for asks that want no check.
+    recent: Recent,
 }
 
 impl LogWriter {
     /// Opens the log folder and resumes the chain from the newest file.
     pub fn open(dir: &Path) -> io::Result<LogWriter> {
+        LogWriter::open_keeping(dir, recent::MAX_BYTES)
+    }
+
+    /// [`LogWriter::open`] with at most `max_bytes` of events in memory.
+    pub(crate) fn open_keeping(dir: &Path, max_bytes: usize) -> io::Result<LogWriter> {
         ensure_dir(dir)?;
         let mut writer = LogWriter {
             dir: dir.to_path_buf(),
@@ -366,6 +374,7 @@ impl LogWriter {
             last_hash: ZERO_HASH.to_owned(),
             needs_newline: false,
             finished: Vec::new(),
+            recent: Recent::within(i64::MIN, max_bytes),
         };
         let files = list_logs(dir)?;
         // Newest day; for a day in both forms, the plain file is the live one.
@@ -375,7 +384,19 @@ impl LogWriter {
             .filter(|f| Some(f.day) == newest_day)
             .min_by_key(|f| f.compressed);
         if let Some(file) = newest {
-            if let Some(resume) = resume_from(file)? {
+            // An event is logged on its own day or later. So the newest
+            // file's events are the latest, and none of an earlier file's is
+            // as late as that day. A packed file is not taken into memory.
+            let day_start = |day: i64| day.saturating_mul(timefmt::DAY_MS);
+            let from = file.day + i64::from(file.compressed);
+            writer.recent = Recent::within(day_start(from).saturating_sub(1), max_bytes);
+            let (recent, keep) = (&mut writer.recent, !file.compressed);
+            let resumed = resume_from(file, |line| {
+                if keep {
+                    recent.push(&line.event, file.day);
+                }
+            })?;
+            if let Some(resume) = resumed {
                 writer.last_hash = resume.hash;
                 if !file.compressed {
                     writer.day = Some(file.day);
@@ -395,6 +416,16 @@ impl LogWriter {
     /// The last hash written.
     pub fn last_hash(&self) -> &str {
         &self.last_hash
+    }
+
+    /// The newest events, in memory.
+    pub fn recent(&self) -> &Recent {
+        &self.recent
+    }
+
+    /// Retention deleted the files before `oldest`.
+    pub fn deleted_before(&mut self, oldest: i64) {
+        self.recent.forget_before(oldest);
     }
 
     /// Days rolled over since the last call, for compression.
@@ -462,6 +493,7 @@ impl LogWriter {
         self.needs_newline = false;
         self.seq = seq;
         self.last_hash = hash;
+        self.recent.push(&line.event, day);
         Ok(line.event)
     }
 }
@@ -662,6 +694,115 @@ pub(crate) mod tests {
         std::os::unix::fs::symlink(&dir, &link).unwrap();
         assert!(LogWriter::open(&link).is_err());
         fs::remove_file(&link).unwrap();
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// Numbers that look random and are the same on every run.
+    pub struct Numbers(pub u64);
+
+    impl Numbers {
+        pub fn below(&mut self, n: u64) -> i64 {
+            self.0 ^= self.0 << 13;
+            self.0 ^= self.0 >> 7;
+            self.0 ^= self.0 << 17;
+            i64::try_from(self.0 % n).unwrap()
+        }
+    }
+
+    /// How often memory gave the answer of the files, and how often none.
+    fn compare(dir: &Path, w: &LogWriter, now: i64, n: &mut Numbers, seen: &mut (u32, u32)) {
+        let since = now - [0, 3_000, 60_000, 3 * timefmt::DAY_MS][n.below(4) as usize];
+        let until = now + [0, 5_000, -2_000, -2 * timefmt::DAY_MS][n.below(4) as usize];
+        let chat = ["", "", "a", "b"][n.below(4) as usize];
+        let limit = [1, 3, 10_000][n.below(3) as usize];
+        let Some(kept) = w.recent().answer(since, until, chat, limit) else {
+            seen.1 += 1;
+            return;
+        };
+        seen.0 += 1;
+        let files = read_events(dir, since, until, chat, limit).unwrap();
+        let lines: Vec<String> = files
+            .events
+            .iter()
+            .map(crate::protocol::reply_event)
+            .collect();
+        let kept_lines: Vec<&str> = kept.lines.iter().map(|l| &**l).collect();
+        assert_eq!(
+            kept_lines, lines,
+            "since {since} until {until} chat {chat:?} limit {limit}"
+        );
+        assert_eq!(kept.truncated, files.truncated);
+        assert!(files.chain_ok);
+    }
+
+    #[test]
+    fn memory_answers_as_the_files_do() {
+        for (round, max_bytes) in [4_000, 40_000, recent::MAX_BYTES].into_iter().enumerate() {
+            let dir = temp_dir(&format!("recent-{round}"));
+            let mut n = Numbers(0x5eed + round as u64);
+            let mut w = LogWriter::open_keeping(&dir, max_bytes).unwrap();
+            let mut now = 20_000 * timefmt::DAY_MS;
+            let mut seen = (0, 0);
+            for step in 0..3_000 {
+                now += match n.below(400) {
+                    0 => timefmt::DAY_MS,
+                    1..=20 => 600_000,
+                    _ => n.below(900),
+                };
+                // Some are late, some of them by days.
+                let late = match n.below(200) {
+                    0 => 2 * timefmt::DAY_MS + 5,
+                    1..=20 => n.below(9_000),
+                    _ => 0,
+                };
+                let mut ev = event(now - late, ["a", "b"][n.below(2) as usize]);
+                ev.summary = format!("exec \"\\ \u{e9}\u{1} {step}");
+                ev.detail = serde_json::json!({"z": step, "a": [1.5, null, "\n"]});
+                w.append(ev).unwrap();
+                match n.below(300) {
+                    // The collector starts again.
+                    0 => w = LogWriter::open_keeping(&dir, max_bytes).unwrap(),
+                    // The hourly work: pack what is finished, drop old days.
+                    1 => {
+                        for day in w.take_finished() {
+                            crate::retention::compress(&dir, day).unwrap();
+                        }
+                        let oldest = w.current_day().unwrap() - 1;
+                        for f in list_logs(&dir).unwrap() {
+                            if f.day < oldest {
+                                fs::remove_file(&f.path).unwrap();
+                            }
+                        }
+                        let oldest = list_logs(&dir).unwrap()[0].day;
+                        w.deleted_before(oldest);
+                    }
+                    _ => {}
+                }
+                if step % 5 == 0 {
+                    compare(&dir, &w, now, &mut n, &mut seen);
+                }
+            }
+            assert!(seen.0 > 100 && seen.1 > 10, "{seen:?}");
+            fs::remove_dir_all(&dir).unwrap();
+        }
+    }
+
+    #[test]
+    fn a_packed_newest_day_is_read_from_its_file() {
+        let dir = temp_dir("recent-packed");
+        let mut w = LogWriter::open(&dir).unwrap();
+        w.append(event(5_000, "a")).unwrap();
+        crate::retention::compress(&dir, 0).unwrap();
+        let mut w = LogWriter::open(&dir).unwrap();
+        assert_eq!(w.recent().answer(0, 9_000, "", 10), None);
+        assert_eq!(w.recent().logged(9_000), None);
+        // A late event is logged on the next day; the day before is still
+        // only in its file.
+        let next = timefmt::DAY_MS;
+        w.append(event(next + 1, "a")).unwrap();
+        assert_eq!(w.recent().answer(next - 1, next + 9, "", 10), None);
+        let kept = w.recent().answer(next, next + 9, "", 10).unwrap();
+        assert_eq!(kept.lines.len(), 1);
         fs::remove_dir_all(&dir).unwrap();
     }
 }

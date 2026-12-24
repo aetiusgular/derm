@@ -23,6 +23,7 @@ use crate::filter;
 use crate::lines::{self, Line};
 use crate::log::{self, LogWriter};
 use crate::protocol::{self, EsloggerState, ReadRequest, RegisterRequest, Status};
+use crate::recent::Answer;
 use crate::retention;
 use crate::timefmt;
 use crate::tree::{Attribution, TrackError, Tracker};
@@ -445,6 +446,12 @@ impl Shared {
             retention::KEEP_DAYS,
             retention::CAP_BYTES,
         );
+        let oldest = log::list_logs(&self.log_dir)
+            .ok()
+            .and_then(|files| files.first().map(|f| f.day));
+        if let Some(oldest) = oldest {
+            lock(&self.writer).deleted_before(oldest);
+        }
     }
 }
 
@@ -502,6 +509,20 @@ pub fn handle_register<R: BufRead, W: Write>(
     }
 }
 
+/// The events of an answer, then its closing line.
+fn write_answer<W: Write>(
+    writer: &mut W,
+    events: impl Iterator<Item = impl AsRef<str>>,
+    end: &str,
+) -> io::Result<()> {
+    let mut out = io::BufWriter::new(writer);
+    for ev in events {
+        out.write_all(ev.as_ref().as_bytes())?;
+    }
+    out.write_all(end.as_bytes())?;
+    out.flush()
+}
+
 /// Handles one read connection: one request.
 pub fn handle_read<R: BufRead, W: Write>(shared: &Shared, mut reader: R, mut writer: W) {
     let mut buf = Vec::new();
@@ -521,17 +542,49 @@ pub fn handle_read<R: BufRead, W: Write>(shared: &Shared, mut reader: R, mut wri
             until,
             chat_id,
             limit,
-        }) => match log::read_events(&shared.log_dir, since, until, &chat_id, limit) {
-            Err(_) => writer.write_all(protocol::reply_error("log unreadable").as_bytes()),
-            Ok(res) => (|| {
-                let mut out = io::BufWriter::new(&mut writer);
-                for ev in &res.events {
-                    out.write_all(protocol::reply_event(ev).as_bytes())?;
+            check,
+            logged,
+        }) => {
+            // Taken together, before any file is read: an event logged during
+            // that is asked for again.
+            let (now, kept) = if check {
+                (None, None)
+            } else {
+                let w = lock(&shared.writer);
+                let now = w.recent().logged(until);
+                let same = now.is_some() && now == logged;
+                let kept = if same {
+                    Some(Answer::nothing())
+                } else {
+                    w.recent().answer(since, until, &chat_id, limit)
+                };
+                (now, kept)
+            };
+            if let Some(kept) = kept {
+                write_answer(
+                    &mut writer,
+                    kept.lines.iter().map(|l| &**l),
+                    &protocol::reply_end_unchecked(kept.truncated, None, now.as_deref()),
+                )
+            } else {
+                match log::read_events(&shared.log_dir, since, until, &chat_id, limit) {
+                    Err(_) => writer.write_all(protocol::reply_error("log unreadable").as_bytes()),
+                    Ok(res) => write_answer(
+                        &mut writer,
+                        res.events.iter().map(protocol::reply_event),
+                        &if check {
+                            protocol::reply_end(res.truncated, res.chain_ok)
+                        } else {
+                            protocol::reply_end_unchecked(
+                                res.truncated,
+                                Some(res.chain_ok),
+                                now.as_deref(),
+                            )
+                        },
+                    ),
                 }
-                out.write_all(protocol::reply_end(res.truncated, res.chain_ok).as_bytes())?;
-                out.flush()
-            })(),
-        },
+            }
+        }
     };
     let _ = result.and_then(|()| writer.flush());
 }
@@ -1348,6 +1401,116 @@ mod tests {
         text.lines().map(str::to_owned).collect()
     }
 
+    /// derm-daemon's pump as its asks look from here: `Pump` and `pump_once`
+    /// in `crates/derm-daemon/src/collector/mod.rs`.
+    struct Taker {
+        check: bool,
+        cursor: i64,
+        seen: BTreeSet<String>,
+        got: Vec<String>,
+        logged: Option<String>,
+        bare: u32,
+    }
+
+    impl Taker {
+        fn new(check: bool, cursor: i64) -> Taker {
+            Taker {
+                check,
+                cursor,
+                seen: BTreeSet::new(),
+                got: Vec::new(),
+                logged: None,
+                bare: 0,
+            }
+        }
+
+        fn round(&mut self, shared: &Shared, now: i64) {
+            let since = self.cursor - 5_000;
+            let mut until = now;
+            let knows = self.logged.take();
+            for page in 0..20 {
+                let mut request = serde_json::json!(
+                    {"v": 1, "op": "events", "since": since, "until": until, "limit": 8});
+                if !self.check {
+                    request["check"] = false.into();
+                    request["logged"] = serde_json::json!(knows);
+                }
+                let mut lines = ask(shared, &request.to_string());
+                let end = end_line(&lines.pop().unwrap());
+                if page == 0 && end["truncated"] == false {
+                    self.logged = end["logged"].as_str().map(str::to_owned);
+                }
+                self.bare += u32::from(lines.is_empty());
+                let mut oldest = i64::MAX;
+                for line in lines {
+                    let ev: ActivityEvent = serde_json::from_str(&line).unwrap();
+                    oldest = oldest.min(ev.at);
+                    if self.seen.insert(ev.id) {
+                        self.cursor = self.cursor.max(ev.at);
+                        self.got.push(line);
+                    }
+                }
+                if end["truncated"] == false || oldest <= since || oldest >= until {
+                    break;
+                }
+                until = oldest;
+            }
+        }
+    }
+
+    /// The daemon's feed is the same from memory as it was from the files:
+    /// over many rounds with bursts, late events, midnights, a small memory,
+    /// and either side started again.
+    #[test]
+    fn the_daemon_gets_the_same_events_from_memory_as_from_the_files() {
+        for (round, max_bytes) in [3_000, 30_000, 16 << 20].into_iter().enumerate() {
+            let dir = temp_dir(&format!("daemon-same-{round}"));
+            let shared = Shared::open(&dir).unwrap();
+            let mut n = log::tests::Numbers(0xfeed + round as u64);
+            let mut now = 20_000 * timefmt::DAY_MS - 60_000;
+            let mut files = Taker::new(true, now);
+            let mut memory = Taker::new(false, now);
+            let mut logged = 0;
+            *lock(&shared.writer) = LogWriter::open_keeping(&dir, max_bytes).unwrap();
+            for _ in 0..120 {
+                now += 2_000;
+                match n.below(50) {
+                    0 => now += timefmt::DAY_MS / 2,
+                    1 => {
+                        *lock(&shared.writer) = LogWriter::open_keeping(&dir, max_bytes).unwrap();
+                    }
+                    2 => {
+                        let got = std::mem::take(&mut files.got);
+                        assert_eq!(std::mem::take(&mut memory.got), got);
+                        files = Taker::new(true, now);
+                        memory = Taker {
+                            bare: memory.bare,
+                            ..Taker::new(false, now)
+                        };
+                    }
+                    3 => shared.maintain(now),
+                    _ => {}
+                }
+                let count = [0, 0, 1, 3, 30][n.below(5) as usize];
+                for i in 0..count {
+                    let late = [0, 0, 1_500, 4_000, 9_000][n.below(5) as usize];
+                    let at = now - 2_000 + i * 60 - late;
+                    lock(&shared.writer)
+                        .append(log::tests::event(at, "c"))
+                        .unwrap();
+                    logged += 1;
+                }
+                files.round(&shared, now);
+                memory.round(&shared, now);
+                assert_eq!(memory.got.len(), files.got.len());
+                assert_eq!(memory.cursor, files.cursor);
+            }
+            assert_eq!(memory.got, files.got);
+            assert!(logged > 400 && memory.bare > 5, "{logged} {}", memory.bare);
+            fs::remove_dir_all(&dir).unwrap();
+        }
+    }
+
     fn followed_exec(second: u32) -> String {
         format!(
             r#"{{"time":"2025-10-09T12:00:{second:02}Z","process":{{"audit_token":{{"pid":7}},"ppid":1,"executable":{{"path":"/bin/zsh"}}}},"event":{{"exec":{{"target":{{"executable":{{"path":"/bin/ls"}}}},"args":["ls"]}}}}}}"#
@@ -1548,7 +1711,7 @@ mod tests {
         let program = script.clone();
         thread::spawn(move || supervise(&s, &program, &tx));
         let mut seen = serde_json::Value::Null;
-        for _ in 0..300 {
+        for _ in 0..120 {
             let v: serde_json::Value =
                 serde_json::from_str(&protocol::reply_status(&shared.status())).unwrap();
             if !v["esloggerError"].is_null() {

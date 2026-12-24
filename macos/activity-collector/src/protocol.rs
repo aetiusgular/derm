@@ -45,6 +45,11 @@ pub enum ReadRequest {
         /// Empty when the request named no chat: every chat.
         chat_id: String,
         limit: usize,
+        /// `"check":false` leaves the log's chain unchecked, so that the
+        /// newest events can come from memory.
+        check: bool,
+        /// The `logged` of an earlier answer to the same ask.
+        logged: Option<String>,
     },
     Status,
 }
@@ -179,11 +184,21 @@ pub fn parse_read(line: &[u8]) -> Result<ReadRequest, ProtoError> {
                     .filter(|n| (1..=MAX_EVENTS_LIMIT).contains(n))
                     .ok_or("bad limit")?,
             };
+            let check = match map.get("check") {
+                None | Some(Value::Null) => true,
+                Some(v) => v.as_bool().ok_or("bad check")?,
+            };
+            let logged = match map.get("logged") {
+                None | Some(Value::Null) => None,
+                Some(v) => Some(v.as_str().ok_or("bad logged")?.to_owned()),
+            };
             Ok(ReadRequest::Events {
                 since,
                 until,
                 chat_id,
                 limit,
+                check,
+                logged,
             })
         }
         "status" => Ok(ReadRequest::Status),
@@ -208,6 +223,21 @@ pub fn reply_event(event: &ActivityEvent) -> String {
     let mut s = serde_json::to_string(event).unwrap_or_default();
     s.push('\n');
     s
+}
+
+/// The closing line of an answer to an ask with `"check":false`:
+/// `chainOk` is null when no file was read, and `logged` when the ask ended
+/// before the newest event.
+pub fn reply_end_unchecked(
+    truncated: bool,
+    chain_ok: Option<bool>,
+    logged: Option<&str>,
+) -> String {
+    let chain_ok = chain_ok.map_or_else(|| "null".to_owned(), |ok| ok.to_string());
+    let logged = serde_json::to_string(&logged).unwrap_or_else(|_| "null".to_owned());
+    format!(
+        "{{\"end\":true,\"truncated\":{truncated},\"chainOk\":{chain_ok},\"logged\":{logged}}}\n"
+    )
 }
 
 /// The closing line of an `events` answer.
@@ -305,7 +335,9 @@ mod tests {
                 since: 1_760_000_000_000,
                 until: 1_760_086_400_000,
                 chat_id: "chat-1".into(),
-                limit: 2000
+                limit: 2000,
+                check: true,
+                logged: None
             })
         );
         assert_eq!(read(r#"{"v":1,"op":"status"}"#), Ok(ReadRequest::Status));
@@ -404,6 +436,14 @@ mod tests {
                 r#"{"v":1,"op":"events","since":1,"until":2,"chatId":"a b"}"#,
                 "bad chatId",
             ),
+            (
+                r#"{"v":1,"op":"events","since":1,"until":2,"check":0}"#,
+                "bad check",
+            ),
+            (
+                r#"{"v":1,"op":"events","since":1,"until":2,"logged":7}"#,
+                "bad logged",
+            ),
         ] {
             assert_eq!(read(line).err(), Some(err), "{line}");
         }
@@ -413,7 +453,20 @@ mod tests {
                 since: 1,
                 until: 2,
                 chat_id: String::new(),
-                limit: MAX_EVENTS_LIMIT
+                limit: MAX_EVENTS_LIMIT,
+                check: true,
+                logged: None
+            })
+        );
+        assert_eq!(
+            read(r#"{"v":1,"op":"events","since":1,"until":2,"check":false,"logged":"7-1"}"#),
+            Ok(ReadRequest::Events {
+                since: 1,
+                until: 2,
+                chat_id: String::new(),
+                limit: MAX_EVENTS_LIMIT,
+                check: false,
+                logged: Some("7-1".into())
             })
         );
     }

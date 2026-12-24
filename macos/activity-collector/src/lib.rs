@@ -11,6 +11,7 @@ pub mod filter;
 pub mod lines;
 pub mod log;
 pub mod protocol;
+pub mod recent;
 pub mod replay;
 pub mod retention;
 pub mod seq;
