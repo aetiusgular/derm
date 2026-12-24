@@ -65,10 +65,11 @@ fn safe(value: &str) -> bool {
 
 /// A TOML file's document: `Ok(None)` when the file is absent, `Err` when
 /// it cannot be read whole.
-fn doc_of(path: &Path) -> Result<Option<toml_edit::DocumentMut>, String> {
+pub(super) fn doc_of(path: &Path) -> Result<Option<toml_edit::DocumentMut>, String> {
     let text = match std::fs::metadata(path) {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(e) => return Err(format!("{} could not be read ({e})", path.display())),
+        Ok(m) if !m.is_file() => return Err(format!("{} is not a regular file", path.display())),
         Ok(m) if m.len() > 1 << 20 => {
             return Err(format!(
                 "{} is over 1 MiB, so derm did not read it",

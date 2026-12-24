@@ -47,7 +47,7 @@ Claude Code reads `CLAUDE.md`, `.claude/CLAUDE.md` and `CLAUDE.local.md` from ev
 | `lib/stubMcp.mjs` | A stdio MCP server with two tools |
 | `codex-mock/` | A fake model for a third Codex home on the Mac, below |
 | `checks/dermClaude.mjs` | tk lane F. `derm-claude-gate`: the derm Claude Code plugin loaded by `--plugin-dir`: deny, ask through a fake derm daemon, input and output redaction, the daemon's records. `derm-claude-failure`: Claude Code's `onFailure: "block"` on a crashing and a hanging PreToolUse hook. `derm-claude-bypass`: whether a hook's ask still prompts under `bypassPermissions` (skipped as root) |
-| `checks/dermCodex.mjs` | tk lane F. `derm-codex-gate`: the derm Codex plugin installed with `codex plugin marketplace add` and `codex plugin add`, hooks trusted by hash in the temp config, then `codex exec`: deny, ask through a fake derm daemon, output and MCP input redaction |
+| `checks/dermCodex.mjs` | tk lane F. `derm-codex-gate`: the derm Codex plugin installed with `codex plugin marketplace add` and `codex plugin add`, hooks trusted by hash in the temp config, then `codex exec`: deny, ask through a fake derm daemon, output and MCP input redaction. `derm-codex-failure`: what Codex does with a call when derm's PreToolUse hook is killed, exits 1, cannot start or runs out of time, and when the plugin changed since it was trusted: blocked from 0.173.0 on (`onFailure: "block"`), run before |
 
 The derm checks import the fake daemon from `packages/derm-claude-plugin/src/testing/fakeDaemon.ts`, so they need Node 22.18 or later (type stripping). The edit-adapter, computer-use and OTel checks are the fork's (MonoCode) and stay as they were copied: the edit-adapter checks need the fork's binary and are skipped here.
 

@@ -14,6 +14,7 @@
 //! passes none of `HOME`, `PATH` or `XDG_*` (`keep()`; contracts/projects.md
 //! section 2.3).
 
+use super::codex_gate::{codex_gate_args, codex_hook_lines};
 use super::landlock::{makes_ptys, project_spec, setup, ProjectPaths, Spec};
 use crate::project::ProjectId;
 use derm_core::project::layout;
@@ -403,6 +404,11 @@ pub(crate) const PI_PACKAGE: &str = "/usr/local/lib/derm/derm-pi";
 /// Node's module compile cache off (`NODE_DISABLE_COMPILE_CACHE`, Node 22's
 /// `module.enableCompileCache` docs; run on 22.23.5).
 const NODE_CACHE_OFF: (&str, &str) = ("NODE_DISABLE_COMPILE_CACHE", "1");
+/// Node looks for a module that is in no folder above the file that asks for
+/// it in the home too (`$HOME/.node_modules`), and an account chat's home is
+/// the project's. With this word it does not (Node 22.19, 24, 25 and 26, run).
+/// It is for Pi's own node: `mount::tool_command` takes it from a command's.
+pub(crate) const NODE_HOME_OFF: (&str, &str) = ("NODE_OPTIONS", "--no-global-search-paths");
 
 /// F4R-4 (P fix 4's review): ws's two optional native helpers, which Pi
 /// 1.6.0's bundle asks for through `createRequire` only when these are unset
@@ -412,12 +418,6 @@ const NODE_CACHE_OFF: (&str, &str) = ("NODE_DISABLE_COMPILE_CACHE", "1");
 /// module a chat puts in the project home's `.node_modules` during a chat
 /// never loads into Pi when a provider that uses ws loads later.
 const WS_OFF: [(&str, &str); 2] = [("WS_NO_BUFFER_UTIL", "1"), ("WS_NO_UTF_8_VALIDATE", "1")];
-
-/// Codex's key for a hook from its session flags (`-c`): the synthetic
-/// layer path (Codex 0.167.2 `hooks/src/engine/discovery.rs:472`, resolved
-/// against `/` by `utils/absolute-path/src/lib.rs:46-57`) and the event,
-/// group and handler (`hooks/src/lib.rs:125-135`).
-const CODEX_FLAGS_KEY: &str = "/<session-flags>/config.toml";
 
 /// How derm's gate reaches an agent account's chat (request PA-2): words
 /// for the harness's command line, variables for it, and whether the gate
@@ -659,6 +659,7 @@ fn harness_gate_only(
                 env: vec![
                     ("JITI_FS_CACHE".into(), "false".into()),
                     (NODE_CACHE_OFF.0.into(), NODE_CACHE_OFF.1.into()),
+                    (NODE_HOME_OFF.0.into(), NODE_HOME_OFF.1.into()),
                     (WS_OFF[0].0.into(), WS_OFF[0].1.into()),
                     (WS_OFF[1].0.into(), WS_OFF[1].1.into()),
                 ],
@@ -670,6 +671,7 @@ fn harness_gate_only(
                 how: "none",
                 env: vec![
                     (NODE_CACHE_OFF.0.into(), NODE_CACHE_OFF.1.into()),
+                    (NODE_HOME_OFF.0.into(), NODE_HOME_OFF.1.into()),
                     (WS_OFF[0].0.into(), WS_OFF[0].1.into()),
                     (WS_OFF[1].0.into(), WS_OFF[1].1.into()),
                 ],
@@ -683,117 +685,6 @@ fn harness_gate_only(
             ..Gate::default()
         },
     }
-}
-
-/// derm's two Codex hooks and their trust, as one `-c hooks=...` pair, and
-/// `features.hooks` on (default on in 0.167.2, `features/src/lib.rs:1469-
-/// 1473`; a project home's own `config.toml` could turn it off). Codex
-/// loads hooks from every config layer, its session flags too
-/// (`discovery.rs:156-215`, `load_toml_hooks_from_layer` at 433-451), and
-/// reads hook state from the user layer and the session flags, the later
-/// winning field by field (`config_rules.rs:15-68`), so `enabled = true` and
-/// derm's `trusted_hash` here outrank anything the project home's
-/// `config.toml` says for these keys. A `-c` path is split on `.`
-/// (`config/src/overrides.rs:22`), so the state goes in as one value. The
-/// hash is Codex's own: SHA-256 of the key-sorted JSON of `{event_name,
-/// matcher, hooks: [the normalized handler]}` (`discovery.rs:972-990`,
-/// `config/src/fingerprint.rs:54-66`; the same formula as derm's Codex
-/// plugin contract check, `tests/cli-contract/checks/dermCodex.mjs`, run at
-/// 0.163.0). `None` when `derm` is not a plain absolute path.
-pub(crate) fn codex_gate_args(derm: &str, bridge: Option<&str>) -> Option<Vec<String>> {
-    let events = codex_hook_lines(derm, bridge.map(|b| ["--bridge", b]))?;
-    let mut hooks = toml_edit::InlineTable::new();
-    let mut state = toml_edit::InlineTable::new();
-    for (event, label, command, timeout) in events.iter() {
-        let event: &str = event;
-        let mut handler = toml_edit::InlineTable::new();
-        handler.insert("type", "command".into());
-        handler.insert("command", command.as_str().into());
-        handler.insert("timeout", i64::try_from(*timeout).ok()?.into());
-        let mut handlers = toml_edit::Array::new();
-        handlers.push(handler);
-        let mut group = toml_edit::InlineTable::new();
-        group.insert("matcher", "*".into());
-        group.insert("hooks", toml_edit::Value::Array(handlers));
-        let mut groups = toml_edit::Array::new();
-        groups.push(group);
-        hooks.insert(event, toml_edit::Value::Array(groups));
-        let mut st = toml_edit::InlineTable::new();
-        st.insert("enabled", true.into());
-        st.insert(
-            "trusted_hash",
-            codex_hook_hash(label, "*", command, *timeout).into(),
-        );
-        state.insert(
-            format!("{CODEX_FLAGS_KEY}:{label}:0:0"),
-            toml_edit::Value::InlineTable(st),
-        );
-    }
-    hooks.insert("state", toml_edit::Value::InlineTable(state));
-    Some(vec![
-        "-c".into(),
-        format!(
-            "hooks={}",
-            toml_edit::Value::InlineTable(hooks).to_string().trim()
-        ),
-        "-c".into(),
-        "features.hooks=true".into(),
-        // SBT-4 (S box test, high; lane PG): Codex 0.167.2's own sandbox is
-        // bubblewrap with no fallback (`linux-sandbox/src/linux_run_main.rs:
-        // 263-266`), and no bubblewrap runs inside an account chat's
-        // Landlock domain (a mount there is refused, kernel docs; "bwrap:
-        // setting up uid map: Permission denied" on the box, every command
-        // failed). Off, as under srt (case 195): the chat's domain and
-        // derm's mount layer are its sandbox.
-        "-c".into(),
-        crate::run::plan::CODEX_SANDBOX_OFF.into(),
-    ])
-}
-
-/// An event of derm's Codex gate: its name, its label in a trust key, the
-/// command line and the timeout.
-type CodexHook = (&'static str, &'static str, String, u64);
-
-/// derm's two Codex hooks, each naming its chat with `named`, a flag and a
-/// path. `None` when a path is not a plain absolute one.
-fn codex_hook_lines(derm: &str, named: Option<[&str; 2]>) -> Option<[CodexHook; 2]> {
-    let plain = |p: &str| {
-        p.starts_with('/')
-            && !p.chars().any(|c| {
-                c.is_control()
-                    || matches!(c, '\'' | '"' | '\\' | '$' | '`' | '\u{2018}' | '\u{2019}')
-            })
-    };
-    if !plain(derm) || !named.is_none_or(|[_, path]| plain(path)) {
-        return None;
-    }
-    let named = named.map_or_else(String::new, |[flag, path]| format!(" {flag} '{path}'"));
-    // A derm that does not start would exit 127, which Codex reads as a
-    // non-blocking error and lets the call through. Codex blocks on exit 2
-    // only with a reason on stderr; exit 2 with an empty stderr is a failed
-    // hook and the call runs (`hooks/src/events/pre_tool_use.rs:268-283`,
-    // security review PI-S2). So any exit but 0 and 2 prints a reason and
-    // exits 2. derm's own exit 2 is its decision, with the reason already on
-    // stderr (`hook::fail_closed`, `claude_format::codex::block_pre`, the
-    // usage line in `main.rs`), and passes as it is: the fallback said "no
-    // decision" under every real deny (BT2-4, P box test 2). Codex runs the
-    // line with its turn's shell and `-c` (`core/src/session/mod.rs:5805-5813`,
-    // `derive_exec_args("", false)`), the passwd shell when it is one Codex
-    // knows, else bash or zsh (`shell-command/src/shell_detect.rs:61-65,
-    // 363-383`; an account's is `/usr/sbin/nologin`, so bash), and with
-    // `$SHELL -lc` only when no turn shell is set
-    // (`hooks/src/engine/command_runner.rs:444-460`); so the line is plain
-    // POSIX (review F5R-3). A hook killed with bash itself (SIGINT to the shell)
-    // still has no status and fails open, which is why `expected` stays
-    // false.
-    let pre = format!(
-        "'{derm}' hook codex pre{named}; s=$?; [ \"$s\" -eq 0 ] || [ \"$s\" -eq 2 ] || {{ echo 'derm gate: no decision, blocked' >&2; s=2; }}; exit \"$s\""
-    );
-    let post = format!("'{derm}' hook codex post{named}");
-    Some([
-        ("PreToolUse", "pre_tool_use", pre, 120),
-        ("PostToolUse", "post_tool_use", post, 30),
-    ])
 }
 
 /// G4: the text of Codex's `requirements.toml` for an account's chats that a
@@ -850,42 +741,42 @@ pub(crate) fn tool_shell_route(harness: &str) -> bool {
 /// program that takes one command string: Claude Code 2.1.322 spawns a
 /// stdio MCP server as the prefix whole, P2B-2, and runs a Bash command or
 /// hook as `'<prefix>' '<command>'` when the prefix has no " -", `Gwe`),
-/// Codex's `PATH` with `dir` first. Applied over [`project_env`]'s.
+/// Codex's `bash` first on `PATH`. For each of them `PATH` is `dir` and the
+/// links to root's programs beside it (`mount::link_programs`), and none of
+/// root's folders: what the harness itself starts by name goes through
+/// derm's entry too, and a name with no link is not found. An entry gives
+/// what it starts root's folders back (`mount::roots_path`). Applied over
+/// [`project_env`]'s.
 pub(crate) fn tool_shell_env(harness: &str, dir: &str, env: &mut Vec<(String, String)>) {
-    match harness {
-        "claude-code" => {
-            // 0.2.1, review round 1, H-1 (research section 11, fix (iii)):
-            // Claude Code 2.1.322 runs its shell snapshot (`bash -c -l`,
-            // which sources `HOME/.bashrc` and the login profile), its env
-            // probe (`bash -c env`) and each command's outer shell as its own
-            // children, outside the prefix, with `CLAUDE_CODE_SHELL`, else
-            // `SHELL`, as the shell (offsets 296558667, 296560574,
-            // 291100714). Both name the tool shell's `bash` entry
-            // (`mount::Role::Shell`: the tool domain, then `/bin/bash` with
-            // the same words; run with strace), so a start-up file the chat
-            // wrote runs where the store is hidden.
-            let shell = format!("{dir}/bash");
-            env.retain(|(k, _)| {
-                !matches!(
-                    k.as_str(),
-                    "CLAUDE_CODE_SHELL_PREFIX" | "SHELL" | "CLAUDE_CODE_SHELL"
-                )
-            });
-            env.push((
-                "CLAUDE_CODE_SHELL_PREFIX".into(),
-                format!("{dir}/{}", crate::run::mount::PREFIX),
-            ));
-            env.push(("SHELL".into(), shell.clone()));
-            env.push(("CLAUDE_CODE_SHELL".into(), shell));
-        }
-        "codex" => {
-            for (k, v) in env.iter_mut() {
-                if k == "PATH" {
-                    *v = format!("{dir}:{v}");
-                }
-            }
-        }
-        _ => {}
+    if tool_shell_route(harness) {
+        env.retain(|(k, _)| k != "PATH");
+        let names = crate::run::mount::names_beside(dir);
+        env.push(("PATH".into(), format!("{dir}:{names}")));
+    }
+    if harness == "claude-code" {
+        // 0.2.1, review round 1, H-1 (research section 11, fix (iii)):
+        // Claude Code 2.1.322 runs its shell snapshot (`bash -c -l`,
+        // which sources `HOME/.bashrc` and the login profile), its env
+        // probe (`bash -c env`) and each command's outer shell as its own
+        // children, outside the prefix, with `CLAUDE_CODE_SHELL`, else
+        // `SHELL`, as the shell (offsets 296558667, 296560574,
+        // 291100714). Both name the tool shell's `bash` entry
+        // (`mount::Role::Shell`: the tool domain, then `/bin/bash` with
+        // the same words; run with strace), so a start-up file the chat
+        // wrote runs where the store is hidden.
+        let shell = format!("{dir}/bash");
+        env.retain(|(k, _)| {
+            !matches!(
+                k.as_str(),
+                "CLAUDE_CODE_SHELL_PREFIX" | "SHELL" | "CLAUDE_CODE_SHELL"
+            )
+        });
+        env.push((
+            "CLAUDE_CODE_SHELL_PREFIX".into(),
+            format!("{dir}/{}", crate::run::mount::PREFIX),
+        ));
+        env.push(("SHELL".into(), shell.clone()));
+        env.push(("CLAUDE_CODE_SHELL".into(), shell));
     }
 }
 
@@ -923,29 +814,6 @@ pub(crate) fn hook_shell_env(dir: &str, env: &mut Vec<(String, String)>) {
         "SHELL".into(),
         format!("{dir}/{}", crate::run::mount::HOOK_SHELL),
     ));
-}
-
-/// Codex 0.167.2's trust hash for one command hook (`hook_hash`,
-/// `discovery.rs:972-990`): `commandWindows` and `statusMessage` are `None`
-/// and left out by TOML, `async` is false, the timeout as normalized.
-pub(crate) fn codex_hook_hash(
-    event_label: &str,
-    matcher: &str,
-    command: &str,
-    timeout: u64,
-) -> String {
-    use sha2::{Digest, Sha256};
-    // serde_json's map is ordered by key (no `preserve_order` feature), as
-    // Codex's `sort_all_objects` makes it.
-    let identity = serde_json::json!({
-        "event_name": event_label,
-        "matcher": matcher,
-        "hooks": [{"type": "command", "command": command, "timeout": timeout, "async": false}],
-    });
-    let bytes = serde_json::to_vec(&identity).unwrap_or_default();
-    let hash = Sha256::digest(&bytes);
-    let hex: String = hash.iter().map(|b| format!("{b:02x}")).collect();
-    format!("sha256:{hex}")
 }
 
 /// `PI_PACKAGE` when it is derm's Pi package and only root can change it:
@@ -1001,6 +869,7 @@ pub(crate) fn pi_package(dir: &str) -> Result<String, String> {
 
 #[cfg(test)]
 mod tests {
+    use super::super::codex_gate::codex_hook_hash;
     use super::*;
 
     const ACCOUNT: &str = "/var/lib/derm/agents/max";
@@ -1645,6 +1514,8 @@ mod tests {
         );
         let args = codex_gate_args("/usr/local/bin/derm", None).unwrap();
         assert_eq!(args[0], "-c");
+        use crate::run::user::codex_gate::on_line;
+        assert!(on_line(&args) && !on_line(&["-c".into(), "hooks={}".into()]));
         // Lane PG (SBT-4): Codex's own sandbox off after the hooks.
         assert_eq!(
             args[2..],
@@ -1834,6 +1705,10 @@ mod tests {
             vec![
                 ("JITI_FS_CACHE".to_string(), "false".to_string()),
                 ("NODE_DISABLE_COMPILE_CACHE".to_string(), "1".to_string()),
+                (
+                    "NODE_OPTIONS".to_string(),
+                    "--no-global-search-paths".to_string()
+                ),
                 // F4R-4 (red first): ws's optional native helpers off.
                 ("WS_NO_BUFFER_UTIL".to_string(), "1".to_string()),
                 ("WS_NO_UTF_8_VALIDATE".to_string(), "1".to_string())
@@ -1864,6 +1739,22 @@ mod tests {
         let other = harness_gate("gemini", d, None, None);
         assert!(!other.expected && other.args.is_empty());
         assert_eq!(harness_gate("claude-code", d, None, None).how, "settings");
+    }
+
+    /// Node looks for a module that is nowhere above the file that asks for it
+    /// in the home as well, and an account chat's home is the project's. Pi's
+    /// node is told not to, with derm's package or without it.
+    #[test]
+    fn an_accounts_pi_looks_for_no_module_in_the_home() {
+        for package in [Some(PI_PACKAGE), None] {
+            let env = harness_gate("pi", "/usr/local/bin/derm", package, None).env;
+            let node = env.iter().find(|(k, _)| k == "NODE_OPTIONS");
+            assert_eq!(
+                node.map(|(_, v)| v.as_str()),
+                Some("--no-global-search-paths"),
+                "{env:?}"
+            );
+        }
     }
 
     #[test]
@@ -1954,16 +1845,27 @@ mod tests {
             cc.contains(&("CLAUDE_CODE_SHELL_PREFIX".into(), format!("{dir}/prefix"))),
             "{cc:?}"
         );
-        let mut cx = project_env(&chat(&id, &f, "codex"));
-        tool_shell_env("codex", dir, &mut cx);
-        assert!(
-            cx.contains(&("PATH".into(), format!("{dir}:{PATH}"))),
-            "{cx:?}"
-        );
+        // Each one's `PATH` is derm's two folders, `bash` first, and none of
+        // root's: what a harness starts by name goes through derm too.
+        let names = "/var/lib/derm/agents/max/projects/.derm-names";
+        for h in ["claude-code", "codex", "pi"] {
+            let mut e = project_env(&chat(&id, &f, h));
+            tool_shell_env(h, dir, &mut e);
+            let paths: Vec<_> = e.iter().filter(|(k, _)| k == "PATH").collect();
+            assert_eq!(paths, [&("PATH".into(), format!("{dir}:{names}"))], "{h}");
+        }
         let before = project_env(&chat(&id, &f, "pi"));
         let mut pi = before.clone();
         tool_shell_env("pi", dir, &mut pi);
-        assert_eq!(pi, before);
+        let rest = |e: &[(String, String)]| {
+            let e = e.iter().filter(|(k, _)| k != "PATH");
+            e.cloned().collect::<Vec<_>>()
+        };
+        assert_eq!(rest(&pi), rest(&before));
+        // One with no tool shell keeps root's folders.
+        let mut other = before.clone();
+        tool_shell_env("gemini", dir, &mut other);
+        assert_eq!(other, before);
         assert!(
             tool_shell_route("claude-code") && tool_shell_route("codex") && tool_shell_route("pi")
         );

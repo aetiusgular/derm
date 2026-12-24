@@ -40,7 +40,7 @@ What differs in omp:
 
 ## What it runs
 
-Pi shows that a package has extensions, not what they do, so here is all of it. The three files register handlers when Pi loads them and do nothing else until an event arrives: no file read, no timer, no network (rules case 46).
+Pi shows that a package has extensions, not what they do, so here is all of it. The three files register handlers when Pi loads them and do nothing else until an event arrives: no file read, no timer, no network (rules case 46). A fourth, `extensions/hold.ts`, is not in the package's list: `derm run pi` names it (below).
 
 | File | Pi event | What it does |
 |---|---|---|
@@ -55,6 +55,15 @@ Pi shows that a package has extensions, not what they do, so here is all of it. 
 Pi runs every extension's `tool_call` handler in load order on one event, and a handler that runs after derm's can change the call's input after derm allowed it (Pi 1.4.0 `docs/extensions.md`, "Events and concurrency"); no handler can run after all others. The order is by rank, not the `[Extensions]` line Pi prints (`core/package-manager.js:55-70`): a trusted project's own files, then `~/.pi/agent/extensions/` (where Orca puts its three), then packages in the order `settings.json` lists them, then Pi's built-ins. So Orca's extensions run before the gate, and the gate judges what they leave; the card shows the input "as it will run". What can run after the gate is a package listed after derm-pi, or a built-in. So when the gate allows a call it freezes the input, and when it asks, it freezes the input before the card, so the text you read is the text a yes runs (fix pass 1's review, FP1-S6; with the freeze off, a yes for text that changed while you read is refused). A later extension that tries to change it throws, and Pi fails the call with that error instead of running input derm never saw ("Cannot assign to read only property", run on Pi 1.4.0 and omp 18.13.3). An extension that only reads the input, as Orca's status extension does, is unaffected. `"pi": {"freezeInput": false}` in `~/.derm/settings.json` turns this off (`DERM_PI_FREEZE_INPUT` is gone), for a tool that changes its own arguments while it runs (none of Pi's built-ins does).
 
 Not covered: in omp, a later extension can also return `{ input }`, which replaces the arguments without touching the frozen object (omp's documented rewrite). Only the extensions you install can do that.
+
+## In a project that names packages or extensions
+
+A project that you trust can name packages and extensions in its `.pi/settings.json`, and Pi goes by them over yours: they can leave this package's gate out. `derm run pi` keeps it in. It names a file of this package on Pi's line (`-e`), which Pi loads whatever a project says, and before every other extension (run with Pi 1.6.0 and 1.11.0):
+
+- **`extensions/hold.ts`** in most projects. It judges only in a session whose project names packages or extensions, or whose `.pi/settings.json` cannot be read, which the chat may come to by `/new`, `/reload` or `/resume`. In every other session it stands back, and the gate runs in its own place, as above. Where both are in a session, a call is asked about twice until you start the chat again.
+- **`extensions/gate.ts`** itself where the project already names some when the chat starts, with `extensions/emitter.ts`. The gate then runs before your own extensions, so one of those that changes a call's input cannot: it gets the error above. derm says so at the start.
+
+Under a plain `pi` the project has its say: `derm status` and `derm doctor pi`, run in its folder, say so. An extension that a project brings is code that runs inside Pi, and can do there what Pi can, derm's gate or not.
 
 ## The policy file
 

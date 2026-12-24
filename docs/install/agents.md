@@ -25,7 +25,7 @@ GitHub makes the source archive from the tag on request: it is not in `SHA256SUM
 | Agent | Install | Fails open? |
 |---|---|---|
 | Claude Code | `claude plugin marketplace add 'aetiusgular/derm#v<version>'`, then `claude plugin install derm@derm` (from a folder: `claude plugin marketplace add "$PWD"`) | No: `onFailure: "block"` |
-| Codex | `codex plugin marketplace add aetiusgular/derm --ref v<version>`, then `codex plugin add derm@derm`, then trust both hooks in `/hooks` (from a folder: `codex plugin marketplace add "$PWD"`) | Yes: Codex lets a call through when its hook process dies |
+| Codex | `codex plugin marketplace add aetiusgular/derm --ref v<version>`, then `codex plugin add derm@derm`, then trust both hooks in `/hooks` (from a folder: `codex plugin marketplace add "$PWD"`). After every update of the plugin start `codex` once and choose "Trust all and continue" | From Codex 0.173.0 no: `onFailure: "block"`. Before that, and with the plugin of derm 0.2.1 and earlier, yes: Codex lets a call through when its hook process dies. `derm doctor codex` says which holds |
 | Pi | `pi install "$PWD/packages/derm-pi"` (Pi cannot install a subfolder of a git source) | No: Pi blocks on a handler error |
 | oh-my-pi | `omp install "$PWD/packages/derm-pi"` | No |
 | OpenCode | add `"file://$PWD/packages/derm-opencode-plugin"` to `plugin` in `~/.config/opencode/opencode.json` (see `opencode.fragment.json`) | No |
@@ -120,7 +120,7 @@ The setting is read from that file and nowhere else. It is off when the file is 
 - **A tool call that names `~/.derm` asks**, so one that names your policy file there does too. In a chat whose folder is `~/.derm`, every call your rules allow asks. If `~/.derm/policy.json` is a link, most paths to the file it leads to ask as well, but not all: keep it a plain file. This checks what a call says, not what a program does once it runs.
 - **None of this protects you from a project you trust.** It can run commands as you through hooks of its own. `claude -p` does not ask whether you trust a folder: running it in one you have not checked is unsafe.
 - **Crush:** if you set `XDG_CONFIG_HOME` or `XDG_DATA_HOME` yourself, some of its MCP calls now ask.
-- **The plugins for Codex, Gemini CLI, Pi, oh-my-pi, OpenCode, Kilo Code, OpenClaw, Amp and Cline run only an installed derm**: `~/.local/bin`, Homebrew's folder, `/usr/local/bin` or `/usr/bin`. A derm kept elsewhere (`~/.cargo/bin`, a checkout) no longer serves them, also under `derm run`, which warns.
+- **The plugins for Codex, Gemini CLI, Pi, oh-my-pi, OpenCode, Kilo Code, OpenClaw, Amp and Cline run only an installed derm**: `~/.local/bin`, Homebrew's folder, `/usr/local/bin` or `/usr/bin`. A derm kept elsewhere (`~/.cargo/bin`, a checkout) no longer serves them, also under `derm run`, which warns. In Codex, `derm run` has the gate run by the derm that you start.
 - **`HOME` must be your account's home folder** for `derm run`, `acp`, `connect`, `init` and `setup`. They stop and say so when it is not.
 
 ## Files that run later

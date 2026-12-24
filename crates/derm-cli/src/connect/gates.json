@@ -104,7 +104,7 @@
             "codex plugin marketplace add aetiusgular/derm --ref v{version}",
             "codex plugin add derm@derm"
           ],
-          "note": "Then trust both hooks in /hooks: Codex skips an untrusted plugin hook without a word (case 70). Codex lets a call through when its hook process dies.",
+          "note": "Then trust both hooks in /hooks: Codex skips an untrusted plugin hook without a word (case 70). Codex 0.173.0 and later block a call when the hook process dies (onFailure: block); earlier versions let it through.",
           "fromFolder": {
             "marketplaceFile": ".agents/plugins/marketplace.json",
             "commands": [
@@ -355,7 +355,7 @@
       "agent": "openclaude",
       "name": "OpenClaude",
       "package": "derm",
-      "command": "{derm} hook openclaude pre",
+      "command": "{derm} hook openclaude pre # {gatename}",
       "source": "packages/derm-hooks-claude-compat/src/registration.ts at wip/L-hooks-claude 12d2c86; command from wave 5b lane 5bF (contracts/hook-dialects.md 9.1)",
       "markers": ["/derm hook openclaude ", "derm-hook.mjs"],
       "installedIf": ["~/.openclaude"],
@@ -388,7 +388,7 @@
           "homeEnv": "QWEN_HOME",
           "format": "json",
           "array": ["hooks", "PreToolUse"],
-          "entry": {"matcher": "", "hooks": [{"type": "command", "command": "{command}", "name": "derm", "timeout": 120}]}
+          "entry": {"matcher": "", "hooks": [{"type": "command", "command": "{command}", "name": "{gatename}", "timeout": 120}]}
         }
       ],
       "notes": ["No fail-closed switch.", "disableAllHooks, --safe-mode and --bare run no hook at all."]
@@ -423,7 +423,7 @@
       "agent": "command-code",
       "name": "Command Code",
       "package": "derm",
-      "command": "{derm} hook command-code pre",
+      "command": "{derm} hook command-code pre # {gatename}",
       "source": "packages/derm-hooks-claude-compat/src/registration.ts at wip/L-hooks-claude 12d2c86; command from wave 5b lane 5bF (contracts/hook-dialects.md 9.1)",
       "markers": ["/derm hook command-code ", "derm-hook.mjs"],
       "installedIf": ["~/.commandcode"],

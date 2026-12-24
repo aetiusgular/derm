@@ -54,6 +54,10 @@ pub(crate) mod anchor;
 pub(crate) mod bridge;
 #[cfg(target_os = "linux")]
 pub(crate) mod chat;
+/// derm's gate words on Codex's line.
+#[cfg(unix)]
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+pub(crate) mod codex_gate;
 /// N-1 (d), review condition C-4: a project's own `.codex/config.toml`
 /// that reaches an account Codex chat's own domain stops its start.
 #[cfg(target_os = "linux")]
@@ -71,6 +75,10 @@ pub(crate) mod landlock;
 /// its tests call it, so the `allow` is for the other systems alone.
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 pub(crate) mod macos;
+/// The code that root's Pi settings name is root's alone. Linux, where a
+/// chat on an agent account starts.
+#[cfg(target_os = "linux")]
+pub(crate) mod pi_code;
 /// The high finding of the lane 4 review (G3): a caller's own Pi extension.
 #[cfg(target_os = "linux")]
 mod pi_words;

@@ -188,6 +188,7 @@ fn really(ctx: &Ctx, mut d: Decision, changes: bool, input: Option<&Value>) -> D
 
 /// The policy against one tool call the agent asks about.
 pub fn permission(ctx: &Ctx, info: &ToolInfo) -> Verdict {
+    let _call = super::work::call();
     let named = info.name.as_deref().is_some_and(|n| !n.trim().is_empty());
     let (tool, shell) = match &info.name {
         Some(n) if named => {
@@ -292,6 +293,7 @@ pub struct ClientCall {
 /// content. A deny is refused, an ask is the approver's, and an allow goes
 /// to the client, which writes or not.
 pub fn client_write(ctx: &Ctx, params: &Value) -> ClientCall {
+    let _call = super::work::call();
     let path = params.get("path").and_then(Value::as_str).unwrap_or("");
     if let Some(why) = client_store("write", params) {
         return store_refused(path, why);
@@ -303,6 +305,7 @@ pub fn client_write(ctx: &Ctx, params: &Value) -> ClientCall {
 /// `fs/read_text_file`: the policy's `read` rule over the path (security
 /// review L2: a read the agent could not make itself is still one).
 pub fn client_read(ctx: &Ctx, params: &Value) -> ClientCall {
+    let _call = super::work::call();
     let path = params.get("path").and_then(Value::as_str).unwrap_or("");
     if let Some(why) = client_store("read", params) {
         return store_refused(path, why);

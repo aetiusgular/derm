@@ -25,10 +25,11 @@ function sortKeys(v) {
 /**
  * Codex's trust entries for every handler of a plugin's hooks.json, as
  * tests/cli-contract/checks/dermCodex.mjs writes them (Codex 0.163.0 to
- * 0.169.0: hooks/src/engine/discovery.rs, config/src/fingerprint.rs). A test
- * holds the two equal.
+ * 0.180.0: hooks/src/engine/discovery.rs, config/src/fingerprint.rs). From
+ * 0.173.0 Codex reads `onFailure`, and it counts in the hash; for a version
+ * before that say `onFailure: false`. A test holds the two equal.
  */
-export function trustToml(hooksJson, keySource = "derm@derm") {
+export function trustToml(hooksJson, keySource = "derm@derm", { onFailure = true } = {}) {
   const labels = { PreToolUse: "pre_tool_use", PostToolUse: "post_tool_use" };
   const lines = [];
   for (const [event, groups] of Object.entries(hooksJson.hooks)) {
@@ -36,6 +37,7 @@ export function trustToml(hooksJson, keySource = "derm@derm") {
       group.hooks.forEach((h, hi) => {
         const handler = { type: h.type, command: h.command, timeout: h.timeout ?? 600, async: h.async ?? false };
         if (h.statusMessage !== undefined) handler.statusMessage = h.statusMessage;
+        if (onFailure && h.onFailure !== undefined) handler.onFailure = h.onFailure;
         const identity = { event_name: labels[event], hooks: [handler] };
         if (group.matcher !== undefined) identity.matcher = group.matcher;
         const hash = createHash("sha256").update(JSON.stringify(sortKeys(identity))).digest("hex");
@@ -64,6 +66,9 @@ export function buildBundle({ out, derm, daemon, policy }) {
   );
   for (const part of [".codex-plugin", "hooks"]) cpSync(path.join(PLUGIN, part), path.join(mkt, "derm", part), { recursive: true });
   const hooksJson = JSON.parse(readFileSync(path.join(PLUGIN, "hooks", "hooks.json"), "utf8"));
+  // Without `onFailure`, which not every Codex counts in the hash, one entry holds for the version Harbor installs.
+  for (const g of Object.values(hooksJson.hooks).flat()) for (const h of g.hooks) delete h.onFailure;
+  writeFileSync(path.join(mkt, "derm", "hooks", "hooks.json"), `${JSON.stringify(hooksJson, null, 2)}\n`);
   writeFileSync(path.join(out, "trust.toml"), `\n${trustToml(hooksJson)}`);
   // The preset file's `policy` object alone is a policy (contracts/eval.md, section 4).
   const pol = policy ? JSON.parse(readFileSync(policy, "utf8")) : JSON.parse(readFileSync(PRESET, "utf8")).policy;

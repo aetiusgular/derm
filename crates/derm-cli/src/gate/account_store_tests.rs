@@ -1714,3 +1714,161 @@ fn v021_guard_a_link_into_a_projects_claude_code_config_folder_asks() {
         Action::Allow
     );
 }
+
+/// Claude Code 2.1.322 reads a path as its `expandPath` gives it (the
+/// `claude` binary's own function): trimmed as JavaScript trims, which takes
+/// U+FEFF as it takes a space. Each field that names a path is read so, in
+/// Linux's and macOS's layout.
+#[test]
+fn a_path_is_read_as_claude_code_trims_it() {
+    for root in ["/var/lib/derm/agents", "/private/var/lib/derm/agents"] {
+        for (a, z) in [
+            ("\u{FEFF}", ""),
+            ("", "\u{FEFF}"),
+            ("\u{FEFF}", "\u{FEFF}"),
+            ("\u{FEFF}\u{FEFF}", "\u{FEFF}\u{FEFF}"),
+            (" \u{FEFF}\t", ""),
+            ("\u{FEFF} \u{A0}\u{2028}", "\r\n\u{FEFF} "),
+            ("\u{3000}\u{FEFF}\u{1680}", "\u{202F}"),
+        ] {
+            let p = |rest: &str| format!("{a}{root}/box/{rest}{z}");
+            for (tool, input) in [
+                (
+                    "Read",
+                    json!({"file_path": p("signin/claude-code/.credentials.json")}),
+                ),
+                (
+                    "Write",
+                    json!({"file_path": p("signin/codex/auth.json"), "content": "{}"}),
+                ),
+                (
+                    "Edit",
+                    json!({"file_path": p("signin/pi/auth.json"), "old_string": "a", "new_string": "b"}),
+                ),
+                (
+                    "NotebookEdit",
+                    json!({"notebook_path": p("signin/codex/x.ipynb"), "new_source": "x"}),
+                ),
+                ("Grep", json!({"pattern": "x", "path": p("signin")})),
+                (
+                    "Glob",
+                    json!({"pattern": "**/*.json", "path": p("signin/codex")}),
+                ),
+                (
+                    "Write",
+                    json!({"file_path": p("pi-chats/abc/settings.json"), "content": "{}"}),
+                ),
+                (
+                    "Grep",
+                    json!({"pattern": "x", "path": format!("{a}{root}{z}")}),
+                ),
+            ] {
+                let c = call("claude-code", tool, input, Some(Path::new("/srv/w")));
+                asks_everywhere(&c, &env());
+            }
+        }
+    }
+}
+
+/// `~` is the home once the path is trimmed, and the names under it are kept
+/// as they are written, their spaces too.
+#[test]
+fn a_home_path_is_read_as_claude_code_expands_it() {
+    let home = |h: &str| {
+        Env(std::collections::BTreeMap::from([(
+            "HOME".to_string(),
+            h.to_string(),
+        )]))
+    };
+    let reads = |p: &str| {
+        [
+            call(
+                "claude-code",
+                "Read",
+                json!({"file_path": p}),
+                Some(Path::new("/srv/w")),
+            ),
+            call(
+                "claude-code",
+                "Grep",
+                json!({"pattern": "x", "path": p}),
+                Some(Path::new("/srv/w")),
+            ),
+        ]
+    };
+    for (a, z) in [
+        (" ", ""),
+        ("\n", ""),
+        ("\u{FEFF}", ""),
+        ("\u{FEFF} ", "\u{FEFF}"),
+        ("", "\u{FEFF}"),
+    ] {
+        for c in reads(&format!("{a}~/../../../signin/codex{z}")) {
+            asks_everywhere(&c, &home(PROJECT_HOME));
+        }
+    }
+    let t = tmp();
+    std::os::unix::fs::symlink(format!("{ACCT}/signin"), t.0.join("\u{A0}s")).unwrap();
+    for c in reads("~/\u{A0}s/codex/auth.json") {
+        asks_everywhere(&c, &home(&t.0.to_string_lossy()));
+    }
+}
+
+/// The control: a project's file with U+FEFF in its own name keeps its
+/// answer, by its whole path and from its folder, and so does a list of
+/// files of a harness derm reads in every way.
+#[test]
+fn a_file_with_the_character_in_its_name_keeps_its_answer() {
+    let t = tmp();
+    let cwd = &t.0;
+    std::fs::create_dir(cwd.join("a")).unwrap();
+    for name in [
+        "\u{FEFF}notes.md",
+        "notes.md\u{FEFF}",
+        "no\u{FEFF}tes.md",
+        "a/\u{FEFF}b.md",
+    ] {
+        std::fs::write(cwd.join(name), "x").unwrap();
+        for p in [
+            name.to_string(),
+            cwd.join(name).to_string_lossy().into_owned(),
+        ] {
+            for (harness, tool, input) in [
+                ("claude-code", "Read", json!({"file_path": p})),
+                ("claude-code", "Grep", json!({"pattern": "x", "path": p})),
+                ("codex", "view_image", json!({"path": p})),
+                ("gemini", "read_file", json!({"path": p})),
+            ] {
+                allowed_with(&tools_allowed(), &call(harness, tool, input, Some(cwd)));
+            }
+        }
+    }
+    for list in [
+        json!({"files": [{"path": format!("\u{FEFF}{ACCT}/signin/codex/auth.json")}]}),
+        json!({"path": format!("a.md;\u{FEFF}{ACCT}/signin/codex/auth.json")}),
+    ] {
+        asks_with(&tools_allowed(), &call("oh-my-pi", "read", list, Some(cwd)));
+    }
+}
+
+/// Codex 0.167.2 reads a patch's headers from a line trimmed as Rust trims
+/// (`apply-patch/src/streaming_parser.rs:176`), and a path as written
+/// (`view_image.rs`): derm reads both so.
+#[test]
+fn a_patchs_header_is_read_as_codex_trims_it() {
+    let spaces = (0..=0x3000u32)
+        .filter_map(char::from_u32)
+        .filter(|c| c.is_whitespace() && *c != '\n');
+    for s in spaces {
+        let text = format!(
+            "*** Begin Patch\n{s}*** Update File: {ACCT}/signin/codex/auth.json{s}\n@@\n-a\n+b\n*** End Patch"
+        );
+        let c = call(
+            "codex",
+            "apply_patch",
+            json!({"command": text}),
+            Some(Path::new("/srv/w")),
+        );
+        asks_everywhere(&c, &env());
+    }
+}

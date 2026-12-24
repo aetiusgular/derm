@@ -367,6 +367,16 @@ mod imp {
                 st.st_mode & 0o7777
             ));
         }
+        // A chat's command can shut a folder the chat writes (Landlock has no
+        // right for a mode). Nothing in it can be looked at then, so this
+        // names the folder and the fix, not the first file's error.
+        if st.st_mode & 0o100 == 0 {
+            return Err(format!(
+                "{} is shut to its own account (mode {:o}): fix it with chmod 700",
+                what.display(),
+                st.st_mode & 0o7777
+            ));
+        }
         Ok(())
     }
 
@@ -775,6 +785,33 @@ mod tests {
         // A relative or `..` path.
         assert!(link_project_home(Path::new("agents/max"), &h2, "pi").is_err());
         assert!(link_project_home(&a, &h2.join("../p2/home"), "pi").is_err());
+    }
+
+    /// Red first: a store folder shut to its own account, as a chat's command
+    /// can leave it, stops the start with that folder and the way to fix it,
+    /// not with the first file's "Permission denied".
+    #[test]
+    fn a_store_shut_to_its_own_account_names_the_folder_and_the_fix() {
+        let s = scratch("shut");
+        let a = account(&s, &["claude-code", "codex", "pi"]);
+        for (harness, mode) in [("claude-code", 0o000), ("codex", 0o600), ("pi", 0o000)] {
+            let store = a.join("signin").join(harness);
+            let set = |mode: u32| {
+                std::fs::set_permissions(&store, std::fs::Permissions::from_mode(mode)).unwrap()
+            };
+            let link = || link_with(&a, &home(&s, harness), harness, true);
+            set(mode);
+            let got = link();
+            set(0o700);
+            let e = got.expect_err("a shut store");
+            assert!(
+                e.starts_with(store.to_str().unwrap())
+                    && e.contains("chmod 700")
+                    && !e.contains("Permission denied"),
+                "{e}"
+            );
+            assert!(link().is_ok(), "{harness}: the fix opens it again");
+        }
     }
 
     #[test]

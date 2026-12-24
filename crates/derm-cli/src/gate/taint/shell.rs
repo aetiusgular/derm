@@ -245,6 +245,9 @@ pub fn split(text: &str) -> (Vec<Cmd>, Vec<String>) {
                 l.end_cmd();
                 // Here-document bodies follow the line that opened them.
                 for (delim, strip) in std::mem::take(&mut l.heredocs) {
+                    if i >= chars.len() {
+                        break; // the one before has no end and took the rest
+                    }
                     i += 1;
                     loop {
                         let start = i;
@@ -1475,6 +1478,23 @@ mod tests {
 
     fn fold(t: &str) -> String {
         derm_core::policy::fold_text(t)
+    }
+
+    /// A here-document with no end takes the rest of the text, as in bash, and leaves nothing
+    /// for one that follows it on the line.
+    #[test]
+    fn here_documents_with_no_end_are_read() {
+        for text in [
+            "git push <<E <<E\n",
+            // What a call says in another field comes behind the command.
+            "git push <<E <<E\nfalse",
+            "git push <<-E <<'F' <<\"G\"\n\tx\nF\n",
+            "cat <<E <<F\nx\nE\ny\nF\ngit push\n",
+        ] {
+            assert!(read(&fold(text)).push, "{text:?}");
+        }
+        let body = "cat <<E <<F\nx\nE\ngit push\n";
+        assert!(!read(&fold(body)).push);
     }
 
     /// WW6R4-1's other half: a push, a fetch and a write inside PowerShell's

@@ -292,7 +292,7 @@ pub(crate) const CODEX_SESSION_SUBCOMMANDS: &[&str] =
 /// Where the tap's flags go in `plan.args`: where the harness's own
 /// arguments start (0 when the plan starts the harness itself, after
 /// `-- <command>` under srt), then past a session subcommand.
-fn harness_args_start(plan: &Plan) -> usize {
+pub(super) fn harness_args_start(plan: &Plan) -> usize {
     let mut at = 0;
     if plan.program == "srt" {
         if let Some(p) = plan.args.iter().position(|a| a == "--") {

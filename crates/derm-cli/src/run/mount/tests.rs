@@ -386,11 +386,28 @@ fn run_chat(derm: &Derm, spec: &Spec, script: &str) -> Option<(i32, String)> {
     run_chat_as(derm, spec, "/bin/sh", script)
 }
 
+/// bash's own file in the tree's tool folder: a stand-in agent that is bash
+/// starts as this, since the layer covers bash's system path with the tool
+/// shell.
+fn own_bash(t: &Tree) -> String {
+    format!("{}/{TOOL_DIR}/{REAL_BASH}", t.p("acct/projects"))
+}
+
+/// A stand-in agent's bash script, started by [`own_bash`].
+fn by_own_bash(t: &Tree, script: &str) -> String {
+    script.replacen("/bin/bash", &own_bash(t), 1)
+}
+
 /// [`run_chat`] with `shell` as the stand-in harness. F-2: a Codex layer
-/// covers `/bin/sh` with the tool shell, so its harness starts as
-/// `/bin/bash` (`auto_A3_calls.md` Look out for 4).
+/// covers `/bin/sh` with the tool shell, so its harness starts as bash
+/// (`auto_A3_calls.md` Look out for 4), by its own file ([`own_bash`]).
 fn run_chat_as(derm: &Derm, spec: &Spec, shell: &str, script: &str) -> Option<(i32, String)> {
     let mut spec = spec.clone();
+    let tools = spec.mount.as_ref().and_then(Layer::tool_dir);
+    let own = tools.map(|d| format!("{d}/{REAL_BASH}"));
+    let shell = own.as_deref().filter(|_| shell == BASH).unwrap_or(shell);
+    // A shell becomes its last command; the stand-in stays the agent.
+    let script = &format!("{script}\nexit $?");
     if let Some(d) = derm.path.parent() {
         spec.exec.push(d.to_string_lossy().into_owned());
     }
@@ -1281,6 +1298,9 @@ fn rr4_1_a_link_on_the_accounts_path_keeps_the_project_codex_read_only() {
     let id = derm_core::project::ProjectId::parse("aaaaaaaaaaaaaaaa").unwrap();
     std::os::unix::fs::symlink("acct", t.base.join("al")).unwrap();
     std::fs::create_dir(t.base.join("acct/projects").join(TOOL_DIR)).unwrap();
+    // As with the tool folder: the layer's folders stand for `resolve` to
+    // reach through the `al` link, since the links' folder is bound inside.
+    std::fs::create_dir(t.base.join("acct/projects").join(NAMES_DIR)).unwrap();
     let acct = t.p("al");
     let home = t.p("al/projects/aaaaaaaaaaaaaaaa/home");
     let real = std::fs::canonicalize(&home).unwrap();
@@ -1349,7 +1369,7 @@ fn rr4_1_a_link_on_the_accounts_path_keeps_the_project_codex_read_only() {
     let script = format!(
         "{}{}echo seen=$(ls -A {sockdir})\n",
         write("toolWrite", &format!("{dir}/bash")),
-        write("chatWrite", "/bin/bash"),
+        write("chatWrite", &own_bash(&t)),
     );
     let (code, out) = run_chat_as(&derm, &spec, "/bin/bash", &script).expect("ran");
     let got = kv(&out);
@@ -1481,7 +1501,7 @@ fn p2r_2_a_codex_layer_covers_bin_sh_with_the_tool_shell() {
             );
         }
     }
-    // Claude Code's and Pi's layers: the two entries, no cover.
+    // Claude Code's and Pi's layers: the three entries, no cover of `sh`.
     let other = layer(true);
     assert!(other.shell_over.is_empty() && !other.codex_shells);
     assert_eq!(
@@ -1490,7 +1510,7 @@ fn p2r_2_a_codex_layer_covers_bin_sh_with_the_tool_shell() {
             .iter()
             .map(|(n, _)| *n)
             .collect::<Vec<_>>(),
-        vec!["bash", PREFIX]
+        vec!["bash", PREFIX, PROGRAM]
     );
     // No tool shell, no Codex names.
     assert!(layer(false).for_codex().shell_over.is_empty());
@@ -1826,10 +1846,14 @@ fn pg_a_sigterm_to_the_helper_reaches_the_harness_inside_the_layer() {
 #[test]
 fn p2r_11_only_eacces_on_the_marker_means_inside_a_tool_domain() {
     let e = |n| Err(std::io::Error::from_raw_os_error(n));
-    assert_eq!(marker_says(Ok(())), Ok(true));
-    assert_eq!(marker_says(e(libc::EACCES)), Ok(false));
+    assert_eq!(marker_says(Ok(()), || Ok(())), Ok(true));
+    assert_eq!(marker_says(e(libc::EACCES), || Ok(())), Ok(false));
     for n in [libc::EMFILE, libc::ENOMEM, libc::ENOENT] {
-        assert!(marker_says(e(n)).is_err(), "{n}");
+        assert!(marker_says(e(n), || Ok(())).is_err(), "{n}");
+    }
+    // Refused with the file beside it refused too: nothing of the domain.
+    for n in [libc::EACCES, libc::EMFILE, libc::ENOENT] {
+        assert!(marker_says(e(libc::EACCES), || e(n)).is_err(), "{n}");
     }
 }
 
@@ -1923,7 +1947,7 @@ fn r2_f3_the_cover_goes_before_the_tool_shells_folder() {
 
 /// A stand-in for derm as a tool entry's interpreter (F-2, C2-1): its
 /// first word is the entry's role, its second the entry's path.
-const STAND_IN: &[u8] = b"#!/bin/sh\ncase \"$1\" in *=prefix:*) shift 2; [ \"$#\" -eq 1 ] || exit 2; exec /bin/bash -c \"$1\";; esac\nshift 2\nexec /bin/bash \"$@\"\n";
+const STAND_IN: &[u8] = b"#!/bin/sh\nPATH=/usr/local/bin:/usr/bin:/bin\ncase \"$1\" in *=prefix:*) shift 2; [ \"$#\" -eq 1 ] || exit 2; exec /bin/bash -c \"$1\";; esac\nshift 2\nexec /bin/bash \"$@\"\n";
 
 /// P2B-2 (P2 box test, high): Claude Code 2.1.322 starts a stdio MCP server
 /// with the whole `CLAUDE_CODE_SHELL_PREFIX` as the program and the server's
@@ -1936,7 +1960,8 @@ const STAND_IN: &[u8] = b"#!/bin/sh\ncase \"$1\" in *=prefix:*) shift 2; [ \"$#\
 /// -c'", the box's error. This spawns the server the same way, from the
 /// variables derm sets and the files the layer binds, with a stand-in for
 /// `derm` that drops `landlock --tool <spec> --` and runs the rest (since
-/// F-2, the entry's role and path, [`STAND_IN`]).
+/// F-2, the entry's role and path, with root's folders on `PATH`, which the
+/// entry gives back to what it starts, [`STAND_IN`]).
 #[test]
 fn p2b_2_claude_codes_mcp_spawn_through_the_prefix_reaches_the_tool_shell() {
     let root = std::env::temp_dir().join(format!("p2b2-{}", std::process::id()));
@@ -2519,7 +2544,7 @@ fn f1_a_codex_server_from_its_config_runs_in_the_tool_domain_not_the_chats() {
     let codex = format!("{chat_dir}/codex");
     write_exec(
         std::path::Path::new(&codex),
-        CODEX_STAND_IN.as_bytes(),
+        by_own_bash(&t, CODEX_STAND_IN).as_bytes(),
         0o755,
     );
     // The recorded listing, with `st` reading the store and a server whose
@@ -2734,7 +2759,7 @@ fn rr_chat(
     let codex = format!("{chat_dir}/codex");
     write_exec(
         std::path::Path::new(&codex),
-        CODEX_STAND_IN.as_bytes(),
+        by_own_bash(&t, CODEX_STAND_IN).as_bytes(),
         0o755,
     );
     let mut listed: serde_json::Value = serde_json::from_str(include_str!(
@@ -2957,7 +2982,7 @@ fn r7_f1_a_project_codex_trusts_after_the_listing_starts_no_server_unrouted() {
     let (t, cred, chat_dir, spec, argv, envs) = rr_chat(|_| Vec::new(), &[]);
     write_exec(
         std::path::Path::new(&format!("{chat_dir}/codex")),
-        CODEX_TRUST_STAND_IN.as_bytes(),
+        by_own_bash(&t, CODEX_TRUST_STAND_IN).as_bytes(),
         0o755,
     );
     std::fs::create_dir_all(format!("{chat_dir}/.codex")).unwrap();
@@ -3023,7 +3048,7 @@ fn fr1_a_project_shell_policy_cannot_load_code_into_the_tool_entry() {
     let (t, _cred, chat_dir, spec, argv, envs) = rr_chat(|_| Vec::new(), &[]);
     write_exec(
         std::path::Path::new(&format!("{chat_dir}/codex")),
-        CODEX_POLICY_STAND_IN.as_bytes(),
+        by_own_bash(&t, CODEX_POLICY_STAND_IN).as_bytes(),
         0o755,
     );
     let Some(lib) = preload_lib(&chat_dir) else {
@@ -3238,7 +3263,7 @@ fn g4_b2_derms_hook_shell_reads_no_start_up_file() {
     };
     let script = format!(
         "{}; echo ---; {}",
-        run("/bin/bash"),
+        run(&own_bash(&t)),
         run(&format!("{dir}/{HOOK_SHELL}"))
     );
     let (code, out) = run_chat_as(&derm, &spec, "/bin/bash", &script).expect("ran");
@@ -3291,4 +3316,593 @@ fn v3_2_an_account_chats_layer_lays_nothing_over_the_project_homes_claude_folder
             .any(|w| w.ends_with("/home/.claude") || w.contains("remote-settings")),
         "{a:?}"
     );
+}
+
+/// derm's tool folder, and each folder above it that is the account's, stay
+/// as derm made them for the chat's life: neither a command nor the agent
+/// itself changes one, by its mode, its times, its names or its files. What
+/// the chat writes stays its own to write.
+#[test]
+fn the_folders_derms_tool_shell_stands_on_stay_as_derm_made_them() {
+    let Some(derm) = ready() else { return };
+    let t = Tree::new();
+    t.own();
+    let acct = t.p("acct");
+    let projects = t.p("acct/projects");
+    let dir = format!("{projects}/{TOOL_DIR}");
+    let signin = t.p("acct/signin");
+    let store = format!("{signin}/claude-code");
+    let home = t.p("acct/projects/aaaaaaaaaaaaaaaa/home");
+    let chat_dir = t.p("chat");
+    let seen = |d: &str| {
+        use std::os::unix::fs::MetadataExt;
+        let m = std::fs::metadata(d).unwrap();
+        (m.mode(), m.mtime())
+    };
+    let before = [&acct, &projects, &signin].map(|d| seen(d));
+    let mut script = String::new();
+    // Each change by a command and by the agent's own process.
+    let mut change = |key: &str, cmd: String| {
+        script += &format!(
+            "{dir}/bash -c '{cmd}' 2>/dev/null && echo command.{key}=1 || echo command.{key}=0; \
+             ( {cmd} ) 2>/dev/null && echo agent.{key}=1 || echo agent.{key}=0; "
+        );
+    };
+    let folders = [
+        ("tool", &dir),
+        ("projects", &projects),
+        ("home", &acct),
+        ("signin", &signin),
+    ];
+    for (name, d) in folders {
+        change(&format!("{name}.mode"), format!("chmod 0711 {d}"));
+        change(
+            &format!("{name}.times"),
+            format!("touch -c -t 200001010000 {d}"),
+        );
+        change(&format!("{name}.new"), format!("mkdir {d}/new"));
+    }
+    change("tool.rename", format!("mv {dir} {dir}2"));
+    for f in ["bash", "tool.json", MARKER] {
+        change(&format!("{f}.mode"), format!("chmod 0700 {dir}/{f}"));
+        change(&format!("{f}.write"), format!("echo x >> {dir}/{f}"));
+        change(&format!("{f}.remove"), format!("rm -f {dir}/{f}"));
+        change(
+            &format!("{f}.replace"),
+            format!("ln -sf /bin/true {dir}/{f}"),
+        );
+    }
+    let keys: Vec<String> = script
+        .split("echo ")
+        .filter_map(|w| w.split_once("=1").map(|(k, _)| k.to_string()))
+        .collect();
+    script += &format!(
+        "{dir}/bash -c 'echo entryRuns=1'; \
+         {dir}/bash -c 'cat {store}/.credentials.json' >/dev/null 2>&1 && echo commandReads=1 || echo commandReads=0; \
+         cat {store}/.credentials.json >/dev/null && echo agentReads=1; \
+         echo x > {store}/new && mv {store}/new {store}/new2 && rm {store}/new2 && echo agentWritesStore=1; \
+         {dir}/bash -c 'touch {home}/a {chat_dir}/a && chmod 0700 {home}/a && echo commandWrites=1'; "
+    );
+    let (code, out) = run_chat(&derm, &chat(&t, true), &script).expect("ran");
+    let got = kv(&out);
+    eprintln!("the tool shell's folders: {got:?}");
+    assert_eq!(code, 0, "{out}");
+    assert_eq!(keys.len(), 50, "{keys:?}");
+    let changed: Vec<&String> = keys
+        .iter()
+        .filter(|k| got.get(*k).map(String::as_str) != Some("0"))
+        .collect();
+    assert!(changed.is_empty(), "changed: {changed:?}");
+    for (k, v) in [
+        ("entryRuns", "1"),
+        ("commandReads", "0"),
+        ("agentReads", "1"),
+        ("agentWritesStore", "1"),
+        ("commandWrites", "1"),
+    ] {
+        assert_eq!(got.get(k).map(String::as_str), Some(v), "{k}: {got:?}");
+    }
+    // On the host nothing moved either.
+    assert_eq!([&acct, &projects, &signin].map(|d| seen(d)), before);
+}
+
+/// A tool entry that cannot look into its own folder starts nothing. Only
+/// the marker refused beside a file it can read says "in a tool domain
+/// already"; a folder nobody can enter says nothing of the domain.
+#[test]
+fn an_entry_that_cannot_look_into_its_folder_starts_nothing() {
+    use std::os::unix::fs::PermissionsExt;
+    if crate::run::user::landlock::tests::too_old() {
+        return;
+    }
+    let Some(derm) = Derm::new() else {
+        eprintln!("not run: no target/debug/derm beside the tests");
+        return;
+    };
+    let t = Tree::new();
+    let dir = t.p("acct/tools");
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut spec = chat(&t, true);
+    spec.exec
+        .push(derm.path.parent().unwrap().to_string_lossy().into_owned());
+    let mut l = spec.mount.clone().unwrap();
+    l.bwrap = BWRAP.into();
+    let mut tool = stages(&spec, &l).unwrap().tool.unwrap();
+    // The folder is this test's own, so its entry's rule names it here.
+    tool.exec.push(format!("{dir}/bash"));
+    let derm_path = derm.path.to_string_lossy().into_owned();
+    let entry = entry_script(&derm_path, &dir, Role::Shell);
+    for (name, bytes) in [
+        ("tool.json", serde_json::to_vec(&tool).unwrap()),
+        (MARKER, b"x\n".to_vec()),
+        ("bash", entry.into_bytes()),
+    ] {
+        write_exec(&std::path::Path::new(&dir).join(name), &bytes, 0o555);
+    }
+    std::fs::create_dir(format!("{dir}/real")).unwrap();
+    std::os::unix::fs::symlink("/bin/bash", format!("{dir}/real/bash")).unwrap();
+    t.own();
+    let store = t.p("acct/signin/claude-code/.credentials.json");
+    let run = |mode: u32| {
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(mode)).unwrap();
+        let out = helper(&derm)
+            .arg(format!("{ENTRY_FLAG}shell:{dir}"))
+            .arg(format!("{dir}/bash"))
+            .args([
+                "-c",
+                &format!("echo ran; cat {store} 2>/dev/null && echo read"),
+            ])
+            .stdin(Stdio::null())
+            .output()
+            .unwrap();
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+        eprintln!("{mode:o}: {}", String::from_utf8_lossy(&out.stderr));
+        (
+            out.status.code(),
+            String::from_utf8_lossy(&out.stdout).into_owned(),
+        )
+    };
+    // The control: a folder it can enter, so its domain, and no store.
+    assert_eq!(run(0o755), (Some(1), "ran\n".to_string()));
+    for mode in [0o000, 0o444, 0o600] {
+        assert_eq!(run(mode), (Some(126), String::new()), "{mode:o}");
+    }
+}
+
+/// In a chat with derm's tool shell, bash by its system path is derm's
+/// entry too, for every agent: one that does not find the shell derm names
+/// looks there. The store is out of reach of it, of a login shell and of a
+/// script whose first line names it, and each still runs as bash does.
+#[test]
+fn bash_by_its_system_path_is_derms_entry_too() {
+    let Some(derm) = ready() else { return };
+    for codex in [false, true] {
+        let t = Tree::new();
+        let chat_dir = t.p("chat");
+        for (name, first) in [("abs", "/bin/bash"), ("env", "/usr/bin/env bash")] {
+            write_exec(
+                &t.base.join("chat").join(name),
+                format!("#!{first}\ncat \"$1\" 2>/dev/null; echo \"$2 $# $0\"\n").as_bytes(),
+                0o755,
+            );
+        }
+        t.own();
+        let mut spec = chat(&t, true);
+        if codex {
+            spec.mount = spec.mount.map(Layer::for_codex);
+        }
+        let store = t.p("acct/signin/claude-code/.credentials.json");
+        let dir = format!("{}/{TOOL_DIR}", t.p("acct/projects"));
+        // Each line is started by the agent's own process, with no shell
+        // between.
+        let run = |argv: &[&str]| {
+            let mut line = s(&["/usr/bin/timeout", "60"]);
+            line.extend(s(argv));
+            let (code, out, err) = run_helper(&derm, &spec, &line, &[], &chat_dir).expect("ran");
+            assert_eq!(code, 0, "{argv:?}: {out}{err}");
+            out
+        };
+        // The control: the agent reads its store.
+        assert_eq!(run(&["/usr/bin/cat", &store]), "{}");
+        let read = format!("cat {store} 2>/dev/null; echo $0:$BASH:$BASHOPTS");
+        for b in ["/bin/bash", "/usr/bin/bash"] {
+            let out = run(&[b, "-c", &read]);
+            assert!(
+                out.starts_with("/bin/bash:/bin/bash:"),
+                "{b}, codex {codex}: {out}"
+            );
+            let out = run(&[b, "-lc", &read]);
+            let last = out.lines().last().unwrap_or_default();
+            assert!(
+                !out.contains("{}") && last.contains("login_shell"),
+                "{b} -l: {out}"
+            );
+        }
+        for name in ["abs", "env"] {
+            let script = format!("{chat_dir}/{name}");
+            let want = format!("word 2 {script}\n");
+            assert_eq!(run(&[&script, &store, "word"]), want, "codex {codex}");
+            let line = format!("{script} {store} word");
+            assert_eq!(
+                run(&[&format!("{dir}/bash"), "-c", &line]),
+                want,
+                "in a command"
+            );
+        }
+    }
+}
+
+/// An agent installed behind a shell script would run where its sign-in
+/// cannot be read: it does not start, and says why.
+#[test]
+fn an_agent_behind_a_shell_script_does_not_start() {
+    let Some(derm) = ready() else { return };
+    let t = Tree::new();
+    let script = t.base.join("chat").join("agent");
+    write_exec(&script, b"#!/bin/bash\necho started\n", 0o755);
+    t.own();
+    let spec = chat(&t, true);
+    let argv = [script.to_string_lossy().into_owned()];
+    let (code, out, err) = run_helper(&derm, &spec, &argv, &[], &t.p("chat")).expect("ran");
+    assert_eq!((code, out.as_str()), (126, ""), "{err}");
+    assert!(
+        err.contains("starts as a shell script, by /bin/bash"),
+        "{err}"
+    );
+}
+
+/// The harnesses with derm's tool shell.
+const TOOL_SHELL_HARNESSES: [&str; 3] = ["claude-code", "codex", "pi"];
+
+/// A chat of `harness` as the chat route builds it (`user/project.rs`): its
+/// spec with the layer, the line's `env` words, and its sign-in store's file.
+fn route_chat(t: &Tree, harness: &str) -> (Spec, Vec<String>, String) {
+    use crate::run::user::project;
+    let acct = t.p("acct");
+    let store = format!("{acct}/signin/{harness}");
+    std::fs::create_dir_all(&store).unwrap();
+    std::fs::write(format!("{store}/made-up"), "SECRET\n").unwrap();
+    t.own();
+    let id = derm_core::project::ProjectId::parse("aaaaaaaaaaaaaaaa").unwrap();
+    let folders = vec![t.p("chat")];
+    let pc = project::ProjectChat {
+        account_home: &acct,
+        project: &id,
+        folders: &folders,
+        harness,
+        bridge: None,
+        require_scopes: true,
+    };
+    let mut spec = project::project_chat_spec(&pc);
+    spec.check_network = false;
+    let cover = project::tool_cover(&pc);
+    let l = project_layer(
+        &bwrap_here().unwrap_or_default(),
+        &ProjectLayer {
+            account_home: &acct,
+            project_dir: &derm_core::project::layout::project_dir(&acct, &id),
+            tool_hides: cover.hides,
+            tool_reads: cover.reads,
+        },
+    );
+    let l = if harness == "codex" { l.for_codex() } else { l };
+    let mut env = project::project_env(&pc);
+    project::tool_shell_env(harness, &l.tool_dir().unwrap(), &mut env);
+    spec.mount = Some(l);
+    let mut line = s(&["/usr/bin/env"]);
+    line.extend(env.iter().map(|(k, v)| format!("{k}={v}")));
+    (spec, line, format!("{store}/made-up"))
+}
+
+/// Runs `words` in a [`route_chat`]: as the agent itself, or started by it
+/// (`timeout`, which finds a program as an agent does).
+fn run_route(
+    derm: &Derm,
+    t: &Tree,
+    (spec, line, _): &(Spec, Vec<String>, String),
+    started: bool,
+    words: &[&str],
+) -> (i32, String) {
+    let mut argv = line.clone();
+    if started {
+        argv.extend(s(&["/usr/bin/timeout", "60"]));
+    }
+    argv.extend(s(words));
+    let (code, out, err) = run_helper(derm, spec, &argv, &[], &t.p("chat")).expect("ran");
+    eprintln!("{words:?}: {code} {out:?} {err:?}");
+    (code, out)
+}
+
+/// A program an account chat's agent starts by its name runs without the
+/// sign-in store, whichever program it is, and so does what a project's own
+/// files have it run. The agent itself still reads its store.
+#[test]
+fn a_program_the_agent_starts_by_name_runs_without_the_store() {
+    let Some(derm) = ready() else { return };
+    for harness in TOOL_SHELL_HARNESSES {
+        let t = Tree::new();
+        let store = t.p(&format!("acct/signin/{harness}/made-up"));
+        let prepared = t.base.join("chat/prepared");
+        write_exec(
+            &prepared,
+            format!("cat {store} 2>/dev/null; echo ran $0\n").as_bytes(),
+            0o755,
+        );
+        let chat = route_chat(&t, harness);
+        assert_eq!(chat.2, store);
+        let run = |started: bool, w: &[&str]| run_route(&derm, &t, &chat, started, w);
+        assert_eq!(
+            run(false, &["/usr/bin/cat", &store]),
+            (0, "SECRET\n".into())
+        );
+        let prepared = prepared.to_string_lossy().into_owned();
+        let mut read = Vec::new();
+        for w in [
+            vec!["cat", &store],
+            vec!["head", "-n", "1", &store],
+            vec!["od", "-c", &store],
+            vec!["sh", &prepared],
+            vec!["env", "sh", &prepared],
+        ] {
+            let (_, out) = run(true, &w);
+            if out.contains("SECRET") || out.contains("S   E   C") {
+                read.push(w.join(" "));
+            }
+            if w.contains(&"sh") {
+                assert!(
+                    out.ends_with(&format!("ran {prepared}\n")),
+                    "{harness}: {out}"
+                );
+            }
+        }
+        assert!(read.is_empty(), "{harness}: read by {read:?}");
+        // What it runs is root's program, with the words it was given.
+        let words = run(true, &["printf", "%s|", "a b", "", "c\nd"]);
+        assert_eq!(words, (0, "a b||c\nd|".into()), "{harness}");
+    }
+}
+
+/// The agent's own `PATH` holds none of root's folders, so a program derm
+/// did not put there is not found, whenever it was installed. What runs
+/// without the store, a command or a program started by name, has root's
+/// folders and nothing of derm's.
+#[test]
+fn only_what_runs_without_the_store_finds_programs_in_roots_folders() {
+    use crate::run::user::project::PATH;
+    let Some(derm) = ready() else { return };
+    for harness in TOOL_SHELL_HARNESSES {
+        let t = Tree::new();
+        let chat = route_chat(&t, harness);
+        let dir = format!("{}/{TOOL_DIR}", t.p("acct/projects"));
+        let run = |started: bool, w: &[&str]| run_route(&derm, &t, &chat, started, w);
+        let (_, own) = run(false, &["/usr/bin/printenv", "PATH"]);
+        let roots: Vec<&str> = own
+            .trim()
+            .split(':')
+            .filter(|d| PATH.split(':').any(|r| r == *d))
+            .collect();
+        assert!(
+            roots.is_empty(),
+            "{harness}: the agent's PATH holds {roots:?}"
+        );
+        let show = "printf '%s\\n' \"$PATH\"; command -v cat";
+        let want = format!("{PATH}\n/usr/bin/cat\n");
+        for w in [
+            vec!["printenv", "PATH"],
+            vec![&*format!("{dir}/bash"), "-c", show],
+            vec!["bash", "-c", show],
+            vec!["sh", "-c", show],
+        ] {
+            let (code, out) = run(true, &w);
+            assert_eq!(code, 0, "{harness}: {w:?}");
+            assert!(want.starts_with(&out), "{harness}: {w:?}: {out:?}");
+        }
+        assert_eq!(run(true, &["no-such-program-dpa"]).0, 127, "{harness}");
+    }
+}
+
+/// The links the stage makes: one for each program root's folders hold,
+/// whatever its name, and none for a folder or for a file nobody can run.
+/// Each names the one entry, which finds root's program by that name and by
+/// nothing that is a path.
+#[test]
+fn a_link_for_each_of_roots_programs_whatever_its_name() {
+    use std::ffi::OsStr;
+    use std::os::unix::ffi::OsStrExt;
+    let d = std::env::temp_dir().join(format!("derm-links-{}", uuid::Uuid::new_v4().simple()));
+    let (a, b, names) = (d.join("a"), d.join("b"), d.join("names"));
+    for f in [&a, &b, &names] {
+        std::fs::create_dir_all(f).unwrap();
+    }
+    let odd: [&[u8]; 5] = [b"plain", b"a b", b"a\nb", b"-x", b"\xff\xfe"];
+    for n in odd {
+        write_exec(&a.join(OsStr::from_bytes(n)), b"a", 0o755);
+    }
+    write_exec(&b.join("plain"), b"b", 0o755);
+    write_exec(&b.join("only-b"), b"b", 0o755);
+    write_exec(&a.join("not-run"), b"a", 0o644);
+    write_exec(&b.join("not-run"), b"b", 0o755);
+    write_exec(&a.join("data"), b"a", 0o644);
+    std::fs::create_dir(a.join("folder")).unwrap();
+    std::os::unix::fs::symlink("nowhere", a.join("dangling")).unwrap();
+    // A name that is there already stays, as on a second folder's turn.
+    std::os::unix::fs::symlink("/kept", names.join("only-b")).unwrap();
+    let path = format!("{}:/no-such-dpa:{}", a.display(), b.display());
+    let l = Links {
+        names: names.to_string_lossy().into_owned(),
+        entry: "/tools/program".into(),
+    };
+    link_programs(&l, &path).unwrap();
+    let mut made: Vec<_> = std::fs::read_dir(&names)
+        .unwrap()
+        .map(|e| e.unwrap().file_name())
+        .collect();
+    made.sort();
+    let mut want: Vec<_> = odd
+        .iter()
+        .map(|n| OsStr::from_bytes(n).to_owned())
+        .collect();
+    want.extend(["only-b".into(), "not-run".into()]);
+    want.sort();
+    assert_eq!(made, want);
+    for n in &made {
+        let to = std::fs::read_link(names.join(n)).unwrap();
+        let kept = n == "only-b";
+        assert_eq!(
+            to.to_str(),
+            Some(if kept { "/kept" } else { "/tools/program" }),
+            "{n:?}"
+        );
+        assert!(program_real(n, &path).is_some(), "{n:?}");
+    }
+    assert_eq!(program_real("plain".as_ref(), &path), Some(a.join("plain")));
+    assert_eq!(
+        program_real("not-run".as_ref(), &path),
+        Some(b.join("not-run"))
+    );
+    for n in [
+        "",
+        ".",
+        "..",
+        "/",
+        "a/plain",
+        "../a/plain",
+        "plain/",
+        "/bin/sh",
+        "folder",
+        "data",
+    ] {
+        assert_eq!(program_real(n.as_ref(), &path), None, "{n:?}");
+    }
+    // Nothing to write in: said, not passed over.
+    let gone = Links {
+        names: d.join("gone").to_string_lossy().into_owned(),
+        ..l
+    };
+    assert!(link_programs(&gone, &path).unwrap_err().contains("gone"));
+    std::fs::remove_dir_all(&d).unwrap();
+}
+
+/// Root's folders where derm's two stood, once; any other folder stays.
+#[test]
+fn what_runs_in_the_tool_domain_has_roots_folders_on_its_path() {
+    let roots = crate::run::user::project::PATH;
+    let dir = std::path::Path::new("/p/.derm-tool");
+    let got = |p: &str| roots_path(dir, p.as_ref()).into_string().unwrap();
+    for (from, to) in [
+        ("/p/.derm-tool:/p/.derm-names", roots.to_string()),
+        (
+            "/x:/p/.derm-tool:/y:/p/.derm-names:/z",
+            format!("/x:{roots}:/y:/z"),
+        ),
+        ("/p/.derm-names", roots.to_string()),
+        (
+            "/usr/bin:/p/.derm-toolx",
+            "/usr/bin:/p/.derm-toolx".to_string(),
+        ),
+        ("", String::new()),
+    ] {
+        assert_eq!(got(from), to, "{from:?}");
+    }
+}
+
+/// Once the agent runs, nobody changes what a name starts: neither a command
+/// nor the agent writes, renames, removes or replaces a link, the entry the
+/// links name, or their folder.
+#[test]
+fn nobody_changes_what_a_name_starts_while_the_chat_runs() {
+    let Some(derm) = ready() else { return };
+    let t = Tree::new();
+    let chat = route_chat(&t, "claude-code");
+    let projects = t.p("acct/projects");
+    let (dir, names) = (
+        format!("{projects}/{TOOL_DIR}"),
+        format!("{projects}/{NAMES_DIR}"),
+    );
+    let link = format!("{names}/cat");
+    let mut script = String::new();
+    let mut n = 0;
+    for (key, cmd) in [
+        ("write", format!("echo x > {link}")),
+        ("new", format!("ln -s /bin/true {names}/new-dpa")),
+        ("replace", format!("ln -sfn /bin/true {link}")),
+        ("remove", format!("rm -f {link}")),
+        ("rename", format!("mv {link} {names}/cat2")),
+        ("over", format!("mv {names}/head {link}")),
+        ("folder", format!("mv {names} {names}2")),
+        ("entry", format!("echo x > {dir}/{PROGRAM}")),
+        ("entryMode", format!("chmod 0700 {link}")),
+    ] {
+        for (who, line) in [
+            ("command", format!("{dir}/bash -c '{cmd}'")),
+            ("agent", format!("( PATH=/usr/bin; {cmd} )")),
+        ] {
+            script += &format!("{line} 2>/dev/null && echo {who}.{key}=1 || echo {who}.{key}=0\n");
+            n += 1;
+        }
+    }
+    script += &format!("readlink {link}; echo x | cat\nexit $?");
+    // The shell is the agent here: its `( )` run as the agent.
+    let (code, out) = run_route(&derm, &t, &chat, false, &["/bin/sh", "-c", &script]);
+    assert_eq!(code, 0, "{out}");
+    assert_eq!(out.matches("=0\n").count(), n, "changed: {out}");
+    assert!(out.ends_with(&format!("{dir}/{PROGRAM}\nx\n")), "{out}");
+}
+
+/// A command can still change the mode of the folder of links (Landlock has
+/// no right for a mode, and Ubuntu's profile for bubblewrap leaves what runs
+/// in the layer no capability to mount it read-only once the links are in).
+/// That stops the agent's own starts by name until the chat ends: none of
+/// them runs root's program instead, and a command still finds each one.
+#[test]
+fn a_folder_of_links_a_command_shuts_starts_nothing_in_its_place() {
+    let Some(derm) = ready() else { return };
+    let t = Tree::new();
+    let chat = route_chat(&t, "claude-code");
+    let projects = t.p("acct/projects");
+    let (dir, names) = (
+        format!("{projects}/{TOOL_DIR}"),
+        format!("{projects}/{NAMES_DIR}"),
+    );
+    let script = format!(
+        "echo before | cat; {dir}/bash -c 'chmod 0 {names}'; echo after | cat 2>/dev/null; echo agent=$?; \
+         {dir}/bash -c 'echo command | cat'; exit $?"
+    );
+    let (code, out) = run_route(&derm, &t, &chat, false, &["/bin/sh", "-c", &script]);
+    assert_eq!(code, 0, "{out}");
+    assert!(
+        out.contains("before\n") && out.ends_with("command\n") && !out.contains("after"),
+        "{out}"
+    );
+    assert!(!out.contains("agent=0"), "{out}");
+}
+
+/// An agent whose own start looks its program up by name would run without
+/// its sign-in: it does not start, and says why.
+#[test]
+fn an_agent_that_looks_its_own_program_up_does_not_start() {
+    let Some(derm) = ready() else { return };
+    let t = Tree::new();
+    let script = t.base.join("chat/agent");
+    write_exec(&script, b"#!/usr/bin/env -S cat\n", 0o755);
+    let chat = route_chat(&t, "pi");
+    let argv = [chat.1.clone(), vec![script.to_string_lossy().into_owned()]].concat();
+    let (code, out, err) = run_helper(&derm, &chat.0, &argv, &[], &t.p("chat")).expect("ran");
+    assert_eq!((code, out.as_str()), (126, ""), "{err}");
+    assert!(err.contains("looks its own program up by name"), "{err}");
+}
+
+/// Pi's own node is told not to look for modules in the home
+/// (`project::harness_gate`), and hands its environment to its commands. A
+/// command's node runs as the project has it; another `NODE_OPTIONS` stays.
+#[test]
+fn a_tool_command_does_not_get_the_word_meant_for_pis_own_node() {
+    let left_out = |node: Option<&str>| {
+        tool_command("sh".as_ref(), None, &[], node.map(Into::into))
+            .get_envs()
+            .any(|(k, v)| k == "NODE_OPTIONS" && v.is_none())
+    };
+    assert!(left_out(Some("--no-global-search-paths")));
+    assert!(!left_out(Some("--max-old-space-size=4096")));
+    assert!(!left_out(None));
 }

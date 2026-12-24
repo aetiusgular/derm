@@ -10,6 +10,8 @@
 //!   policy's answer, redaction, install records, the ask's resolution.
 //! - [`daemon`]: the daemon client (`daemon.ts`): `approve` and `event`.
 //! - [`real`]: where a file tool's write really leads.
+//! - [`limit`]: how long `derm hook` works on one call.
+//! - [`work`]: how much of a call derm looks up.
 //! - [`decide`]: `derm acp`'s decide path, moved unchanged from `acp/`.
 //! - `serve/`: `derm gate serve`, lane 5bC's (a stub on the base).
 //! - `locallog/`: the light tier's per-chat log, lane 6B's; `taint/`: taint
@@ -28,6 +30,7 @@ pub mod daemon;
 pub mod daemon_stop;
 pub mod decide;
 pub mod given;
+pub mod limit;
 pub mod link_paths;
 pub mod locallog;
 pub mod patch_paths;
@@ -35,6 +38,7 @@ pub mod policy;
 pub mod real;
 pub mod serve;
 pub mod taint;
+pub mod work;
 
 #[cfg(test)]
 mod account_store_tests;

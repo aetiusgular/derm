@@ -169,6 +169,7 @@ fn codex_gets_a_kit_with_a_derm_for_the_vm_and_its_plugin() {
         "derm-kit/setup.sh",
         "derm-kit/policy.json",
         "derm-kit/trust.toml",
+        "derm-kit/trust-0.172.toml",
         "derm-kit/derm",
         "derm-kit/mkt/.agents/plugins/marketplace.json",
         "derm-kit/mkt/derm/.codex-plugin/plugin.json",
@@ -311,11 +312,61 @@ fn the_codex_kit_is_a_v3_mixin_whose_parts_agree() {
     assert!(s.starts_with("#!/bin/sh\n") && s.contains("set -eu"));
     let added = s.find("codex plugin marketplace add \"$kit/mkt\"").unwrap();
     let plugin = s.find("codex plugin add derm@derm").unwrap();
-    let trusted = s.find("cat \"$kit/trust.toml\" >> \"$cfg\"").unwrap();
+    let trusted = s.find("cat \"$trust\" >> \"$cfg\"").unwrap();
     assert!(added < plugin && plugin < trusted);
-    assert!(CODEX_TRUST.contains("[hooks.state.\"derm@derm:hooks/hooks.json:pre_tool_use:0:0\"]"));
-    assert!(CODEX_TRUST.contains("trusted_hash = \"sha256:"));
+    for t in [CODEX_TRUST, CODEX_TRUST_BEFORE] {
+        assert!(t.contains("[hooks.state.\"derm@derm:hooks/hooks.json:pre_tool_use:0:0\"]"));
+        assert!(t.contains("trusted_hash = \"sha256:"));
+    }
     assert!(has_kit("codex"));
+}
+
+/// Codex hashes `onFailure` with a hook from 0.173.0 on, and skips a hook
+/// whose hash it does not know: the setup script writes the entries of the
+/// Codex that is there, and starts no chat when it cannot tell which it is.
+#[test]
+fn the_codex_kit_trusts_the_hooks_by_the_hash_of_this_codex() {
+    use std::os::unix::fs::PermissionsExt;
+    let d = tmp("codex-trust");
+    let setup = CODEX_SETUP.replace("kit=/opt/derm-kit", &format!("kit={}", d.display()));
+    std::fs::write(d.join("trust.toml"), CODEX_TRUST).unwrap();
+    std::fs::write(d.join("trust-0.172.toml"), CODEX_TRUST_BEFORE).unwrap();
+    std::fs::write(d.join("setup.sh"), setup).unwrap();
+    let run = |version: &str| {
+        let home = d.join("home");
+        let _ = std::fs::remove_dir_all(&home);
+        std::fs::create_dir_all(&home).unwrap();
+        let codex = d.join("codex");
+        std::fs::write(
+            &codex,
+            format!(
+                "#!/bin/sh\ncase \"$1 $2\" in\n'--version ') echo '{version}' ;;\n'plugin add') printf '[plugins.\"derm@derm\"]\\n' >> \"$CODEX_HOME/config.toml\" ;;\nesac\n"
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&codex, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let out = std::process::Command::new("/bin/sh")
+            .arg(d.join("setup.sh"))
+            .env_clear()
+            .env("PATH", format!("{}:/usr/bin:/bin", d.display()))
+            .env("CODEX_HOME", &home)
+            .output()
+            .unwrap();
+        let config = std::fs::read_to_string(home.join("config.toml")).unwrap_or_default();
+        (out.status.success(), config)
+    };
+    for v in ["0.99.1", "0.167.2", "0.172.0"] {
+        let (ok, config) = run(&format!("codex-cli {v}"));
+        assert!(ok && config.ends_with(CODEX_TRUST_BEFORE), "{v}: {config}");
+    }
+    for v in ["0.173.0", "0.180.0", "0.1000.0", "1.0.0", "0.173.0-alpha.3"] {
+        let (ok, config) = run(&format!("codex-cli {v}"));
+        assert!(ok && config.ends_with(CODEX_TRUST), "{v}: {config}");
+    }
+    for v in ["", "codex-cli dev"] {
+        let (ok, config) = run(v);
+        assert!(!ok && !config.contains("trusted_hash"), "{v}: {config}");
+    }
 }
 
 /// 17 Nov 2026, Pi's kit: a v2 mixin (Docker's Pi kit is a v2 sandbox),

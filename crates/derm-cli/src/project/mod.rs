@@ -491,7 +491,7 @@ fn deepest<'a>(registry: &'a Registry, real: &Path) -> Option<&'a Project> {
 
 /// The real path of the git common folder of the linked worktree that holds
 /// `real`, when git's own links hold both ways (section 1.5). Runs no git.
-fn worktree_common(real: &Path) -> Option<PathBuf> {
+pub(crate) fn worktree_common(real: &Path) -> Option<PathBuf> {
     // 1. The first folder upwards that holds `.git`.
     let mut dot_git = None;
     for dir in real.ancestors() {

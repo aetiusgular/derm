@@ -35,6 +35,7 @@ pub(crate) mod own_driven;
 pub(crate) mod plan;
 mod policy_log;
 mod preflight;
+pub(crate) mod project_files;
 // Wave 5's seams (the wave 5 base, `plans/parallel_build_tk.md` section 7c):
 // each folder is one lane's, and each stub changes nothing. The rest of
 // `run/` is integration's in wave 5.
@@ -329,6 +330,14 @@ fn claude_gate_derm(
         "derm's own path cannot be read, so derm cannot register its gate for Claude Code"
             .to_string()
     })
+}
+
+/// Whether the gate of a chat with the agent `id` looks for a derm, so that it can find
+/// another one than this. derm's hooks on Codex's `line` name this one, and Codex in an
+/// account's chat that is gated gets them there once derm has said its first words.
+fn looks_for_a_derm(id: &str, is_gated_account: bool, line: &[String]) -> bool {
+    let comes_there = is_gated_account && id == "codex";
+    !comes_there && !user::codex_gate::on_line(line)
 }
 
 /// derm as the gate derm run registers names it (fix pass 7, FP6-R3): by
@@ -1825,6 +1834,20 @@ fn run_io(argv: &[String], env: &RunEnv, filter: Option<StdioFilter>) -> Result<
         None
     };
 
+    #[cfg(target_os = "linux")]
+    let on_account = account.is_some();
+    #[cfg(target_os = "macos")]
+    let on_account = mac_account.is_some();
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    let on_account = false;
+    // The gate that your own settings have on, which a project's files can switch
+    // off. An agent account's chat goes by the line that derm gives it.
+    let gate_is_yours = !on_account && a.boundary != Boundary::Sbx;
+    let acp = filter.is_some();
+    if gate_is_yours {
+        project_files::refusal(&a, Path::new(&cwd), acp).map_err(|e| (2, e))?;
+    }
+
     // Step P (request PA-6 and the base's; contracts/projects.md 1.4,
     // events.md 7.1): the chat's project, by the registry's nearest-folder
     // and worktree rules, for `token.mint` and `run.start`. A registry that
@@ -2036,6 +2059,19 @@ fn run_io(argv: &[String], env: &RunEnv, filter: Option<StdioFilter>) -> Result<
         ..inputs
     };
     let mut p = plan::build(&inputs).map_err(|e| (2, e))?;
+    // Settings of the chat's own, for an agent that takes derm's gate from them.
+    let mut own_settings = None;
+    if gate_is_yours {
+        // As in Claude Code's block, below.
+        let held = token.is_some() || (a.dry_run && !a.no_daemon);
+        let chat = project_files::Chat {
+            home: Path::new(&home),
+            cwd: Path::new(&cwd),
+            id: &chat,
+            flag: if held { "--run-chat" } else { "--chat" },
+        };
+        own_settings = project_files::hold(&mut p, &a, &chat).map_err(|e| (1, e))?;
+    }
     // The re-review's FP13RR-5: srt 0.0.81 holds a missing `denyWrite` path by
     // mounting over its first missing part on the host for the chat's life
     // (`linux-sandbox-utils.js:178-190, 2314-2331`), which would leave an
@@ -2542,6 +2578,10 @@ fn run_io(argv: &[String], env: &RunEnv, filter: Option<StdioFilter>) -> Result<
             .map_err(|e| (1, format!("{}: {e}", settings_path.display())))?;
         cleanup.files.push(settings_path.clone());
     }
+    if let Some((file, text)) = own_settings {
+        write_private(&file, &text).map_err(|e| (1, format!("{}: {e}", file.display())))?;
+        cleanup.files.push(file);
+    }
     // R7, option 1 (case 270): the gate's route out of srt on Linux, which
     // the plan re-opened read-only inside the hidden `~/.derm`.
     if let Some((route, text)) = srt_route_path(
@@ -2555,7 +2595,8 @@ fn run_io(argv: &[String], env: &RunEnv, filter: Option<StdioFilter>) -> Result<
             .map_err(|e| (1, format!("{}: {e}", route.display())))?;
         cleanup.files.push(route);
     }
-    if a.boundary != Boundary::Sbx {
+    let looks = looks_for_a_derm(a.harness.id, on_account && !a.ungated, &p.args);
+    if a.boundary != Boundary::Sbx && looks {
         if let Some(why) = crate::connect::gate::another_derm(a.harness.id, Path::new(&home)) {
             eprintln!("derm run: {why}");
         }
@@ -3147,6 +3188,10 @@ fn run_io(argv: &[String], env: &RunEnv, filter: Option<StdioFilter>) -> Result<
         )),
         _ => None,
     };
+    let watch = match gate_is_yours {
+        true => project_files::watch::Watch::start(&a, Path::new(&cwd), acp, pid),
+        false => None,
+    };
     #[cfg(unix)]
     let waited = match (pty_session.as_mut(), child.as_mut()) {
         (Some(s), _) => s.wait(publisher.as_ref()),
@@ -3158,6 +3203,11 @@ fn run_io(argv: &[String], env: &RunEnv, filter: Option<StdioFilter>) -> Result<
         Some(c) => exec::wait(c),
         None => Err(std::io::Error::other("no harness")),
     };
+    let ended = watch.and_then(project_files::watch::Watch::end);
+    if let Some((why, fix)) = &ended {
+        // The agent may have left the cursor in a line of its own.
+        eprintln!("\nderm run: ended this chat, since {why}: {fix}");
+    }
     let status = waited.map_err(|e| (1, format!("waiting for {}: {e}", p.program)))?;
     #[cfg(unix)]
     let screens = publisher.map(|pb| {
@@ -3233,6 +3283,9 @@ fn run_io(argv: &[String], env: &RunEnv, filter: Option<StdioFilter>) -> Result<
         if a.boundary.name() == "srt" {
             detail["exitOf"] = json!("srt");
         }
+        if let Some((why, _)) = &ended {
+            detail["endedByDerm"] = json!(why);
+        }
         // LOG-1: hooks the chat's bridge turned away, whose records are not
         // in this log.
         if bridge_refused > 0 {
@@ -3271,6 +3324,10 @@ fn run_io(argv: &[String], env: &RunEnv, filter: Option<StdioFilter>) -> Result<
     drop(cleanup);
     if let Some(why) = refused_after_start {
         return Err((1, why));
+    }
+    // An agent may say that all went well when it is told to end.
+    if ended.is_some() && code == 0 {
+        return Ok(1);
     }
     Ok(code)
 }
@@ -3451,6 +3508,15 @@ pub(crate) fn account_gate_record(
 
 #[cfg(test)]
 mod tests {
+    /// derm's hooks name this derm on the line of a gated account's Codex, and stand there
+    /// only after derm's first words.
+    #[test]
+    fn no_other_derm_is_named_for_an_accounts_codex() {
+        assert!(!super::looks_for_a_derm("codex", true, &[]));
+        assert!(super::looks_for_a_derm("codex", false, &[]));
+        assert!(super::looks_for_a_derm("pi", true, &[]));
+    }
+
     /// I-4 (RCHK4-3, contract C5): in a macOS agent account's chat Codex's
     /// export stands down through `Applied::StoodDown`, so `run.start`
     /// records why and the plan carries no export (no header variable with

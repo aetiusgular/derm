@@ -67,8 +67,9 @@ const HOOKS_INSTALL: &str = include_str!("../../../../../packaging/sbx-kit/hooks
 
 /// Codex's kit (`packaging/sbx-kit/codex/`): the descriptor, its Dockerfile,
 /// root's install script, the agent's setup script, and the trust entries
-/// for the plugin's two hooks (a vitest test holds them equal to what
-/// Codex computes from hooks.json).
+/// for the plugin's two hooks, for Codex from 0.173.0 on and for the
+/// versions before (a vitest test holds them equal to what Codex computes
+/// from hooks.json).
 #[cfg_attr(not(unix), allow(dead_code))]
 const CODEX_DESCRIPTOR: &str =
     include_str!("../../../../../packaging/sbx-kit/codex/derm-gate-codex.yaml");
@@ -81,6 +82,9 @@ const CODEX_INSTALL: &str = include_str!("../../../../../packaging/sbx-kit/codex
 const CODEX_SETUP: &str = include_str!("../../../../../packaging/sbx-kit/codex/setup.sh");
 #[cfg_attr(not(unix), allow(dead_code))]
 const CODEX_TRUST: &str = include_str!("../../../../../packaging/sbx-kit/codex/trust.toml");
+#[cfg_attr(not(unix), allow(dead_code))]
+const CODEX_TRUST_BEFORE: &str =
+    include_str!("../../../../../packaging/sbx-kit/codex/trust-0.172.toml");
 
 /// The local marketplace Codex adds derm's plugin from, as the
 /// Terminal-Bench bundle writes it (`tests/eval/lib/terminal-bench.mjs`).
@@ -400,6 +404,7 @@ fn write_kit(dir: &Path, harness: &str, policy: &str, derm: Option<&Path>) -> st
             write(&stage.join("install.sh"), CODEX_INSTALL)?;
             write(&stage.join("setup.sh"), CODEX_SETUP)?;
             write(&stage.join("trust.toml"), CODEX_TRUST)?;
+            write(&stage.join("trust-0.172.toml"), CODEX_TRUST_BEFORE)?;
             let mkt = stage.join("mkt");
             write(
                 &mkt.join(".agents/plugins/marketplace.json"),

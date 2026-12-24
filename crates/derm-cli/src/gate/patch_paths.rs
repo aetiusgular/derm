@@ -153,14 +153,15 @@ fn resolve_walk(path: &Path, unsearchable_as_missing: bool) -> Result<PathBuf, S
                 next.display()
             ));
         }
-        match std::fs::symlink_metadata(&next) {
-            Ok(m) if m.file_type().is_symlink() => {
+        let Some(found) = super::work::at(&next) else {
+            return Err(super::work::over().unwrap_or(super::work::MANY).into());
+        };
+        match found {
+            Ok(super::work::At::Link(target)) => {
                 links += 1;
                 if links > MAX_LINKS {
                     return Err(format!("{}: more than {MAX_LINKS} links", path.display()));
                 }
-                let target =
-                    std::fs::read_link(&next).map_err(|e| format!("{}: {e}", next.display()))?;
                 if target.is_absolute() {
                     done = PathBuf::from("/");
                 }
@@ -208,6 +209,7 @@ pub fn of_call(
     if !matches!(normalized_tool, "apply_patch" | "patch") {
         return Ok(None);
     }
+    super::work::start();
     let mut texts = Vec::new();
     strings(input, &mut texts, 0);
     let mut out = Vec::new();
