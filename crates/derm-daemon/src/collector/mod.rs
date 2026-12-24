@@ -345,10 +345,11 @@ pub const PUMP_PAGES: usize = 20;
 /// the pump then moved its cursor past them, and the older part of a burst
 /// was never asked for again. A truncated reply is followed by asks for the
 /// window before its oldest event, until one is whole or `PUMP_PAGES` ran.
-/// Only a round whose first reply was whole keeps what the collector said it
-/// had (`Pump::logged`). Pages follow the events' times and a reply is cut by
-/// the order they were logged in, so pages can miss a late event, and the
-/// next round has to be sent the window again.
+/// What the collector said it had (`Pump::logged`) is kept after a round of
+/// one whole reply. Pages follow the events' times and a reply is cut by the
+/// order they were logged in, so pages can miss a late event, and the next
+/// round has to be sent the window again; but not after pages that brought
+/// nothing new, since the same ones would come again.
 pub fn pump_once(
     daemon: &Daemon,
     pump: &mut Pump,
@@ -359,11 +360,14 @@ pub fn pump_once(
     let mut until = now;
     let mut n = 0;
     pump.logged = None;
+    let (mut logged, mut one_whole, mut all_ended) = (None, false, true);
     for page in 0..PUMP_PAGES {
         let mut reply = fetch(since, until);
         let truncated = reply.truncated;
-        if page == 0 && reply.complete && !truncated {
-            pump.logged = reply.logged.take();
+        all_ended &= reply.complete;
+        if page == 0 {
+            logged = reply.logged.take();
+            one_whole = !truncated;
         }
         let oldest = reply.events.iter().map(|e| e.at).min();
         let events = pump.take(reply);
@@ -377,6 +381,9 @@ pub fn pump_once(
             (true, Some(o)) if o > since && o < until => until = o,
             _ => break,
         }
+    }
+    if all_ended && (one_whole || n == 0) {
+        pump.logged = logged;
     }
     n
 }

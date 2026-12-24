@@ -177,8 +177,8 @@ Same framing. One request a connection.
 - `logged` names all events logged so far; it is null when the ask ends before
   the newest of them. Sent back as `"logged"` in a later ask with
   `"check":false`, it means "I have these": when none was logged since, the
-  answer is the closing line alone. So send it only after an answer that was not
-  truncated, and with no earlier `since`. A restarted collector knows no earlier one.
+  answer is the closing line alone. So send it only when everything asked
+  for has come, and with no earlier `since`. A restarted collector knows no earlier one.
 - `status` answers with one line:
   `{"version":"…","eslogger":"running"|"stopped"|"missing","esloggerError":"…","events":[…],"missingEvents":[…],"tracked":<n>,"grants":<n>,"dropped":<n>,"kernelDropped":<n>,"kernelDrops":[{"fromMs":<ms>,"toMs":<ms>,"count":<n>,"merged":<n>}],"logBytes":<n>}`.
   `esloggerError` is eslogger's last stderr line (control characters

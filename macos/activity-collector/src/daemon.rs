@@ -1445,6 +1445,8 @@ mod tests {
             let since = self.cursor - 5_000;
             let mut until = now;
             let knows = self.logged.take();
+            let (mut first, mut one_whole) = (None, false);
+            let had = self.got.len();
             for page in 0..20 {
                 let mut request = serde_json::json!(
                     {"v": 1, "op": "events", "since": since, "until": until, "limit": 8});
@@ -1454,8 +1456,9 @@ mod tests {
                 }
                 let mut lines = ask(shared, &request.to_string());
                 let end = end_line(&lines.pop().unwrap());
-                if page == 0 && end["truncated"] == false {
-                    self.logged = end["logged"].as_str().map(str::to_owned);
+                if page == 0 {
+                    first = end["logged"].as_str().map(str::to_owned);
+                    one_whole = end["truncated"] == false;
                 }
                 self.bare += u32::from(lines.is_empty());
                 let mut oldest = i64::MAX;
@@ -1471,6 +1474,9 @@ mod tests {
                     break;
                 }
                 until = oldest;
+            }
+            if one_whole || self.got.len() == had {
+                self.logged = first;
             }
         }
     }
