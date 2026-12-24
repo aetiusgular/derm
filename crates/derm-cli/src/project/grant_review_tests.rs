@@ -29,9 +29,28 @@ fn who() -> Vec<Grantee> {
 }
 
 /// R1: a project with an access list of its own and no default list:
-/// after grant+undo, is a default list left (umask then ignored)?
+/// after grant+undo, is a default list left (umask then ignored)? Run in a
+/// child, since a umask is the whole process's.
 #[test]
 fn rev_had_acl_conflates_access_and_default() {
+    const AGAIN: &str = "DERM_GRANT_UMASK_AGAIN";
+    if std::env::var_os(AGAIN).is_none() {
+        let out = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "project::grant_review_tests::rev_had_acl_conflates_access_and_default",
+            ])
+            .env(AGAIN, "1")
+            .output()
+            .unwrap();
+        let said = String::from_utf8_lossy(&out.stdout);
+        assert!(
+            out.status.success() && said.contains("1 passed"),
+            "{said}{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        return;
+    }
     let d = tmp("had");
     let proj = d.join("home/proj");
     std::fs::set_permissions(&proj, std::fs::Permissions::from_mode(0o755)).unwrap();

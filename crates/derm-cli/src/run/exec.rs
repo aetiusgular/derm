@@ -290,8 +290,29 @@ mod tests {
 
     #[test]
     fn the_environment_is_set_and_inherited_tokens_cleared() {
-        // A token left by an outer run must not reach the child.
-        std::env::set_var("DERM_CHAT_TOKEN", "left-over");
+        // A token left by an outer run must not reach the child. This test
+        // runs again in a process of its own to have one, since the
+        // environment is the whole process's.
+        const AGAIN: &str = "DERM_EXEC_TOKEN_AGAIN";
+        if std::env::var_os(AGAIN).is_none() {
+            let out = Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "run::exec::tests::the_environment_is_set_and_inherited_tokens_cleared",
+                ])
+                .env(AGAIN, "1")
+                .env("DERM_CHAT_TOKEN", "left-over")
+                .output()
+                .unwrap();
+            let said = String::from_utf8_lossy(&out.stdout);
+            assert!(
+                out.status.success() && said.contains("1 passed"),
+                "{said}{}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+            return;
+        }
+        assert_eq!(std::env::var("DERM_CHAT_TOKEN").unwrap(), "left-over");
         let mut c = spawn(
             &plan(
                 "sh",
@@ -305,7 +326,6 @@ mod tests {
         )
         .unwrap();
         assert_eq!(code(&wait(&mut c).unwrap()).0, 0);
-        std::env::remove_var("DERM_CHAT_TOKEN");
     }
 
     #[test]

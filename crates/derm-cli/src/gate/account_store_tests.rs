@@ -1540,12 +1540,9 @@ fn as_agent<T>(agent: bool, problem: Option<&str>, f: impl FnOnce() -> T) -> T {
             derm_core::owner::set_owners_for_test(None);
         }
     }
-    let _lock = derm_core::owner::TEST_LOCK
-        .lock()
-        .unwrap_or_else(|e| e.into_inner());
     let _reset = Reset;
     derm_core::owner::set_owners_for_test(Some(derm_core::owner::Owners {
-        // This user's files stay trusted for the tests running beside this.
+        // This user's files stay trusted.
         uids: vec![derm_core::platform::effective_user()],
         agent,
         problem: problem.map(str::to_string),

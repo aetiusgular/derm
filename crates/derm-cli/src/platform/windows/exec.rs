@@ -737,15 +737,35 @@ mod tests {
 
     #[test]
     fn the_environment_is_set_and_inherited_tokens_cleared() {
+        // Runs again in a process of its own to have the token, since the
+        // environment is the whole process's.
+        const AGAIN: &str = "DERM_EXEC_TOKEN_AGAIN";
+        if std::env::var_os(AGAIN).is_none() {
+            let out = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "platform::windows::exec::tests::the_environment_is_set_and_inherited_tokens_cleared",
+                ])
+                .env(AGAIN, "1")
+                .env("DERM_CHAT_TOKEN", "left-over")
+                .output()
+                .unwrap();
+            let said = String::from_utf8_lossy(&out.stdout);
+            assert!(
+                out.status.success() && said.contains("1 passed"),
+                "{said}{}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+            return;
+        }
         let _turn = serial();
         use std::io::Read;
-        std::env::set_var("DERM_CHAT_TOKEN", "left-over");
+        assert_eq!(std::env::var("DERM_CHAT_TOKEN").unwrap(), "left-over");
         let mut c = spawn(&plan("cmd", &["/C", "set DERM_"]), &cwd(), true).unwrap();
         drop(c.stdin.take());
         let mut out = String::new();
         c.stdout.take().unwrap().read_to_string(&mut out).unwrap();
         wait(&mut c).unwrap();
-        std::env::remove_var("DERM_CHAT_TOKEN");
         assert!(out.lines().any(|l| l.trim() == "DERM_CHAT_ID=c1"), "{out}");
         assert!(!out.contains("DERM_CHAT_TOKEN"), "{out}");
     }

@@ -462,17 +462,23 @@ pub fn read_anchor(file: &std::path::Path, from: &std::path::Path, trusted: u32)
     Anchor::Text(String::from_utf8_lossy(&buf).into_owned())
 }
 
-/// Held by every test that calls [`set_owners_for_test`].
-#[doc(hidden)]
-pub static TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
-
 #[cfg(unix)]
 static OWNERS: std::sync::Mutex<Option<Owners>> = std::sync::Mutex::new(None);
+
+#[cfg(unix)]
+thread_local! {
+    /// What [`set_owners_for_test`] set, for this thread alone.
+    static OWNERS_FOR_TEST: std::cell::RefCell<Option<Owners>> =
+        const { std::cell::RefCell::new(None) };
+}
 
 /// This process's trusted owners, read once (`trustedOwners`). `None` where
 /// the system keeps no uids (Windows).
 #[cfg(unix)]
 pub fn trusted_owners() -> Option<Owners> {
+    if let Some(o) = OWNERS_FOR_TEST.with(|o| o.borrow().clone()) {
+        return Some(o);
+    }
     let mut cached = OWNERS.lock().unwrap_or_else(|e| e.into_inner());
     if let Some(o) = cached.as_ref() {
         return Some(o.clone());
@@ -530,13 +536,14 @@ pub fn is_account() -> bool {
     !agents_user && trusted_owners().is_some_and(|o| o.agent)
 }
 
-/// For tests only: what [`trusted_owners`] returns (`None`: read again).
-/// Tests that set it hold [`TEST_LOCK`] for their whole run, since the
-/// answer is process-wide.
+/// For tests only: what [`trusted_owners`] returns on this thread
+/// (`None`: the process's own again). Per thread, since a test that runs
+/// beside this one must not see another user's owners. A thread the test
+/// starts does not see them either.
 #[doc(hidden)]
 #[cfg(unix)]
 pub fn set_owners_for_test(o: Option<Owners>) {
-    *OWNERS.lock().unwrap_or_else(|e| e.into_inner()) = o;
+    OWNERS_FOR_TEST.with(|t| *t.borrow_mut() = o);
 }
 
 /// Whether a file owned by `uid` is trusted (true where uids are not kept).

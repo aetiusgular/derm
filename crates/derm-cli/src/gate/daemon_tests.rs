@@ -16,12 +16,6 @@ mod unix {
         safe: PathBuf,
         project: PathBuf,
         token_file: PathBuf,
-        // Every test with a tree holds the owners lock for its whole run:
-        // `trusted_owners` is process-wide, and two tests here set it, so a
-        // test that reads a token or a policy while they ran saw another
-        // user's owners (the wave 6 base, finding W6B-1: 5 of 40 runs of
-        // this module failed at 8 threads on `main` at 4dbb2fa).
-        _owners: std::sync::MutexGuard<'static, ()>,
     }
     impl Drop for Tree {
         fn drop(&mut self) {
@@ -54,7 +48,6 @@ mod unix {
             safe,
             project,
             token_file,
-            _owners: lock(),
         }
     }
     fn opts<'a>(env: &'a Env, cwd: &'a Path) -> Opts<'a> {
@@ -64,11 +57,6 @@ mod unix {
             reply_timeout: Duration::from_millis(500),
             cwd,
         }
-    }
-    fn lock() -> std::sync::MutexGuard<'static, ()> {
-        derm_core::owner::TEST_LOCK
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
     }
     fn me() -> u32 {
         derm_core::runtime::current_uid()

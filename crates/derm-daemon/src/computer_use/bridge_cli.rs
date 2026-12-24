@@ -590,10 +590,29 @@ mod tests {
     /// Review FP3-S1: outside a sandbox, when the bridge's port does not
     /// answer (a stale `cu.endpoint`, the daemon restarting), the relay must
     /// not hand its chat token to a loopback proxy the environment names,
-    /// which a project's settings can set.
+    /// which a project's settings can set. Run in a child, since the
+    /// environment is the whole process's.
     #[test]
     fn a_refused_dial_outside_a_sandbox_sends_nothing_to_an_env_proxy() {
         use std::net::TcpListener;
+        const AGAIN: &str = "DERM_BRIDGE_PROXY_AGAIN";
+        if std::env::var_os(AGAIN).is_none() {
+            let out = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "computer_use::bridge_cli::tests::a_refused_dial_outside_a_sandbox_sends_nothing_to_an_env_proxy",
+                ])
+                .env(AGAIN, "1")
+                .output()
+                .unwrap();
+            let said = String::from_utf8_lossy(&out.stdout);
+            assert!(
+                out.status.success() && said.contains("1 passed"),
+                "{said}{}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+            return;
+        }
         let closed = TcpListener::bind("127.0.0.1:0").unwrap();
         let target = closed.local_addr().unwrap();
         drop(closed);
@@ -603,7 +622,6 @@ mod tests {
         std::env::set_var("HTTPS_PROXY", format!("http://127.0.0.1:{port}"));
         let token = "ab".repeat(32);
         let got = connect(target, &token);
-        std::env::remove_var("HTTPS_PROXY");
         assert!(got.is_none());
         assert!(
             listener.accept().is_err(),
