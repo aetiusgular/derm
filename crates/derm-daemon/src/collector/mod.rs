@@ -729,28 +729,33 @@ mod tests {
         // Nothing new the next round.
         assert_eq!(pump_once(&daemon, &mut pump, 6_000, fetch), 0);
         assert_eq!(pump.logged(), None);
-        // What a whole first reply said is kept, and not a later page's.
+        // What the first reply said is kept when it was whole.
         let named = |since: i64, until: i64| EventsReply {
-            logged: Some("7-1".into()),
+            logged: Some(if until > 4_000 { "7-1" } else { "7-0" }.into()),
             ..fetch(since, until)
         };
-        let mut pump = Pump::new(1_000 + PUMP_OVERLAP_MS);
-        pump_once(&daemon, &mut pump, 5_000, named);
-        assert_eq!(pump.logged(), None);
         let mut pump = Pump::new(1_400 + PUMP_OVERLAP_MS);
         pump_once(&daemon, &mut pump, 5_000, named);
         assert_eq!(pump.logged().as_deref(), Some("7-1"));
-        // A round that was cut short, or got no reply, forgets it.
-        for (truncated, complete) in [(true, true), (false, false)] {
-            pump.logged = Some("7-1".into());
-            pump_once(&daemon, &mut pump, 6_000, |_, _| EventsReply {
-                truncated,
-                complete,
-                logged: Some("7-2".into()),
-                ..EventsReply::default()
-            });
-            assert_eq!(pump.logged(), None);
-        }
+        // Not after a round of pages that brought something new: an event
+        // that fell between two of them is asked for again.
+        let mut pump = Pump::new(1_000 + PUMP_OVERLAP_MS);
+        assert_eq!(pump_once(&daemon, &mut pump, 5_000, named), 2_500);
+        assert_eq!(pump.logged(), None);
+        // Red first: after pages that brought nothing new it is, since the
+        // next round would be sent the same again.
+        assert_eq!(pump_once(&daemon, &mut pump, 6_000, named), 0);
+        assert_eq!(pump.logged().as_deref(), Some("7-1"));
+        // A page that did not end is no such round, nor is no reply at all.
+        let cut = |since: i64, until: i64| EventsReply {
+            complete: until > 4_000,
+            ..named(since, until)
+        };
+        assert_eq!(pump_once(&daemon, &mut pump, 6_000, cut), 0);
+        assert_eq!(pump.logged(), None);
+        pump.logged = Some("7-1".into());
+        pump_once(&daemon, &mut pump, 6_000, |_, _| EventsReply::default());
+        assert_eq!(pump.logged(), None);
         let _ = std::fs::remove_dir_all(root);
     }
 
