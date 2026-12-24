@@ -174,6 +174,62 @@ impl Terminal {
     }
 }
 
+/// Whether select(2) can take `fd`.
+fn fits_select(fd: RawFd) -> bool {
+    (0..libc::FD_SETSIZE as RawFd).contains(&fd)
+}
+
+/// Whether `fd` is an open descriptor.
+fn is_open(fd: RawFd) -> bool {
+    // SAFETY: F_GETFD reads a descriptor's flags or fails.
+    unsafe { libc::fcntl(fd, libc::F_GETFD) != -1 }
+}
+
+/// poll(2) on `fds` for at most `POLL_MS`; with `by_select` the same through
+/// select(2), which macOS answers for `/dev/tty` where its poll says POLLNVAL
+/// (xnu `bsd/kern/tty_tty.c` has a `cttyselect` and nothing for kqueue, which
+/// poll is built on). Opening the terminal by its name is no way round: there
+/// `ttyname` of `/dev/tty` is `/dev/tty`.
+fn ready(fds: &mut [libc::pollfd], by_select: bool) -> io::Result<()> {
+    if by_select && fds.iter().all(|p| fits_select(p.fd)) {
+        // SAFETY: zeroed sets are empty ones; every fd is below FD_SETSIZE.
+        let (r, read, write) = unsafe {
+            let mut read: libc::fd_set = std::mem::zeroed();
+            let mut write: libc::fd_set = std::mem::zeroed();
+            let mut end = 0;
+            for p in fds.iter() {
+                libc::FD_SET(p.fd, &mut read);
+                if p.events & libc::POLLOUT != 0 {
+                    libc::FD_SET(p.fd, &mut write);
+                }
+                end = end.max(p.fd + 1);
+            }
+            let mut t = libc::timeval {
+                tv_sec: 0,
+                tv_usec: (POLL_MS * 1000) as libc::suseconds_t,
+            };
+            let r = libc::select(end, &mut read, &mut write, std::ptr::null_mut(), &mut t);
+            (r, read, write)
+        };
+        if r >= 0 {
+            for p in fds.iter_mut() {
+                // SAFETY: as above.
+                let (i, o) = unsafe { (libc::FD_ISSET(p.fd, &read), libc::FD_ISSET(p.fd, &write)) };
+                p.revents = if i { libc::POLLIN } else { 0 } | if o { libc::POLLOUT } else { 0 };
+            }
+            return Ok(());
+        }
+        let e = io::Error::last_os_error();
+        // One of them was closed: poll says which.
+        if e.raw_os_error() != Some(libc::EBADF) {
+            return Err(e);
+        }
+    }
+    // SAFETY: poll on a live array of `fds.len()` pollfds (none is a plain
+    // sleep).
+    cvt(unsafe { libc::poll(fds.as_mut_ptr(), fds.len() as libc::nfds_t, POLL_MS) }).map(|_| ())
+}
+
 /// Whether `derm run` can hold this chat's terminal: not for `derm acp`'s
 /// pipes, not without a terminal on stdin and stdout, not from a background
 /// job (setting raw mode there would stop derm with SIGTTOU). The reason is
@@ -336,6 +392,8 @@ pub(crate) struct Session {
     handlers: Vec<(libc::c_int, libc::sigaction)>,
     restored: bool,
     output_open: bool,
+    /// The person's terminal is one poll(2) does not take ([`ready`]).
+    pub(crate) by_select: bool,
 }
 
 /// Starts `plan` on a new pty sized and set as the person's terminal,
@@ -415,6 +473,7 @@ pub(crate) fn spawn(plan: &Plan, cwd: &str, term: Terminal) -> io::Result<Sessio
         handlers,
         restored: false,
         output_open: true,
+        by_select: false,
     };
     s.raw_mode();
     Ok(s)
@@ -556,6 +615,10 @@ impl Session {
                     unsafe {
                         libc::poll(&mut p, 1, 100);
                     }
+                    // Not a descriptor poll takes: it did not wait.
+                    if p.revents & libc::POLLNVAL != 0 {
+                        std::thread::sleep(Duration::from_millis(10));
+                    }
                 }
                 // The terminal is gone (EIO, EPIPE): the reader still gets
                 // the output.
@@ -627,11 +690,7 @@ impl Session {
                     revents: 0,
                 });
             }
-            // SAFETY: poll on a live array of `fds.len()` pollfds (none is
-            // a plain sleep).
-            let r = unsafe { libc::poll(fds.as_mut_ptr(), fds.len() as libc::nfds_t, POLL_MS) };
-            if r < 0 {
-                let e = io::Error::last_os_error();
+            if let Err(e) = ready(&mut fds, self.by_select) {
                 if e.raw_os_error() == Some(libc::EINTR) {
                     continue;
                 }
@@ -639,6 +698,9 @@ impl Session {
             }
             if master_open {
                 let rev = fds[0].revents;
+                if rev & libc::POLLNVAL != 0 {
+                    master_open = false;
+                }
                 if rev & (libc::POLLIN | libc::POLLHUP | libc::POLLERR) != 0 {
                     // Read what is there, up to 1 MiB a turn so keys and
                     // signals are not starved.
@@ -683,6 +745,16 @@ impl Session {
                         pending.clear();
                     }
                 }
+            }
+            // poll answers POLLNVAL at once, each time: for an open terminal
+            // go on with select, and read a closed one no more.
+            if read_input && fds[input_at].revents & libc::POLLNVAL != 0 {
+                let other_way = !self.by_select
+                    && is_open(self.term.input)
+                    && fits_select(self.term.input)
+                    && fits_select(master);
+                self.by_select = other_way;
+                input_open = other_way;
             }
             if read_input
                 && fds[input_at].revents & (libc::POLLIN | libc::POLLHUP | libc::POLLERR) != 0

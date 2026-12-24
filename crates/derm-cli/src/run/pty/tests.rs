@@ -384,6 +384,58 @@ mod session_tests {
         assert!(used < Duration::from_millis(300), "{used:?} in one second");
     }
 
+    /// The way the wait takes for a terminal poll(2) does not: keys, output, a
+    /// signal and the end, as with poll; and a closed input ends the reading.
+    #[test]
+    fn a_session_waits_by_select_as_it_does_by_poll() {
+        let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
+        let p = Person::new();
+        let script = "echo ready; read a; sleep 1; echo \"got $a\"; exit 7";
+        let mut s = session::spawn(&sh(script), &cwd(), p.terminal()).unwrap();
+        s.by_select = true;
+        let h = std::thread::spawn(move || {
+            let before = cpu();
+            (s.wait(None).unwrap(), cpu() - before)
+        });
+        p.wait_for("ready");
+        p.typed(b"hello\r");
+        let (st, used) = h.join().unwrap();
+        assert_eq!(st.code(), Some(7));
+        assert!(used < Duration::from_millis(300), "{used:?} in one second");
+        p.wait_for("got hello");
+
+        // More keys than the pty holds at once: they wait for the harness.
+        let p = Person::new();
+        let script = "stty raw -echo; echo ready; head -c 60000 | wc -c; echo end";
+        let mut s = session::spawn(&sh(script), &cwd(), p.terminal()).unwrap();
+        s.by_select = true;
+        let h = std::thread::spawn(move || s.wait(None).unwrap());
+        p.wait_for("ready");
+        for _ in 0..60 {
+            p.typed(&[b'x'; 1000]);
+        }
+        assert!(h.join().unwrap().success());
+        p.wait_for("60000");
+
+        let p = Person::new();
+        // SAFETY: a copy of our own descriptor, at 200 or above.
+        let copy = unsafe { libc::fcntl(p.slave.as_raw_fd(), libc::F_DUPFD_CLOEXEC, 200) };
+        assert!(copy >= 200);
+        let term = Terminal {
+            input: copy,
+            output: p.slave.as_raw_fd(),
+        };
+        let mut s = session::spawn(&sh("sleep 1; echo end"), &cwd(), term).unwrap();
+        s.by_select = true;
+        // SAFETY: ours, and nothing else opens one that high.
+        unsafe { libc::close(copy) };
+        let before = cpu();
+        assert!(s.wait(None).unwrap().success());
+        let used = cpu() - before;
+        assert!(used < Duration::from_millis(300), "{used:?} in one second");
+        p.wait_for("end");
+    }
+
     /// `derm run < /dev/tty`: macOS's poll(2) answers POLLNVAL for /dev/tty,
     /// so no key reached the harness. Runs again in a process whose
     /// controlling terminal is the test's pty.
