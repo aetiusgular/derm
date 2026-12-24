@@ -1340,6 +1340,107 @@ mod tests {
         fs::remove_dir_all(&dir).unwrap();
     }
 
+    fn ask(shared: &Shared, request: &str) -> Vec<String> {
+        let mut out = Vec::new();
+        let request = format!("{request}\n").into_bytes();
+        handle_read(shared, Cursor::new(request), &mut out);
+        let text = String::from_utf8(out).unwrap();
+        text.lines().map(str::to_owned).collect()
+    }
+
+    fn followed_exec(second: u32) -> String {
+        format!(
+            r#"{{"time":"2025-10-09T12:00:{second:02}Z","process":{{"audit_token":{{"pid":7}},"ppid":1,"executable":{{"path":"/bin/zsh"}}}},"event":{{"exec":{{"target":{{"executable":{{"path":"/bin/ls"}}}},"args":["ls"]}}}}}}"#
+        )
+    }
+
+    fn end_line(line: &str) -> serde_json::Value {
+        let v: serde_json::Value = serde_json::from_str(line).unwrap();
+        assert_eq!(v["end"], true, "{line}");
+        v
+    }
+
+    /// Red first: the daemon's ask every 2 seconds read and checked the
+    /// whole log of two days. With `"check":false` what was just logged
+    /// comes from memory, so the file is not read: it is gone here. An ask
+    /// that wants the chain checked reads it, and finds that out.
+    #[test]
+    fn an_ask_with_no_check_is_answered_from_memory() {
+        let dir = temp_dir("daemon-memory");
+        let shared = Shared::open(&dir).unwrap();
+        lock(&shared.tracker)
+            .register(7, "c", crate::tree::ProcessKind::Harness, 1)
+            .unwrap();
+        for s in 0..3 {
+            shared.ingest(&followed_exec(s)).unwrap();
+        }
+        let checked = r#"{"v":1,"op":"events","since":1760011200000,"until":1760011202000}"#;
+        let unchecked = checked.replace("\"since\"", "\"check\":false,\"since\"");
+        let from_file = ask(&shared, checked);
+        assert_eq!(from_file.len(), 4);
+        assert_eq!(end_line(&from_file[3])["chainOk"], true);
+        let day = dir.join("es-2025-10-09.jsonl");
+        let whole = fs::read_to_string(&day).unwrap();
+        fs::remove_file(&day).unwrap();
+        let from_memory = ask(&shared, &unchecked);
+        assert_eq!(from_memory.len(), 4, "{from_memory:?}");
+        assert_eq!(from_memory[..3], from_file[..3]);
+        let end = end_line(&from_memory[3]);
+        assert!(
+            end["chainOk"].is_null() && end["truncated"] == false,
+            "{end}"
+        );
+        // An edited line: the ask that checks says so, as before.
+        fs::write(&day, whole.replacen("exec ls", "exec rm", 1)).unwrap();
+        assert_eq!(
+            end_line(ask(&shared, checked).last().unwrap())["chainOk"],
+            false
+        );
+        assert_eq!(ask(&shared, &unchecked)[..3], from_file[..3]);
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// Red first: an ask that names what the last one was told is answered
+    /// with nothing while nothing was logged since, so a quiet hour after a
+    /// burst costs nothing; and in full again as soon as something is.
+    #[test]
+    fn an_ask_that_knows_the_newest_event_gets_nothing_twice() {
+        let dir = temp_dir("daemon-same");
+        let shared = Shared::open(&dir).unwrap();
+        lock(&shared.tracker)
+            .register(7, "c", crate::tree::ProcessKind::Harness, 1)
+            .unwrap();
+        shared.ingest(&followed_exec(0)).unwrap();
+        let with = |until: i64, more: &str| {
+            format!(
+                r#"{{"v":1,"op":"events","check":false,"since":1760011200000,"until":{until}{more}}}"#
+            )
+        };
+        let first = ask(&shared, &with(1_760_011_205_000, ""));
+        assert_eq!(first.len(), 2);
+        let logged = end_line(&first[1])["logged"]
+            .as_str()
+            .expect("logged")
+            .to_owned();
+        let knows = format!(r#","logged":"{logged}""#);
+        let again = ask(&shared, &with(1_760_011_207_000, &knows));
+        assert_eq!(again.len(), 1, "{again:?}");
+        assert_eq!(end_line(&again[0])["logged"], logged.as_str());
+        shared.ingest(&followed_exec(6)).unwrap();
+        let more = ask(&shared, &with(1_760_011_207_000, &knows));
+        assert_eq!(more.len(), 3, "{more:?}");
+        // An ask that ends before the newest event is told no such word: the
+        // event it did not get would never be asked for.
+        let early = ask(&shared, &with(1_760_011_205_000, ""));
+        assert_eq!(early.len(), 2);
+        assert!(end_line(&early[1])["logged"].is_null(), "{early:?}");
+        // Another collector's word is not this one's.
+        drop(shared);
+        let shared = Shared::open(&dir).unwrap();
+        assert_eq!(ask(&shared, &with(1_760_011_207_000, &knows)).len(), 3);
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
     #[test]
     fn a_socket_another_collector_still_answers_on_is_never_taken_over() {
         use std::os::unix::fs::MetadataExt;
