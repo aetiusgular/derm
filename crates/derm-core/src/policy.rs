@@ -639,6 +639,32 @@ fn split_in_doubt(
     }
 }
 
+/// Whether `raw`, an MCP tool's name in `harness`, looks like one that another agent writes.
+/// OpenCode and Kilo write `<server>_<tool>`, and a server may be `mcp-atlassian` or `a__b`.
+fn looks_like_anothers(raw: &str, harness: &str) -> bool {
+    let harness = harness.trim();
+    let one_underscore = ["opencode", "kilo"];
+    let lowered = lower_name(raw);
+    one_underscore
+        .iter()
+        .any(|h| harness.eq_ignore_ascii_case(h))
+        && !lowered.contains('/')
+        && (lowered.starts_with("mcp_") || lowered.contains("__"))
+}
+
+/// Such a name as Claude Code would write it, where it begins with one of `servers`. What
+/// stands behind the server stays, so that [`split_in_doubt`] sees a sign other than `_`.
+fn of_a_listed_server(raw: &str, servers: &[String], harness: &str) -> Option<String> {
+    if !looks_like_anothers(raw, harness) {
+        return None;
+    }
+    let known: Vec<String> = servers.iter().map(|s| lower_name(s)).collect();
+    let server = known_server_prefix(&lower_name(raw), &known, "_")?.len();
+    let raw = js_trim(raw);
+    let (tool, _) = raw.char_indices().nth(server + 1)?;
+    Some(format!("mcp__{}_{}", &raw[..tool], &raw[tool..]))
+}
+
 /// The call's other names (contract section 4, step 3a; the hook core's
 /// `narrowingNames`): a plugin server's bare forms, and for an `mcp__` name
 /// every other split at a run of `__`. `ambiguous` is true when a split past
@@ -689,6 +715,15 @@ pub fn narrowing_names(raw: &str, servers: &[String], harness: &str) -> (Vec<Str
     };
     if split_in_doubt(raw, &lowered, prefix, primary_server, primary_tool, harness) {
         ambiguous = true;
+    }
+    if looks_like_anothers(raw, harness) {
+        // Its server may end at any `_`, whether the policy lists it or not (step 3c).
+        for (at, _) in lowered.match_indices('_') {
+            let (server, tool) = (&lowered[..at], &lowered[at + 1..]);
+            if !server.is_empty() && !tool.is_empty() {
+                splits.push((server.to_string(), tool.to_string()));
+            }
+        }
     }
     let mut names: Vec<String> = Vec::new();
     for (server, tool) in &splits {
@@ -1880,7 +1915,28 @@ fn safe_label(text: &str) -> String {
 /// to ask), and an allow command rule may widen an ask that no rule or a
 /// `bash` ask of no higher rank gave. The reason never holds the input text.
 /// `Ask` times out to `Deny` in the caller.
+///
+/// A name of OpenCode's or Kilo's that begins with a listed server and looks like another
+/// agent's has two readings, and gets the stricter answer (contract section 4, step 3c).
 pub fn evaluate(policy: &PolicyFile, call: &Call) -> Decision {
+    let answer = evaluate_as_named(policy, call);
+    let Some(tool) = of_a_listed_server(&call.tool, &policy.servers, &call.harness) else {
+        return answer;
+    };
+    // What the input says is in `answer`, and is long to read.
+    let listed = Call {
+        tool,
+        input_text: String::new(),
+        ..call.clone()
+    };
+    let listed = evaluate_as_named(policy, &listed);
+    if restrictiveness(listed.action) > restrictiveness(answer.action) {
+        return listed;
+    }
+    answer
+}
+
+fn evaluate_as_named(policy: &PolicyFile, call: &Call) -> Decision {
     let normalized = normalize_tool_name_for(&call.tool, &policy.servers, &call.harness);
     let decide =
         |action: Action, step: Step<'_>, why: String| decision(&normalized, action, step, why);
