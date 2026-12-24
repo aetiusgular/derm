@@ -639,6 +639,32 @@ fn split_in_doubt(
     }
 }
 
+/// Whether `raw`, an MCP tool's name in `harness`, looks like one that another agent writes.
+/// OpenCode and Kilo write `<server>_<tool>`, and a server may be `mcp-atlassian` or `a__b`.
+fn looks_like_anothers(raw: &str, harness: &str) -> bool {
+    let harness = harness.trim();
+    let one_underscore = ["opencode", "kilo"];
+    let lowered = lower_name(raw);
+    one_underscore
+        .iter()
+        .any(|h| harness.eq_ignore_ascii_case(h))
+        && !lowered.contains('/')
+        && (lowered.starts_with("mcp_") || lowered.contains("__"))
+}
+
+/// Such a name as Claude Code would write it, where it begins with one of `servers`. What
+/// stands behind the server stays, so that [`split_in_doubt`] sees a sign other than `_`.
+fn of_a_listed_server(raw: &str, servers: &[String], harness: &str) -> Option<String> {
+    if !looks_like_anothers(raw, harness) {
+        return None;
+    }
+    let known: Vec<String> = servers.iter().map(|s| lower_name(s)).collect();
+    let server = known_server_prefix(&lower_name(raw), &known, "_")?.len();
+    let raw = js_trim(raw);
+    let (tool, _) = raw.char_indices().nth(server + 1)?;
+    Some(format!("mcp__{}_{}", &raw[..tool], &raw[tool..]))
+}
+
 /// The call's other names (contract section 4, step 3a; the hook core's
 /// `narrowingNames`): a plugin server's bare forms, and for an `mcp__` name
 /// every other split at a run of `__`. `ambiguous` is true when a split past
@@ -690,6 +716,15 @@ pub fn narrowing_names(raw: &str, servers: &[String], harness: &str) -> (Vec<Str
     if split_in_doubt(raw, &lowered, prefix, primary_server, primary_tool, harness) {
         ambiguous = true;
     }
+    if looks_like_anothers(raw, harness) {
+        // Its server may end at any `_`, whether the policy lists it or not (step 3c).
+        for (at, _) in lowered.match_indices('_') {
+            let (server, tool) = (&lowered[..at], &lowered[at + 1..]);
+            if !server.is_empty() && !tool.is_empty() {
+                splits.push((server.to_string(), tool.to_string()));
+            }
+        }
+    }
     let mut names: Vec<String> = Vec::new();
     for (server, tool) in &splits {
         let whole = join((server, tool));
@@ -704,6 +739,144 @@ pub fn narrowing_names(raw: &str, servers: &[String], harness: &str) -> (Vec<Str
         }
     }
     (names, ambiguous)
+}
+
+/// The name of an MCP tool, read as one that an agent shows.
+struct Shown {
+    /// The name with one `_` between its parts: all of it, without the hash at its end, and
+    /// without any in it. A date reads as a hash too, and a cut may be within one.
+    whole: String,
+    begin: String,
+    left: String,
+    /// Its length with them.
+    len: usize,
+    /// Whether there is one, and whether all are hex.
+    hashed: bool,
+    hex: bool,
+    /// Whether the agent cut the name, so that `begin` is only a beginning, and `left` too.
+    cut: bool,
+    left_cut: bool,
+}
+
+impl Shown {
+    /// Whether this is what an agent left of the name `other`.
+    fn begins(&self, other: &Shown) -> bool {
+        self.cut && other.whole.starts_with(&self.begin)
+            || self.left_cut && other.left.starts_with(&self.left)
+    }
+}
+
+/// Reads `name` as `agent` shows it, or as any does that writes its hashes in hex.
+///
+/// Pi and Hermes write eight hex digits, Codex twelve, and Qwen Code 32 bits in seven digits
+/// of base 36. oh-my-pi and OpenClaw write nothing that shows a hash, so their names are known by the
+/// length at which they cut: 64 characters, with eight digits of base 36 at the end in
+/// oh-my-pi and none in OpenClaw. Here that is five less for `mcp__` in the one, one less for
+/// `__` in the other, and one less in both where the cut is behind a `_`.
+fn shown(name: &str, agent: &str) -> Shown {
+    let mut parts: Vec<&str> = name.split(['/', '_']).filter(|p| !p.is_empty()).collect();
+    let whole = parts.join("_");
+    let len = whole.len();
+    let is_hex = |p: &str| p.len() >= 8 && p.bytes().all(|b| b.is_ascii_hexdigit());
+    let last = parts.last().copied().unwrap_or_default();
+    let base36 = !is_hex(last)
+        && match agent {
+            "qwen-code" => last.len() == 7 && last.starts_with(['0', '1']),
+            "oh-my-pi" => last.len() == 8 && matches!(len, 58 | 59),
+            _ => false,
+        };
+    let at_its_end = base36 || is_hex(last);
+    if at_its_end {
+        parts.pop();
+    }
+    let begin = parts.join("_");
+    // Codex puts one behind the server's name too.
+    parts.retain(|p| !is_hex(p));
+    let left = parts.join("_");
+    // What an agent keeps of a name that it cuts is longer than this: in Pi 48 characters.
+    let cut = |kept: &str| {
+        at_its_end && kept.len() >= 40 || agent == "openclaw" && matches!(len, 62 | 63)
+    };
+    Shown {
+        len,
+        hashed: left.len() < len,
+        hex: !base36,
+        cut: cut(&begin),
+        left_cut: cut(&left),
+        whole,
+        begin,
+        left,
+    }
+}
+
+/// Whether `rule`, the tool of a rule, and `name`, a name of the tool that `agent` calls, can
+/// be two names of one MCP tool, one of them shortened (contract section 4, step 3b):
+///
+/// - Pi and Codex put a hash behind a name that two tools would share, Codex behind one that two
+///   servers would, and Qwen Code behind one with a character that it has to change.
+/// - Pi, Hermes, oh-my-pi and OpenClaw cut a name at 64 characters, Qwen Code at 63 and Codex at
+///   128, and OpenClaw a server's name at 30.
+/// - oh-my-pi leaves the server's name out of a tool's name that begins with it.
+///
+/// Such a name does not say which tool it was, so this is only for rules that narrow a call.
+fn shortened(rule: &str, name: &str, agent: &str) -> bool {
+    let rule = rule.trim().to_ascii_lowercase();
+    let (Some((server, tool)), Some((its_server, _))) =
+        (rule.split_once('/'), name.split_once('/'))
+    else {
+        return false;
+    };
+    // One that the rule matches as it is has its rank there.
+    if tool_rank(&rule, name).is_some() {
+        return false;
+    }
+    let one = |rule: &str, name: &str| {
+        let (a, b) = (shown(rule, ""), shown(name, agent));
+        // One agent's two names that differ in their hashes alone are two tools.
+        let own = shown(rule, agent);
+        let alike = own.left == b.left && own.len == b.len && own.hex == b.hex;
+        if own.hashed && b.hashed && alike {
+            return false;
+        }
+        (a.hashed || b.hashed) && a.left == b.left || a.begins(&b) || b.begins(&a)
+    };
+    let server_cut = agent == "openclaw"
+        && matches!(its_server.len(), 29 | 30)
+        && server.len() > 30
+        && server.starts_with(its_server);
+    if tool == "*" {
+        // A cut within a long server's name leaves no server to compare.
+        return server_cut || one(server, its_server) || server.len() >= 40 && one(server, name);
+    }
+    let left_out = (agent == "oh-my-pi")
+        .then(|| tool.strip_prefix(server)?.strip_prefix('_'))
+        .flatten();
+    let known = format!(
+        "{}/{}",
+        if server_cut { its_server } else { server },
+        left_out.unwrap_or(tool)
+    );
+    known != rule && known == name || one(&known, name)
+}
+
+/// The tools that a rule for `rule` can mean: `rule`, and where that is a name as an agent
+/// writes it (contract section 4, step 3b), the name of step 3. That is `kb/drop_it` for
+/// `mcp__kb__drop_it`, and for `kb_drop_it` with `kb` among `servers`, and `kb/*` for `mcp__kb`.
+fn as_written(rule: &str, servers: &[String]) -> Vec<String> {
+    let mut names = vec![rule.to_string()];
+    let behind = rule.strip_prefix("mcp__");
+    if rule.contains('/') {
+        // `mcp__kb/*`. No other rule with a `/` is an agent's name: a server may be `mcp_kb`.
+        names.extend(behind.map(String::from));
+        return names;
+    }
+    if let Some(server) = behind.filter(|b| !b.contains("__")) {
+        names.push(format!("{server}/*"));
+    }
+    // `mcp__bash` does not name the agent's own `bash`.
+    let read = normalize_tool_name(rule, servers);
+    names.extend(Some(read).filter(|name| name.contains('/')));
+    names
 }
 
 /// The Unicode version of `fold_text`'s tables (Node's ICU when they were
@@ -1742,7 +1915,28 @@ fn safe_label(text: &str) -> String {
 /// to ask), and an allow command rule may widen an ask that no rule or a
 /// `bash` ask of no higher rank gave. The reason never holds the input text.
 /// `Ask` times out to `Deny` in the caller.
+///
+/// A name of OpenCode's or Kilo's that begins with a listed server and looks like another
+/// agent's has two readings, and gets the stricter answer (contract section 4, step 3c).
 pub fn evaluate(policy: &PolicyFile, call: &Call) -> Decision {
+    let answer = evaluate_as_named(policy, call);
+    let Some(tool) = of_a_listed_server(&call.tool, &policy.servers, &call.harness) else {
+        return answer;
+    };
+    // What the input says is in `answer`, and is long to read.
+    let listed = Call {
+        tool,
+        input_text: String::new(),
+        ..call.clone()
+    };
+    let listed = evaluate_as_named(policy, &listed);
+    if restrictiveness(listed.action) > restrictiveness(answer.action) {
+        return listed;
+    }
+    answer
+}
+
+fn evaluate_as_named(policy: &PolicyFile, call: &Call) -> Decision {
     let normalized = normalize_tool_name_for(&call.tool, &policy.servers, &call.harness);
     let decide =
         |action: Action, step: Step<'_>, why: String| decision(&normalized, action, step, why);
@@ -1778,14 +1972,21 @@ pub fn evaluate(policy: &PolicyFile, call: &Call) -> Decision {
         .iter()
         .filter(|r| r.command.is_none())
         .collect();
-    // Section 4 step 3a (S5): rules on the call's other names narrow it and
-    // never widen it. `*` rules already matched the call itself.
+    // Section 4 steps 3a (S5) and 3b: rules on the call's other names, and on a
+    // name that an agent shortened, narrow it and never widen it. `*` rules
+    // already matched the call itself.
     let (other, ambiguous) = narrowing_names(&call.tool, &policy.servers, &call.harness);
     let narrowing: Vec<&Rule> = tool_rules
         .iter()
         .copied()
         .filter(|r| {
-            r.tool != "*" && applies(r) && other.iter().any(|n| tool_rank(&r.tool, n).is_some())
+            let tools = as_written(&r.tool, &policy.servers);
+            let ranks = |tool: &String, name: &str| tool_rank(tool, name).is_some();
+            let short = |tool: &String, name: &str| shortened(tool, name, &harness);
+            let named = |n: &String| tools.iter().any(|t| ranks(t, n) || short(t, n));
+            // As written, the rule is step 3's.
+            let read = |t: &String| short(t, &normalized) || *t != r.tool && ranks(t, &normalized);
+            r.tool != "*" && applies(r) && (other.iter().any(named) || tools.iter().any(read))
         })
         .collect();
     if let Some(r) = narrowing.iter().find(|r| r.action == Action::Deny) {
