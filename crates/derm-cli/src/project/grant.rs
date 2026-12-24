@@ -1657,6 +1657,39 @@ mod tests {
         unsafe { libc::geteuid() }
     }
 
+    /// Red first, on musl: a group or a user was looked up in a place of the
+    /// whole process's, so two threads that did it at once broke its memory,
+    /// and the test program ended with a signal. Runs in a child, whose end it is.
+    #[test]
+    fn many_threads_look_up_a_group_and_a_user_at_once() {
+        use crate::agents::macos::install::root_cmd::{RealEnv, RootEnv};
+        const AGAIN: &str = "DERM_GROUP_AGAIN";
+        if std::env::var_os(AGAIN).is_some() {
+            std::thread::scope(|s| {
+                for _ in 0..8 {
+                    s.spawn(|| {
+                        for _ in 0..5000 {
+                            let _ = group_id();
+                            assert_eq!(RealEnv.uid_of("root"), Some(0));
+                        }
+                    });
+                }
+            });
+            return;
+        }
+        let out = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "project::grant::tests::many_threads_look_up_a_group_and_a_user_at_once",
+            ])
+            .env(AGAIN, "1")
+            .output()
+            .unwrap();
+        let said = String::from_utf8_lossy(&out.stdout);
+        let ended = out.status.success() && said.contains("1 passed");
+        assert!(ended, "{}: {said}", out.status);
+    }
+
     fn list(p: &Path, name: &str) -> Option<Vec<Entry>> {
         acl::open_from_root(p, |_| Ok(()))
             .unwrap()
