@@ -418,17 +418,14 @@ mod session_tests {
         p.wait_for("60000");
 
         let p = Person::new();
-        // SAFETY: a copy of our own descriptor, at 200 or above.
-        let copy = unsafe { libc::fcntl(p.slave.as_raw_fd(), libc::F_DUPFD_CLOEXEC, 200) };
-        assert!(copy >= 200);
         let term = Terminal {
-            input: copy,
+            // Not open, and the last one that select(2) takes: a number that
+            // this test had closed could be another test's by now.
+            input: libc::FD_SETSIZE as i32 - 1,
             output: p.slave.as_raw_fd(),
         };
         let mut s = session::spawn(&sh("sleep 1; echo end"), &cwd(), term).unwrap();
         s.by_select = true;
-        // SAFETY: ours, and nothing else opens one that high.
-        unsafe { libc::close(copy) };
         let before = cpu();
         assert!(s.wait(None).unwrap().success());
         let used = cpu() - before;
