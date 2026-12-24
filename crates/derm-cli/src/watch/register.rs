@@ -266,7 +266,7 @@ fn claude(env: &Env, home: &Path) -> Registered {
         // This release's tag: without `#` the marketplace follows the default
         // branch (code.claude.com/docs/en/plugins/install, "Add a marketplace").
         (None, None) => Registered::No(format!(
-            "derm@derm is not installed: claude plugin marketplace add 'opone111/derm#v{}', then claude plugin install derm@derm",
+            "derm@derm is not installed: claude plugin marketplace add 'aetiusgular/derm#v{}', then claude plugin install derm@derm",
             env!("CARGO_PKG_VERSION")
         )),
         // The value is not printed: settings.json is a file an agent can
@@ -632,8 +632,8 @@ pub const CODEX_HOOK_KEYS: [&str; 2] = [
 ];
 
 /// What `[marketplaces.derm]` in Codex's config.toml is. Codex 0.166.0 writes
-/// `source_type = "git"`, `source = "https://github.com/opone111/derm.git"`
-/// and `ref` for `codex plugin marketplace add opone111/derm --ref <tag>`,
+/// `source_type = "git"`, `source = "https://github.com/aetiusgular/derm.git"`
+/// and `ref` for `codex plugin marketplace add aetiusgular/derm --ref <tag>`,
 /// and `source_type = "local"` with the folder for the folder form (both run
 /// on the box, release recheck).
 #[derive(Debug, PartialEq)]
@@ -667,12 +667,7 @@ fn codex_marketplace(doc: &toml_edit::DocumentMut) -> Marketplace {
         (Some("local"), Some(_)) => Marketplace::Local,
         (Some("git"), Some(src)) => {
             let src = src.to_ascii_lowercase();
-            // The repository moved to opone111/derm (launch contract L1); a
-            // config.toml written by an earlier release names the old URL
-            // (the last two) and is still derm's marketplace.
-            let ours = src == "https://github.com/opone111/derm.git"
-                || src == "https://github.com/opone111/derm"
-                || src == "https://github.com/aetiusgular/derm.git"
+            let ours = src == "https://github.com/aetiusgular/derm.git"
                 || src == "https://github.com/aetiusgular/derm";
             if !ours {
                 return Marketplace::Foreign;
@@ -696,7 +691,7 @@ fn codex(env: &Env, home: &Path) -> Registered {
         Ok(Some(t)) => t,
         Ok(None) => {
             return Registered::No(format!(
-            "no {}: codex plugin marketplace add opone111/derm --ref v{}, then codex plugin add derm@derm",
+            "no {}: codex plugin marketplace add aetiusgular/derm --ref v{}, then codex plugin add derm@derm",
             config.display(),
             env!("CARGO_PKG_VERSION")
         ))
@@ -779,7 +774,7 @@ fn codex(env: &Env, home: &Path) -> Registered {
     }
     let version = env!("CARGO_PKG_VERSION");
     let readd = format!(
-        "codex plugin marketplace remove derm, then codex plugin marketplace add opone111/derm --ref v{version}, then codex plugin add derm@derm"
+        "codex plugin marketplace remove derm, then codex plugin marketplace add aetiusgular/derm --ref v{version}, then codex plugin add derm@derm"
     );
     // A marketplace named `derm` that is not derm's would hand `derm@derm`
     // to whatever it points at, and config.toml is a file an agent can write
@@ -787,7 +782,7 @@ fn codex(env: &Env, home: &Path) -> Registered {
     let marketplace = codex_marketplace(&doc);
     if marketplace == Marketplace::Foreign {
         return Registered::No(format!(
-            "[marketplaces.derm] in {} is not opone111/derm's repository or a local folder, so its derm@derm is not derm's: {readd}",
+            "[marketplaces.derm] in {} is not aetiusgular/derm's repository or a local folder, so its derm@derm is not derm's: {readd}",
             config.display()
         ));
     }
@@ -805,7 +800,7 @@ fn codex(env: &Env, home: &Path) -> Registered {
             // configured (release recheck RC7, Codex 0.166.0), so name it first.
             return Registered::No(match marketplace {
                 Marketplace::Absent => format!(
-                    "{} has no [marketplaces.derm]: codex plugin marketplace add opone111/derm --ref v{version}, then codex plugin add derm@derm",
+                    "{} has no [marketplaces.derm]: codex plugin marketplace add aetiusgular/derm --ref v{version}, then codex plugin add derm@derm",
                     config.display()
                 ),
                 Marketplace::OursOtherRef => format!(
