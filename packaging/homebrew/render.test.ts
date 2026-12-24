@@ -24,8 +24,8 @@ describe("homebrew formula", () => {
     expect(f).toContain(`derm-0.1.0-x86_64-unknown-linux-musl.tar.gz"\n      sha256 "${lin}"`);
     // The gate for the sbx VM, per Mac architecture: the Linux derm of the
     // same release, as a resource, installed under the name derm looks for.
-    expect(f).toContain(`resource "vm-derm" do\n        url "https://github.com/opone111/derm/releases/download/v0.1.0/derm-0.1.0-aarch64-unknown-linux-musl.tar.gz"\n        sha256 "${arm}"`);
-    expect(f).toContain(`resource "vm-derm" do\n        url "https://github.com/opone111/derm/releases/download/v0.1.0/derm-0.1.0-x86_64-unknown-linux-musl.tar.gz"\n        sha256 "${lin}"`);
+    expect(f).toContain(`resource "vm-derm" do\n        url "https://github.com/aetiusgular/derm/releases/download/v0.1.0/derm-0.1.0-aarch64-unknown-linux-musl.tar.gz"\n        sha256 "${arm}"`);
+    expect(f).toContain(`resource "vm-derm" do\n        url "https://github.com/aetiusgular/derm/releases/download/v0.1.0/derm-0.1.0-x86_64-unknown-linux-musl.tar.gz"\n        sha256 "${lin}"`);
     expect(f).toContain('(libexec/"kit").install "derm" => "derm-linux-#{vm_arch}"');
     expect(f).not.toMatch(/@[A-Z0-9_]+@/);
     expect(f).not.toContain(deb);

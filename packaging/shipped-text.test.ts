@@ -63,10 +63,10 @@ describe("shipped text is written for a release user", () => {
   // pages state the effect and the fixes, not a cause: `brew update --force`
   // ("Always do a slower, full update check", cmd/update.rb:22-23) and
   // `brew trust --formula` (https://docs.brew.sh/Tap-Trust).
-  // Each page names the tap it shipped with: opone111/tap from 0.3.0 on
-  // (Tony, 18 Dec 2026), the old owner's tap in v0.2.0's historical notes.
+  // Each page names the tap it shipped with: the same one, in the
+  // install page and in v0.2.0's historical notes.
   const pages = {
-    "docs/install/macos.md": { tap: "opone111/tap", text: () => text("docs/install/macos.md") },
+    "docs/install/macos.md": { tap: "aetiusgular/tap", text: () => text("docs/install/macos.md") },
     "v0.2.0's notes": { tap: "aetiusgular/tap", text: () => {
       const notes = text("docs/release-notes.md");
       return notes.slice(notes.indexOf("# derm v0.2.0"), notes.indexOf("# derm v0.1.4"));

@@ -1125,8 +1125,8 @@ mod tests {
     /// a plain "yes" adds no note, and a control character is still escaped.
     #[test]
     fn registration_commands_are_not_cut() {
-        let cmd = "codex plugin marketplace remove derm, then codex plugin marketplace add opone111/derm --ref v0.1.2, then codex plugin add derm@derm";
-        let no = format!("[marketplaces.derm] in /home/someone-with-a-long-name/.codex/config.toml is not opone111/derm's repository or a local folder, so its derm@derm is not derm's: {cmd}");
+        let cmd = "codex plugin marketplace remove derm, then codex plugin marketplace add aetiusgular/derm --ref v0.1.2, then codex plugin add derm@derm";
+        let no = format!("[marketplaces.derm] in /home/someone-with-a-long-name/.codex/config.toml is not aetiusgular/derm's repository or a local folder, so its derm@derm is not derm's: {cmd}");
         let yes = format!("derm@derm installed, on and both hooks trusted in /home/u/.codex/config.toml; its marketplace is pinned to another release than v0.1.2: {cmd}");
         let rows = vec![
             serde_json::json!({"id": "codex", "registered": "no", "registeredDetail": no}),

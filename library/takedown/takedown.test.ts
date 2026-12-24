@@ -28,7 +28,7 @@ afterEach(() => {
   for (const d of dirs.splice(0)) rmSync(d, { recursive: true, force: true });
 });
 
-const REPORT = "https://github.com/opone111/derm/issues/7";
+const REPORT = "https://github.com/aetiusgular/derm/issues/7";
 const when = { now: () => new Date("2026-11-03T08:00:00Z") };
 
 describe("takedown", () => {
@@ -124,10 +124,10 @@ describe("a takedown end to end (the T4 gate)", () => {
   });
 });
 
-// A well-formed row of library/TAKEDOWNS.md. Issue links name opone111/derm,
-// or the old repository (or tk) for a row written before the move.
+// A well-formed row of library/TAKEDOWNS.md. Issue links name aetiusgular/derm,
+// or tk, its name before.
 const LOG_ROW =
-  /^\| \d{4}-\d{2}-\d{2} \| [a-z0-9-]+ \| [^|]+ \| (active|deprecated) \| [^|]+ \| (sent privately|\[#\d+\]\(https:\/\/github\.com\/(opone111\/derm|aetiusgular\/(derm|tk))\/issues\/\d+\)) \|$/;
+  /^\| \d{4}-\d{2}-\d{2} \| [a-z0-9-]+ \| [^|]+ \| (active|deprecated) \| [^|]+ \| (sent privately|\[#\d+\]\(https:\/\/github\.com\/aetiusgular\/(derm|tk)\/issues\/\d+\)) \|$/;
 
 describe("library/TAKEDOWNS.md", () => {
   it("accepts every row the command writes, by issue number, by URL, and privately", () => {
@@ -135,6 +135,14 @@ describe("library/TAKEDOWNS.md", () => {
       const { catalog, log } = scratch();
       const r = takedown({ id: "exa", reason: "row shape check", report, catalogDir: catalog, logPath: log, ...when });
       expect(r.logLine).toMatch(LOG_ROW);
+    }
+  });
+
+  it("takes no report from a repository of another owner's", () => {
+    for (const owner of ["opone111", "mallory"]) {
+      const { catalog, log } = scratch();
+      const report = `https://github.com/${owner}/derm/issues/7`;
+      expect(() => takedown({ id: "exa", reason: "row shape check", report, catalogDir: catalog, logPath: log, ...when })).toThrow(/report/);
     }
   });
 

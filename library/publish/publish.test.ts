@@ -362,10 +362,9 @@ describe("the library's check", () => {
     expect((await verifyEntry({ prLibrary: p.pr, baseLibrary: p.base, id: "../../etc", prAuthor: "alice" }))[0]!.rule).toBe("verify/id");
   });
 
-  // The repository moved to opone111 (launch contract L1), and the old login,
-  // aetiusgular, is free for anyone to register: it is no owner of anything.
-  it("takes opone111 as the library's owner and gives the old login aetiusgular nothing", async () => {
-    expect(LIBRARY_OWNER).toBe("opone111");
+  // The login opone111, which some older texts name, owns nothing here.
+  it("takes aetiusgular as the library's owner and gives the login opone111 nothing", async () => {
+    expect(LIBRARY_OWNER).toBe("aetiusgular");
     const p = await published();
     const path = join(p.pr, "library", "catalog", p.id, "server.json");
     const m = JSON.parse(readFileSync(path, "utf8"));
@@ -373,14 +372,14 @@ describe("the library's check", () => {
     writeFileSync(path, JSON.stringify(m));
     const rules = async (prAuthor: string) => (await verifyEntry({ prLibrary: p.pr, baseLibrary: p.base, id: p.id, prAuthor }, { fetchImpl: noPackages })).map((f) => `${f.severity} ${f.rule}`);
     // With a proof: `own` is the owner's tier only.
-    expect(await rules("opone111")).not.toContain("error verify/tier");
-    expect(await rules("aetiusgular")).toContain("error verify/retired-login");
+    expect(await rules("aetiusgular")).not.toContain("error verify/tier");
+    expect(await rules("opone111")).toContain("error verify/retired-login");
     // Without a proof: the owner may edit an own entry; the old login may not.
     const { rmSync } = await import("node:fs");
     rmSync(join(p.pr, "library", "catalog", p.id, PROOF_FILE));
-    expect(await rules("opone111")).toEqual(["warning verify/own"]);
-    expect(await rules("Opone111")).toEqual(["warning verify/own"]);
-    for (const old of ["aetiusgular", "AetiusGular"]) {
+    expect(await rules("aetiusgular")).toEqual(["warning verify/own"]);
+    expect(await rules("AetiusGular")).toEqual(["warning verify/own"]);
+    for (const old of ["opone111", "Opone111"]) {
       const r = await rules(old);
       expect(r).not.toContain("warning verify/own");
       expect(r.every((x) => x.startsWith("error "))).toBe(true);
@@ -400,20 +399,20 @@ describe("the library's check", () => {
     } finally {
       list.pop();
     }
-    expect(RETIRED_LOGINS).toEqual(["aetiusgular"]);
+    expect(RETIRED_LOGINS).toEqual(["opone111"]);
   });
 
   it("refuses a pull request by the old login even in its old namespace", async () => {
-    // A proof made as aetiusgular for io.github.aetiusgular/* would pass the
+    // A proof made as opone111 for io.github.opone111/* would pass the
     // namespace check (author = namespace owner) with no warning at all.
-    const p = await published("io.github.aetiusgular/weather-tool", "weather-tool", { gh: ghAs("aetiusgular"), fetchImpl: noPackages });
-    const out = await verifyEntry({ prLibrary: p.pr, baseLibrary: p.base, id: p.id, prAuthor: "aetiusgular" }, { fetchImpl: noPackages });
+    const p = await published("io.github.opone111/weather-tool", "weather-tool", { gh: ghAs("opone111"), fetchImpl: noPackages });
+    const out = await verifyEntry({ prLibrary: p.pr, baseLibrary: p.base, id: p.id, prAuthor: "opone111" }, { fetchImpl: noPackages });
     expect(out.map((f) => `${f.severity} ${f.rule}`)).toContain("error verify/retired-login");
   });
 });
 
 // The seed catalog's `own` entries carry a zero hash, which skips the
-// immutability rule, and they live in io.github.aetiusgular, the old login's
+// immutability rule, and they live in io.github.aetiusgular, the owner's
 // namespace. Only the library's owner may replace them or publish there
 // (review of fix round 3, F1).
 describe("the library's check, on the owner's entries", () => {
@@ -476,8 +475,8 @@ describe("the library's check, on the owner's entries", () => {
   });
 
   it("refuses a stranger's new entry in the old login's namespace, an org of it included", async () => {
-    const asOrgAdmin = ghAs("mallory", { aetiusgular: { role: "admin", state: "active" } });
-    const fx = fixture(server("io.github.aetiusgular/x-tool"), "x-tool");
+    const asOrgAdmin = ghAs("mallory", { opone111: { role: "admin", state: "active" } });
+    const fx = fixture(server("io.github.opone111/x-tool"), "x-tool");
     const base = mkdtempSync(join(tmpdir(), "derm-base-"));
     cpSync(fx.lib, base, { recursive: true });
     const r = await publish({ dir: fx.dir, library: fx.lib, proof: "github" }, { gh: asOrgAdmin, fetchImpl: noPackages });
@@ -487,11 +486,11 @@ describe("the library's check, on the owner's entries", () => {
     expect(out.map((f) => `${f.severity} ${f.rule}`)).toContain("error verify/namespace");
   });
 
-  it("lets the owner publish in the old namespace with no namespace finding", async () => {
+  it("lets the owner publish in its namespace with no namespace finding", async () => {
     const rules = replaced("library-docs", "skill.json", (m) => {
       m.description = "A new description from the owner.";
     });
-    for (const owner of ["opone111", "Opone111"]) expect(await rules(owner)).toEqual([]);
+    for (const owner of ["aetiusgular", "AetiusGular"]) expect(await rules(owner)).toEqual([]);
   });
 
   it("still passes the owner's normal own edit without a proof, a bundle included", async () => {
@@ -501,18 +500,18 @@ describe("the library's check, on the owner's entries", () => {
         m.description = "A new description from the owner.";
       });
       rmSync(join(rules.dir, PROOF_FILE));
-      expect(await rules("opone111")).toEqual(["warning verify/own"]);
+      expect(await rules("aetiusgular")).toEqual(["warning verify/own"]);
       expect(errs(await rules("mallory")).length).toBeGreaterThan(0);
     }
   });
 });
 
-// The owner's own namespace, io.github.opone111, is a user's, not an org's:
+// The owner's own namespace, io.github.aetiusgular, is a user's, not an org's:
 // a stranger's entry there is refused like one in the retired login's
 // namespace, not left to a reviewer (review of fix round 4, R1).
 describe("the library's check, in the owner's namespace", () => {
   async function inOwnersNs(author: string, gh: Gh) {
-    const fx = fixture(server("io.github.opone111/o-tool"), "o-tool");
+    const fx = fixture(server("io.github.aetiusgular/o-tool"), "o-tool");
     const base = mkdtempSync(join(tmpdir(), "derm-base-"));
     cpSync(fx.lib, base, { recursive: true });
     const r = await publish({ dir: fx.dir, library: fx.lib, proof: "github" }, { gh, fetchImpl: noPackages });
@@ -521,98 +520,96 @@ describe("the library's check, in the owner's namespace", () => {
     return (await verifyEntry({ prLibrary: fx.lib, baseLibrary: base, id: "o-tool", prAuthor: author }, { fetchImpl: noPackages })).map((f) => `${f.severity} ${f.rule}`);
   }
 
-  it("refuses a stranger's new entry in io.github.opone111, as an admin of an org of that name too", async () => {
+  it("refuses a stranger's new entry in io.github.aetiusgular, as an admin of an org of that name too", async () => {
     for (const a of ["mallory", "Mallory"]) {
-      const out = await inOwnersNs(a, ghAs(a, { opone111: { role: "admin", state: "active" } }));
+      const out = await inOwnersNs(a, ghAs(a, { aetiusgular: { role: "admin", state: "active" } }));
       expect(out).toContain("error verify/namespace");
       expect(out).not.toContain("warning verify/namespace");
     }
   });
 
   it("passes the owner's own new entry there", async () => {
-    for (const owner of ["opone111", "Opone111"]) expect(await inOwnersNs(owner, ghAs("opone111"))).toEqual([]);
+    for (const owner of ["aetiusgular", "AetiusGular"]) expect(await inOwnersNs(owner, ghAs("aetiusgular"))).toEqual([]);
   });
 });
 
 // A git package's URL is what an installer (ToolHive's `thv skill install`)
-// fetches. The validator reads the old URL, the retired login's derm, as this
-// repository, for manifests written before the move, but the old login is
-// free to register, and with it the repository: a new or changed entry that
-// names it is refused, for every author, the owner's no-proof edit included
-// (review of fix round 4, F2 (b) and R4).
+// fetches. The library is at aetiusgular's: a new or changed entry that names
+// a retired login's repository is refused, for every author, the owner's
+// no-proof edit included (review of fix round 4, F2 (b) and R4).
 describe("the library's check, on the old repository URL", () => {
   const OLD_SPELLINGS = [
-    "https://github.com/aetiusgular/derm",
-    "https://github.com/aetiusgular/derm.git",
-    "https://github.com/aetiusgular/derm/",
-    "https://github.com/aetiusgular/derm.git/",
-    "HTTPS://GitHub.com/AetiusGular/Derm",
-    "https://github.com/AETIUSGULAR/DERM.GIT",
-    "https://github.com/aetiusgular%2Fderm",
-    "https://github.com/aetiusgular%2fderm.git",
-    "https%3A%2F%2Fgithub.com%2Faetiusgular%2Fderm",
-    "https://www.github.com/aetiusgular/derm",
-    "http://github.com/aetiusgular/derm",
-    "git+https://github.com/aetiusgular/derm.git",
-    "git@github.com:aetiusgular/derm.git",
-    "ssh://git@github.com/aetiusgular/derm.git",
-    "https://github.com//aetiusgular/derm",
-    "https://github.com/aetiusgular/derm#main",
-    "https://github.com:443/aetiusgular/derm",
-    "https://x@github.com/aetiusgular/derm",
-    // Any repository of the retired login is a stranger's to take.
-    "https://github.com/aetiusgular/tk",
-    // Fix round 6 (M1): what a URL parser and git make of the path and host.
-    // Dot segments, plain and percent-encoded, which git and browsers drop.
-    "https://github.com/./aetiusgular/derm",
-    "https://github.com/x/../aetiusgular/derm",
-    "https://github.com/%2e/aetiusgular/derm",
-    "https://github.com/%2E/aetiusgular/derm",
-    "https://github.com/a/%2e%2e/aetiusgular/derm",
-    "https://github.com/a/.%2E/aetiusgular/derm",
-    "https://github.com/x/y/../../aetiusgular/derm",
-    "git+https://github.com/./aetiusgular/derm.git",
-    "ssh://git@github.com/./aetiusgular/derm.git",
-    "ssh://git@GitHub.com:22/x/../aetiusgular/derm.git",
-    "git@github.com:./aetiusgular/derm.git",
-    "git@github.com:x/../aetiusgular/derm.git",
-    // Backslashes, tabs and newlines, which the WHATWG parser maps or drops.
-    "https://github.com\\aetiusgular\\derm",
-    "https://github.com\\.\\aetiusgular\\derm",
-    "https://github.com/aetius\tgular/derm",
-    "https://github.com/\taetiusgular/derm",
-    "https://github.com/aetiusgular\n/derm",
-    // A trailing-dot host, and a fullwidth one.
-    "https://github.com./aetiusgular/derm",
-    "https://GITHUB.COM./aetiusgular/derm",
-    "https://www.github.com./aetiusgular/derm",
-    "https://\uff47\uff49\uff54\uff48\uff55\uff42.com/aetiusgular/derm",
-    // Percent-encoded letters of the owner.
-    "https://github.com/%61etiusgular/derm",
-    "https://github.com/aetiusgu%6Car/derm",
-    "https://github.com/%41ETIUSGULAR/derm",
-  ];
-  const NEW_SPELLINGS = [
     "https://github.com/opone111/derm",
     "https://github.com/opone111/derm.git",
-    "https://github.com/aetiusgular2/derm",
-    "https://github.com/xaetiusgular/derm",
-    "https://example.com/aetiusgular/derm",
-    "https://evilgithub.com/aetiusgular/derm",
-    "https://github.com.evil.example/aetiusgular/derm",
-    "io.github.aetiusgular/library-docs",
-    "@aetiusgular/derm-gate",
-    "",
-    // Fix round 6: the same forms, for a host or an owner that is not it.
+    "https://github.com/opone111/derm/",
+    "https://github.com/opone111/derm.git/",
+    "HTTPS://GitHub.com/Opone111/Derm",
+    "https://github.com/OPONE111/DERM.GIT",
+    "https://github.com/opone111%2Fderm",
+    "https://github.com/opone111%2fderm.git",
+    "https%3A%2F%2Fgithub.com%2Fopone111%2Fderm",
+    "https://www.github.com/opone111/derm",
+    "http://github.com/opone111/derm",
+    "git+https://github.com/opone111/derm.git",
+    "git@github.com:opone111/derm.git",
+    "ssh://git@github.com/opone111/derm.git",
+    "https://github.com//opone111/derm",
+    "https://github.com/opone111/derm#main",
+    "https://github.com:443/opone111/derm",
+    "https://x@github.com/opone111/derm",
+    // Any repository of the retired login.
+    "https://github.com/opone111/tk",
+    // Fix round 6 (M1): what a URL parser and git make of the path and host.
+    // Dot segments, plain and percent-encoded, which git and browsers drop.
     "https://github.com/./opone111/derm",
     "https://github.com/x/../opone111/derm",
-    "https://github.com/%6Fpone111/derm",
-    "https://github.com./opone111/derm",
-    "https://github.com.evil.example/./aetiusgular/derm",
-    "https://gitlab.com/./aetiusgular/derm",
-    "https://github.co/x/../aetiusgular/derm",
+    "https://github.com/%2e/opone111/derm",
+    "https://github.com/%2E/opone111/derm",
+    "https://github.com/a/%2e%2e/opone111/derm",
+    "https://github.com/a/.%2E/opone111/derm",
+    "https://github.com/x/y/../../opone111/derm",
+    "git+https://github.com/./opone111/derm.git",
+    "ssh://git@github.com/./opone111/derm.git",
+    "ssh://git@GitHub.com:22/x/../opone111/derm.git",
     "git@github.com:./opone111/derm.git",
-    "https://github.com/%61etiusgular2/derm",
+    "git@github.com:x/../opone111/derm.git",
+    // Backslashes, tabs and newlines, which the WHATWG parser maps or drops.
+    "https://github.com\\opone111\\derm",
+    "https://github.com\\.\\opone111\\derm",
+    "https://github.com/opone\t111/derm",
+    "https://github.com/\topone111/derm",
+    "https://github.com/opone111\n/derm",
+    // A trailing-dot host, and a fullwidth one.
+    "https://github.com./opone111/derm",
+    "https://GITHUB.COM./opone111/derm",
+    "https://www.github.com./opone111/derm",
+    "https://\uff47\uff49\uff54\uff48\uff55\uff42.com/opone111/derm",
+    // Percent-encoded letters of the owner.
+    "https://github.com/%6Fpone111/derm",
+    "https://github.com/opon%65111/derm",
+    "https://github.com/%4FPONE111/derm",
+  ];
+  const NEW_SPELLINGS = [
+    "https://github.com/aetiusgular/derm",
+    "https://github.com/aetiusgular/derm.git",
+    "https://github.com/opone1112/derm",
+    "https://github.com/xopone111/derm",
+    "https://example.com/opone111/derm",
+    "https://evilgithub.com/opone111/derm",
+    "https://github.com.evil.example/opone111/derm",
+    "io.github.opone111/library-docs",
+    "@opone111/derm-gate",
+    "",
+    // Fix round 6: the same forms, for a host or an owner that is not it.
+    "https://github.com/./aetiusgular/derm",
+    "https://github.com/x/../aetiusgular/derm",
+    "https://github.com/%61etiusgular/derm",
+    "https://github.com./aetiusgular/derm",
+    "https://github.com.evil.example/./opone111/derm",
+    "https://gitlab.com/./opone111/derm",
+    "https://github.co/x/../opone111/derm",
+    "git@github.com:./aetiusgular/derm.git",
+    "https://github.com/%6Fpone1112/derm",
     "not a url at all",
   ];
 
@@ -640,7 +637,7 @@ describe("the library's check, on the old repository URL", () => {
     const m = JSON.parse(readFileSync(join(REPO_CATALOG, "library-docs", "skill.json"), "utf8"));
     m.namespace = `io.github.${owner}`;
     m.name = id;
-    m.repository.url = "https://github.com/opone111/derm";
+    m.repository.url = "https://github.com/aetiusgular/derm";
     m.packages = [{ registryType: "git", url, ref: "main", subfolder: `library/catalog/${id}/${id}` }];
     const meta = m._meta[PP][DERM];
     meta.tier = "curated";
@@ -656,23 +653,23 @@ describe("the library's check, on the old repository URL", () => {
 
   it("refuses a stranger's new skill whose git package names the old URL, in any spelling", async () => {
     // The control: the same skill at the new URL passes clean.
-    expect(await newSkill("https://github.com/opone111/derm", "mallory")).toEqual([]);
+    expect(await newSkill("https://github.com/aetiusgular/derm", "mallory")).toEqual([]);
     for (const u of OLD_SPELLINGS.slice(0, 8))
       expect(await newSkill(u, "mallory"), u).toContain("error verify/old-repo");
   });
 
   it("refuses a stranger's new skill whose git package reaches the old URL through dot segments or a trailing-dot host", async () => {
     // Every spelling round 6 added to OLD_SPELLINGS (after the `tk` one).
-    const viaParser = OLD_SPELLINGS.slice(OLD_SPELLINGS.indexOf("https://github.com/aetiusgular/tk") + 1);
+    const viaParser = OLD_SPELLINGS.slice(OLD_SPELLINGS.indexOf("https://github.com/opone111/tk") + 1);
     expect(viaParser.length).toBe(24);
     for (const u of viaParser)
       expect(await newSkill(u, "mallory"), u).toContain("error verify/old-repo");
   });
 
   it("refuses the old URL from the owner too, with a proof and without one", async () => {
-    // With a proof: the owner's new skill in io.github.opone111.
-    expect(await newSkill("https://github.com/opone111/derm", "opone111")).toEqual([]);
-    expect(await newSkill(OLD_SPELLINGS[1]!, "opone111")).toContain("error verify/old-repo");
+    // With a proof: the owner's new skill in io.github.aetiusgular.
+    expect(await newSkill("https://github.com/aetiusgular/derm", "aetiusgular")).toEqual([]);
+    expect(await newSkill(OLD_SPELLINGS[1]!, "aetiusgular")).toContain("error verify/old-repo");
     // Without a proof: the owner's own edit returns early with a warning (R4);
     // the old URL is checked before it.
     const { rmSync } = await import("node:fs");
@@ -686,22 +683,22 @@ describe("the library's check, on the old repository URL", () => {
     const path = join(pr, "library", "catalog", "library-docs", "skill.json");
     const rules = async (a: string) => (await verifyEntry({ prLibrary: pr, baseLibrary: base, id: "library-docs", prAuthor: a }, { fetchImpl: noPackages })).map((f) => `${f.severity} ${f.rule}`);
     rmSync(join(pr, "library", "catalog", "library-docs", PROOF_FILE), { force: true });
-    expect(await rules("opone111")).toEqual(["warning verify/own"]);
+    expect(await rules("aetiusgular")).toEqual(["warning verify/own"]);
     for (const u of OLD_SPELLINGS.slice(0, 2)) {
       const m = JSON.parse(readFileSync(path, "utf8"));
       m.packages[0].url = u;
       writeFileSync(path, JSON.stringify(m, null, 2));
-      const out = await rules("opone111");
+      const out = await rules("aetiusgular");
       expect(out, u).toContain("error verify/old-repo");
       expect(out, u).not.toContain("warning verify/own");
       expect(await rules("mallory"), u).toContain("error verify/old-repo");
     }
   });
 
-  it("still reads the contract fixture, a pre-move manifest, from its old-URL subfolder", () => {
+  it("reads the contract fixture, which names the library, from its subfolder", () => {
     const fixtureDir = join(import.meta.dirname, "..", "..", "contracts", "fixtures", "entry", "skill");
     const e = loadEntry(fixtureDir, join(import.meta.dirname, "..", ".."))!;
-    expect(namesRetiredRepo((e.data["packages"] as { url: string }[])[0]!.url)).toBe(true);
+    expect(namesRetiredRepo((e.data["packages"] as { url: string }[])[0]!.url)).toBe(false);
     expect(e.skillMd?.path).toBe(join("contracts", "fixtures", "entry", "skill", "web-search", "SKILL.md"));
   });
 
