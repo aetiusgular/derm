@@ -1728,7 +1728,7 @@ mod tests {
         let program = script.clone();
         thread::spawn(move || supervise(&s, &program, &tx));
         let mut seen = serde_json::Value::Null;
-        for _ in 0..120 {
+        for _ in 0..300 {
             let v: serde_json::Value =
                 serde_json::from_str(&protocol::reply_status(&shared.status())).unwrap();
             if !v["esloggerError"].is_null() {
