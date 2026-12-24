@@ -792,16 +792,7 @@ impl RootEnv for RealEnv {
         std::env::var("SUDO_USER").ok()
     }
     fn uid_of(&self, name: &str) -> Option<u32> {
-        let c = std::ffi::CString::new(name).ok()?;
-        // SAFETY: getpwnam reads a NUL-terminated name and returns a
-        // pointer into static storage or null; the uid is copied out
-        // before any other call.
-        let pw = unsafe { libc::getpwnam(c.as_ptr()) };
-        if pw.is_null() {
-            return None;
-        }
-        // SAFETY: pw is non-null and points to a passwd record.
-        Some(unsafe { (*pw).pw_uid })
+        crate::run::user::anchor::account(name).map(|a| a.uid)
     }
     #[cfg(target_os = "macos")]
     fn audit_uid(&self) -> Result<u32, String> {

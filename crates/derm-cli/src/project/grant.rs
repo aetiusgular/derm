@@ -347,14 +347,30 @@ pub struct Granted {
 /// The accounts' group's number (`derm-agents`), when it exists.
 pub fn group_id() -> Option<u32> {
     let name = std::ffi::CString::new(crate::agents::registry::GROUP).ok()?;
-    // SAFETY: getgrnam returns a pointer into static storage or null; it is
-    // read at once on this thread.
-    let g = unsafe { libc::getgrnam(name.as_ptr()) };
-    if g.is_null() {
-        return None;
+    // Not getgrnam: its answer is in a place of the whole process's, which musl
+    // frees at the next call, on any thread.
+    let mut buf = vec![0u8; 16 * 1024];
+    loop {
+        // SAFETY: an all-zero group is a valid out-parameter; the buffer
+        // outlives the pointers getgrnam_r stores in it.
+        let mut g: libc::group = unsafe { std::mem::zeroed() };
+        let mut out: *mut libc::group = std::ptr::null_mut();
+        let rc = unsafe {
+            libc::getgrnam_r(
+                name.as_ptr(),
+                &mut g,
+                buf.as_mut_ptr().cast(),
+                buf.len(),
+                &mut out,
+            )
+        };
+        // A group with many members needs more room.
+        if rc == libc::ERANGE && buf.len() < 16 * 1024 * 1024 {
+            buf.resize(buf.len() * 2, 0);
+            continue;
+        }
+        return (rc == 0 && !out.is_null()).then_some(g.gr_gid);
     }
-    // SAFETY: non-null, as checked.
-    Some(unsafe { (*g).gr_gid })
 }
 
 fn no_lists(path: &Path, why: &str) -> String {
