@@ -1126,6 +1126,14 @@ fn doctor_reads_a_codex_plugin_that_a_group_may_write() {
             earlier,
             "{problems}"
         );
+        assert_eq!(
+            problems.contains(&format!(
+                "codex plugin marketplace add aetiusgular/derm --ref v{},",
+                env!("CARGO_PKG_VERSION")
+            )),
+            earlier,
+            "{problems}"
+        );
         // It is still not run.
         let ran = run_fixture("codex", &env(&h), &probes());
         assert_eq!(ran["state"], "not run", "{ran}");
