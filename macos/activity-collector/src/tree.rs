@@ -95,6 +95,11 @@ impl Tracker {
         self.tracked.len()
     }
 
+    /// Whether `pid` is tracked.
+    pub fn follows(&self, pid: u32) -> bool {
+        self.tracked.contains_key(&pid)
+    }
+
     /// Open grants.
     pub fn grant_count(&self) -> usize {
         self.grants.len()

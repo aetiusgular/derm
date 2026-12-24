@@ -22,6 +22,7 @@ use crate::event::{self, ActivityEvent, RawKind};
 use crate::filter;
 use crate::lines::{self, Line};
 use crate::log::{self, LogWriter};
+use crate::look;
 use crate::protocol::{self, EsloggerState, ReadRequest, RegisterRequest, Status};
 use crate::recent::Answer;
 use crate::retention;
@@ -71,7 +72,23 @@ pub fn process_line(tracker: &mut Tracker, line: &str) -> Option<ActivityEvent> 
 /// event a tree attributes keeps its chat; one only the uid keeps has an
 /// empty chat and `tier` `account`. With no agent uids this is
 /// `process_line` exactly.
+///
+/// eslogger prints every open and close of the whole Mac, so a line that
+/// names nothing followed is dropped before it is parsed.
 pub fn process_line_with_agent_uids(
+    tracker: &mut Tracker,
+    line: &str,
+    agent_uids: &[u32],
+) -> Option<ActivityEvent> {
+    if !look::may_be_kept(line, tracker, agent_uids) {
+        return None;
+    }
+    process_parsed(tracker, line, agent_uids)
+}
+
+/// [`process_line_with_agent_uids`] without the first look: every line is
+/// parsed.
+pub(crate) fn process_parsed(
     tracker: &mut Tracker,
     line: &str,
     agent_uids: &[u32],
