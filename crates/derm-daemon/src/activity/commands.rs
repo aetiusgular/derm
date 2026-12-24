@@ -652,6 +652,7 @@ mod tests {
             complete: true,
             connected: true,
             problem: None,
+            logged: None,
         };
         let report = flags_report(
             &dir,
@@ -846,6 +847,7 @@ mod tests {
             complete: true,
             connected: true,
             problem: None,
+            logged: None,
         };
         let report = flags_report(
             &dir,
@@ -1012,6 +1014,7 @@ mod tests {
             complete: false,
             connected: true,
             problem: Some("timeout".into()),
+            logged: None,
         };
         let report = flags_report(
             &dir,

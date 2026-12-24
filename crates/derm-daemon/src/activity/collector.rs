@@ -121,6 +121,8 @@ pub struct EventsReply {
     /// Why there is no complete reply: `timeout`, `truncated`, `not running`
     /// or the collector's own error (`refused`). `None` when complete.
     pub problem: Option<String>,
+    /// The collector's word for "every event so far" (`fetch_new`).
+    pub logged: Option<String>,
 }
 
 /// Reads an `events` reply. Lines that are not an `eslogger` event are
@@ -165,6 +167,11 @@ pub fn parse_events_reply(reader: impl BufRead, limit: usize) -> EventsReply {
                 .get("chainOk")
                 .and_then(Value::as_bool)
                 .unwrap_or(false);
+            reply.logged = value
+                .get("logged")
+                .and_then(Value::as_str)
+                .filter(|l| l.len() <= MAX_LOGGED)
+                .map(str::to_owned);
             reply.complete = true;
             break;
         }
@@ -197,6 +204,25 @@ pub fn events_request(since: i64, until: i64, chat_id: Option<&str>, limit: usiz
     request.to_string()
 }
 
+/// The longest `logged` taken from a collector.
+const MAX_LOGGED: usize = 128;
+
+/// An ask for the newest events that leaves the log's chain unchecked, so
+/// that the collector can answer from memory; `chain_ok` says nothing then.
+/// `logged` is what an earlier reply said: when nothing was logged since, the
+/// collector sends no events. A collector from before this reads its files
+/// and sends them all.
+pub fn new_events_request(since: i64, until: i64, logged: Option<&str>) -> String {
+    let mut request = json!({
+        "v": 1, "op": "events", "since": since, "until": until,
+        "limit": MAX_EVENTS, "check": false
+    });
+    if let Some(logged) = logged {
+        request["logged"] = json!(logged);
+    }
+    request.to_string()
+}
+
 #[cfg(unix)]
 fn ask(
     request: &str,
@@ -215,13 +241,23 @@ fn ask(
 /// keeps what arrived and says why (Mac test 3.12b). Never an error to the
 /// caller (case 9).
 pub fn fetch_events(since: i64, until: i64, chat_id: Option<&str>, limit: usize) -> EventsReply {
+    fetch(
+        &events_request(since, until, chat_id, limit),
+        limit.min(MAX_EVENTS),
+    )
+}
+
+/// [`new_events_request`]'s events, for the daemon's own feed. What needs to
+/// know that the log is whole asks with [`fetch_events`].
+pub fn fetch_new(since: i64, until: i64, logged: Option<&str>) -> EventsReply {
+    fetch(&new_events_request(since, until, logged), MAX_EVENTS)
+}
+
+fn fetch(request: &str, limit: usize) -> EventsReply {
     #[cfg(unix)]
     {
-        match ask(
-            &events_request(since, until, chat_id, limit),
-            EVENTS_TIMEOUT,
-        ) {
-            Ok(reader) => parse_events_reply(reader, limit.min(MAX_EVENTS)),
+        match ask(request, EVENTS_TIMEOUT) {
+            Ok(reader) => parse_events_reply(reader, limit),
             Err(_) => EventsReply {
                 problem: Some(NOT_RUNNING.into()),
                 ..EventsReply::default()
@@ -230,7 +266,7 @@ pub fn fetch_events(since: i64, until: i64, chat_id: Option<&str>, limit: usize)
     }
     #[cfg(not(unix))]
     {
-        let _ = (since, until, chat_id, limit);
+        let _ = (request, limit);
         EventsReply {
             problem: Some(NOT_RUNNING.into()),
             ..EventsReply::default()
@@ -559,6 +595,37 @@ mod tests {
 
     fn plan(binary: &str, hash: &str, staged: &str, peer: &str) -> Result<InstallPlan, String> {
         terminal_plan(&Names::release(), binary, hash, staged, peer)
+    }
+
+    #[test]
+    fn an_ask_for_new_events_wants_no_check_and_says_what_it_knows() {
+        let value: Value = serde_json::from_str(&new_events_request(1, 2, Some("7-3"))).unwrap();
+        assert_eq!(
+            value,
+            json!({"v": 1, "op": "events", "since": 1, "until": 2, "limit": MAX_EVENTS,
+                   "check": false, "logged": "7-3"})
+        );
+        let value: Value = serde_json::from_str(&new_events_request(1, 2, None)).unwrap();
+        assert_eq!(value.get("logged"), None);
+        // A report's ask is the one it always was: the collector checks.
+        let value: Value = serde_json::from_str(&events_request(1, 2, None, 5)).unwrap();
+        assert_eq!(
+            value,
+            json!({"v": 1, "op": "events", "since": 1, "until": 2, "limit": 5})
+        );
+        let read = |end: &str| parse_events_reply(std::io::Cursor::new(end.to_owned()), 5);
+        let reply = read(r#"{"end":true,"truncated":false,"chainOk":null,"logged":"7-3"}"#);
+        assert!(reply.complete && !reply.chain_ok);
+        assert_eq!(reply.logged.as_deref(), Some("7-3"));
+        for end in [
+            r#"{"end":true,"truncated":false,"chainOk":true}"#.to_owned(),
+            r#"{"end":true,"truncated":false,"chainOk":null,"logged":null}"#.to_owned(),
+            json!({"end": true, "logged": "x".repeat(MAX_LOGGED + 1)}).to_string(),
+        ] {
+            let reply = read(&end);
+            assert!(reply.complete);
+            assert_eq!(reply.logged, None, "{end}");
+        }
     }
 
     #[test]

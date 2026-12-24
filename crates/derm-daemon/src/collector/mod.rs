@@ -284,6 +284,7 @@ pub struct Pump {
     cursor: i64,
     seen: std::collections::HashSet<String>,
     order: std::collections::VecDeque<String>,
+    logged: Option<String>,
 }
 
 impl Pump {
@@ -293,7 +294,13 @@ impl Pump {
             cursor: since,
             seen: Default::default(),
             order: Default::default(),
+            logged: None,
         }
+    }
+
+    /// What the collector called the events it had, once they were all taken.
+    pub fn logged(&self) -> Option<String> {
+        self.logged.clone()
     }
 
     /// The window to ask for next.
@@ -331,13 +338,17 @@ impl Pump {
 pub const PUMP_PAGES: usize = 20;
 
 /// One round: ask, ingest what is new. `fetch` is the collector's events
-/// between two times (`activity::collector::fetch_events` on a Mac).
+/// between two times (`activity::collector::fetch_new` on a Mac).
 ///
 /// Mac test w5 retest 2, MW5-19: past its limit the collector keeps the
 /// newest events of the window and says `truncated` (`log.rs` `read_events`);
 /// the pump then moved its cursor past them, and the older part of a burst
 /// was never asked for again. A truncated reply is followed by asks for the
 /// window before its oldest event, until one is whole or `PUMP_PAGES` ran.
+/// Only a round whose first reply was whole keeps what the collector said it
+/// had (`Pump::logged`). Pages follow the events' times and a reply is cut by
+/// the order they were logged in, so pages can miss a late event, and the
+/// next round has to be sent the window again.
 pub fn pump_once(
     daemon: &Daemon,
     pump: &mut Pump,
@@ -347,9 +358,13 @@ pub fn pump_once(
     let since = pump.since();
     let mut until = now;
     let mut n = 0;
-    for _ in 0..PUMP_PAGES {
-        let reply = fetch(since, until);
+    pump.logged = None;
+    for page in 0..PUMP_PAGES {
+        let mut reply = fetch(since, until);
         let truncated = reply.truncated;
+        if page == 0 && reply.complete && !truncated {
+            pump.logged = reply.logged.take();
+        }
         let oldest = reply.events.iter().map(|e| e.at).min();
         let events = pump.take(reply);
         n += events.len();
@@ -407,13 +422,12 @@ pub fn start(daemon: &Arc<Daemon>, paths: &Paths) {
                 let mut pump = Pump::new(crate::activity::store::now_ms());
                 loop {
                     std::thread::sleep(PUMP_EVERY);
+                    let logged = pump.logged();
                     pump_once(
                         &pumped,
                         &mut pump,
                         crate::activity::store::now_ms(),
-                        |since, until| {
-                            collector::fetch_events(since, until, None, collector::MAX_EVENTS)
-                        },
+                        |since, until| collector::fetch_new(since, until, logged.as_deref()),
                     );
                 }
             });
@@ -714,6 +728,29 @@ mod tests {
         assert_eq!(pump_once(&daemon, &mut pump, 5_000, fetch), 2_500);
         // Nothing new the next round.
         assert_eq!(pump_once(&daemon, &mut pump, 6_000, fetch), 0);
+        assert_eq!(pump.logged(), None);
+        // What a whole first reply said is kept, and not a later page's.
+        let named = |since: i64, until: i64| EventsReply {
+            logged: Some("7-1".into()),
+            ..fetch(since, until)
+        };
+        let mut pump = Pump::new(1_000 + PUMP_OVERLAP_MS);
+        pump_once(&daemon, &mut pump, 5_000, named);
+        assert_eq!(pump.logged(), None);
+        let mut pump = Pump::new(1_400 + PUMP_OVERLAP_MS);
+        pump_once(&daemon, &mut pump, 5_000, named);
+        assert_eq!(pump.logged().as_deref(), Some("7-1"));
+        // A round that was cut short, or got no reply, forgets it.
+        for (truncated, complete) in [(true, true), (false, false)] {
+            pump.logged = Some("7-1".into());
+            pump_once(&daemon, &mut pump, 6_000, |_, _| EventsReply {
+                truncated,
+                complete,
+                logged: Some("7-2".into()),
+                ..EventsReply::default()
+            });
+            assert_eq!(pump.logged(), None);
+        }
         let _ = std::fs::remove_dir_all(root);
     }
 
