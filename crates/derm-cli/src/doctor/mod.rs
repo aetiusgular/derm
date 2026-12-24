@@ -1817,7 +1817,7 @@ fn on_failure(id: &str, row: &Value, env: &Env, installed: Option<&str>) -> OnFa
     // one in hooks.json.
     if !cfg!(windows) && own.is_none() && plugin == Some(false) && reads != Some(false) {
         out.problem = Some(format!(
-            "derm's plugin in Codex is an earlier one: when its hook fails, Codex runs the call. Put this release's in its place: codex plugin marketplace remove derm, then codex plugin marketplace add opone111/derm --ref v{}, then codex plugin add derm@derm. Then start codex once and choose \"Trust all and continue\"",
+            "derm's plugin in Codex is an earlier one: when its hook fails, Codex runs the call. Put this release's in its place: codex plugin marketplace remove derm, then codex plugin marketplace add aetiusgular/derm --ref v{}, then codex plugin add derm@derm. Then start codex once and choose \"Trust all and continue\"",
             env!("CARGO_PKG_VERSION")
         ));
     }
