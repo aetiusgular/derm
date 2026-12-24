@@ -136,6 +136,17 @@ enum Line {
     Other,
 }
 
+/// The derm that `line` names by its path, and starts with nothing in front.
+pub(super) fn program_of(line: &str) -> Option<&Path> {
+    let quoted = line.trim_start().strip_prefix('\'');
+    let program = match quoted {
+        Some(quoted) => quoted.split('\'').next()?,
+        None => line.split_whitespace().next()?,
+    };
+    let is_derm = kind_of(line) == Line::Derms && program.ends_with("/derm");
+    is_derm.then_some(Path::new(program))
+}
+
 fn kind_of(line: &str) -> Line {
     // What a shell reads as more than words.
     if line.contains(['$', '`', ';', '&', '|', '<', '>', '(', '\\', '\n']) {
@@ -199,7 +210,7 @@ pub(super) struct Hook<'a> {
     pub home: Option<&'a Path>,
     pub over: Over,
     pub when: When,
-    /// Whether the agent starts the line itself, with no shell in front.
+    /// Whether the agent starts derm itself, with no shell in front.
     pub direct: bool,
 }
 
@@ -222,10 +233,6 @@ impl Hook<'_> {
         };
         if let Some(set) = sets.iter().find(is_looked_up) {
             return Some(by_name(set));
-        }
-        // A derm with no loader, as the releases for Linux are, goes by none of these.
-        if self.direct && cfg!(target_feature = "crt-static") {
-            return None;
         }
         if let Some(set) = sets.iter().find(|set| {
             let is_of_the_shell = !self.direct && is_of_a_shell(&set.name);

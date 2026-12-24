@@ -9,16 +9,17 @@
 //!
 //! The hook gets the variables that the project's settings set. derm's plugin starts it by
 //! `/bin/sh`, which some of them keep from running (`variables`). In a chat of `derm run`
-//! Claude Code starts derm itself, so there derm looks for them where it has a loader too.
+//! Claude Code starts derm itself, so there derm looks for them only where they can reach
+//! into this derm (`loader`).
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use serde_json::{json, Value};
 
 use super::variables::{self, Hook, Over, When};
 use super::{
-    above, command, hooks, in_place, is_home, members, notes, read, same_command, stands_in,
-    unescaped, Settings, Taken,
+    above, command, hooks, in_place, is_home, loader, members, notes, read, same_command,
+    stands_in, unescaped, Settings, Taken,
 };
 use crate::watch::register::settings_gate;
 use crate::watch::status::Env;
@@ -34,6 +35,10 @@ pub(super) fn files(env: &Env) -> Vec<PathBuf> {
 /// The variable of the project's that keeps derm's hook from running, where Claude Code
 /// starts derm by itself (`direct`) or by a shell.
 pub(super) fn in_variables(env: &Env, direct: bool) -> Option<Taken> {
+    let derm = crate::run::gate_exe();
+    if direct && derm.is_some_and(|derm| !loader::is_open(Path::new(&derm))) {
+        return None;
+    }
     let hook = Hook {
         agent: "Claude Code",
         shell: "/bin/sh",

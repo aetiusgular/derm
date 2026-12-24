@@ -31,6 +31,7 @@ mod crush;
 mod droid;
 mod gemini;
 mod goose;
+mod loader;
 mod mistral_vibe;
 mod oh_my_pi;
 mod openclaude;
@@ -80,7 +81,7 @@ pub fn refusal(a: &Args, cwd: &Path, acp: bool) -> Result<(), String> {
         "command-code" => command_code::taken(&a.rest, &env),
         "copilot-cli" => copilot_cli::taken(&a.rest, &env),
         "droid" => droid::unread(&a.rest, &env),
-        "crush" => crush::taken(&env, When::Start),
+        "crush" => crush::taken(&env),
         "gemini" => gemini::taken(&a.rest, &env, When::Start),
         "goose" => goose::taken(&env),
         "openclaude" => openclaude::taken(&a.rest, &env),
@@ -278,7 +279,7 @@ pub fn here(id: &str, env: &Env) -> Option<Registered> {
         }
         "command-code" => stops(command_code::taken(&[], env)).or_else(|| command_code::here(env)),
         "copilot-cli" => stops(copilot_cli::taken(&[], env)),
-        "crush" => stops(crush::taken(env, When::Asked)).or_else(|| crush::here(env)),
+        "crush" => stops(crush::taken(env)).or_else(|| crush::here(env)),
         "droid" => droid::here(env),
         "codex" => {
             let codex_home = super::own_driven::codex_home(env.var("CODEX_HOME"), home);
