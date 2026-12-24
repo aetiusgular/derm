@@ -11,7 +11,7 @@ const root = fileURLToPath(new URL("../", import.meta.url));
 const text = (p: string) => readFileSync(root + p, "utf8");
 const schema = JSON.parse(text("contracts/settings.schema.json"));
 const valid = new Ajv2020({ strict: false }).compile(schema);
-const KEYS = [...Object.keys(schema.properties).filter((k) => k !== "version"), "pi"];
+const KEYS = Object.keys(schema.properties).filter((k) => k !== "version");
 
 // The pages a person reads. The release notes tell what a version did.
 const PAGES = execFileSync("git", ["ls-files", "README.md", "docs/*.md", "packages/*/README.md", "packaging/*README.md", "library/*.md"], { cwd: root, encoding: "utf8" })
@@ -64,10 +64,9 @@ describe("a page that gives a setting gives a whole file", () => {
     const given = lines.flatMap(({ at, line }) => files(line).map((f) => ({ at, line, f }))).filter(({ f }) => KEYS.some((k) => f.includes(`"${k}"`)));
     expect(given.length).toBeGreaterThan(5);
     for (const { at, line, f } of given) {
-      // derm-pi reads a key of its own that the schema does not have: there
-      // the page has to say what derm does with such a file.
-      if ("pi" in JSON.parse(f)) expect(line, at).toMatch(/derm itself does not know the `pi` key and ignores the whole file/);
-      else expect(valid(JSON.parse(f)), `${at}: ${f}`).toBe(true);
+      expect(valid(JSON.parse(f)), `${at}: ${f}`).toBe(true);
+      // `pi` is new in 0.3.0: the page says what an older derm does with it.
+      if ("pi" in JSON.parse(f)) expect(line, at).toMatch(/derm 0\.2\.2 and older do not know it and ignore the whole file/);
     }
   });
 

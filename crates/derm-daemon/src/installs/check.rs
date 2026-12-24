@@ -121,9 +121,14 @@ pub fn parse_settings(text: &str) -> Result<CheckSettings, String> {
                 | "agents"
                 // Step S1: the sign-in modes (derm run's, derm agents').
                 | "signin"
+                // derm-pi's switches (its own code reads them).
+                | "pi"
         ) {
             return Err(format!("has a key the schema does not name ({k})"));
         }
+    }
+    if let Some(p) = obj.get("pi") {
+        derm_tap::settings::pi_ok(p)?;
     }
     let mut s = CheckSettings::default();
     if let Some(installs) = obj.get("installs") {

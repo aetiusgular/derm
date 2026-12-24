@@ -224,12 +224,19 @@ pub fn parse(text: &str) -> Result<Settings, String> {
                 // Step S1: the sign-in modes, read by `derm run`, `derm
                 // agents` and `derm signin`; their shape is checked here.
                 | "signin"
+                // derm-pi's switches, read by its own code
+                // (`packages/derm-pi/src/content-switch.ts`); their shape is
+                // checked here.
+                | "pi"
         ) {
             return Err(format!("has a key the schema does not name ({k})"));
         }
     }
     if let Some(a) = obj.get("agents") {
         agents_ok(a)?;
+    }
+    if let Some(p) = obj.get("pi") {
+        pi_ok(p)?;
     }
     let mut s = Settings::default();
     if let Some(v) = obj.get("signin") {
@@ -273,6 +280,22 @@ pub fn parse(text: &str) -> Result<Settings, String> {
         }
     }
     Ok(s)
+}
+
+/// `pi` (`contracts/settings.schema.json`): derm-pi's two switches,
+/// `freezeInput` and `redactResults`, each true or false. derm reads neither;
+/// any other key or value refuses the file, as elsewhere in it.
+pub fn pi_ok(v: &Value) -> Result<(), String> {
+    let o = v.as_object().ok_or("has pi that is not an object")?;
+    for (k, v) in o {
+        if !matches!(k.as_str(), "freezeInput" | "redactResults") {
+            return Err(format!("has pi.{} the schema does not allow", shown_key(k)));
+        }
+        if !v.is_boolean() {
+            return Err(format!("has pi.{k} that is not true or false"));
+        }
+    }
+    Ok(())
 }
 
 /// `signin` (`contracts/settings.schema.json`, step S1): `claude-code`,

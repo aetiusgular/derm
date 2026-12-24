@@ -97,6 +97,15 @@
         }
       },
       "additionalProperties": false
+    },
+    "pi": {
+      "description": "derm-pi's switches, both on unless the file says false. `freezeInput`: an allowed call's input is held as it was judged, so nothing changes it before Pi runs it. `redactResults`: text that looks like a secret is taken out of a tool's result before the model reads it (best effort). Only derm-pi reads them (`packages/derm-pi/src/content-switch.ts`); derm checks their shape and does nothing else with them.",
+      "type": "object",
+      "properties": {
+        "freezeInput": { "type": "boolean", "default": true },
+        "redactResults": { "type": "boolean", "default": true }
+      },
+      "additionalProperties": false
     }
   },
   "additionalProperties": false
