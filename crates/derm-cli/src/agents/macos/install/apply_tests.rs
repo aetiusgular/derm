@@ -1133,7 +1133,6 @@ fn g2a_6_a_real_install_refuses_without_a_person_through_sudo() {
 #[cfg(unix)]
 #[test]
 fn l4_the_installer_runs_no_uname_or_id_from_path() {
-    use std::os::unix::fs::PermissionsExt;
     let me = login_name();
     if me == "root" {
         return; // as root on macOS the run would go on to make changes
@@ -1152,8 +1151,8 @@ fn l4_the_installer_runs_no_uname_or_id_from_path() {
     ] {
         let f = stubs.join(name);
         let body = format!("#!/bin/sh\necho {name} >>'{}'\necho {out}\n", ran.display());
-        std::fs::write(&f, body).unwrap();
-        std::fs::set_permissions(&f, std::fs::Permissions::from_mode(0o755)).unwrap();
+        // A stand-in that cannot be started would pass for one that was not run.
+        crate::test_exec::write_exec(&f, body.as_bytes(), 0o755);
     }
     let (code, stdout, err) =
         real_install(&format!("{}:/usr/bin:/bin", stubs.display()), Some(&me));
@@ -3259,10 +3258,13 @@ impl UndoScript {
         std::fs::create_dir_all(self.at(p).parent().unwrap()).unwrap();
         std::fs::write(self.at(p), text).unwrap();
     }
+    /// Written by a child (rules case 154). While another test's fork holds a
+    /// stand-in open for writing it cannot be started, and `sh` then goes on
+    /// to the next folder of `PATH` without a word: this machine's `uname`.
     fn program(&self, p: &str, body: &str) {
-        use std::os::unix::fs::PermissionsExt;
-        self.put(p, &format!("#!/bin/sh\n{body}\n"));
-        std::fs::set_permissions(self.at(p), std::fs::Permissions::from_mode(0o755)).unwrap();
+        let file = self.at(p);
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        crate::test_exec::write_exec(&file, format!("#!/bin/sh\n{body}\n").as_bytes(), 0o755);
     }
     /// What an install leaves, with `undo` for derm's root copy's part.
     fn install(&self, undo: &str) {
