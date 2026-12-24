@@ -282,6 +282,7 @@ pub fn decide_call(loaded: &LoadedPolicy, call: &GateCall, env: &Env) -> GateAns
     // never lower it; the base's stub returns it unchanged.
     // Fix pass 6 (note BE section 2.3): a call that stops derm's daemon
     // asks, before taint reads the answer.
+    let _call = super::work::call();
     let answer = really(decide_call_inner(loaded, call, env), call, env);
     let answer = super::daemon_stop::adjust(answer, call);
     let answer = super::taint::adjust(answer, call, env);

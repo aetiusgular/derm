@@ -36,7 +36,8 @@
 //!   (`patch_paths::named`, Codex's `apply_patch`);
 //! - a walk with no `path` (Grep, Glob, find, ls, grep): the call's folder.
 //!
-//! How a path is read: as written, trimmed (Claude Code's `expandPath`), and
+//! How a path is read: as written, trimmed, as Claude Code's `expandPath`
+//! reads it ([`claude_spelling`]: trimmed as JavaScript trims, then `~`), and
 //! as Pi 1.6.0's `resolveToCwd` reads it (`utils/paths.js:100-128`: Unicode
 //! spaces as spaces, a leading `@` dropped, `~` and `~/` as `$HOME`, a
 //! `file://` URL decoded); each joined to the call's folder lexically (`..`
@@ -91,7 +92,7 @@
 
 use std::path::{Path, PathBuf};
 
-use derm_core::policy::{Step, SHELL_TOOLS};
+use derm_core::policy::{js_trim, Step, SHELL_TOOLS};
 use derm_core::project::layout;
 use serde_json::Value;
 
@@ -345,6 +346,7 @@ fn check_with(
     if cfg!(not(unix)) || SHELL_TOOLS.contains(&normalized) {
         return None;
     }
+    super::work::start();
     let mut named: Vec<String> = Vec::new();
     if let Value::Object(fields) = input {
         for k in PATH_KEYS {
@@ -399,11 +401,14 @@ fn check_with(
         base: base.as_deref(),
         home,
         tries,
-        seen: Vec::new(),
+        seen: std::collections::HashMap::new(),
         found: None,
         unresolved: false,
     };
     for s in &named {
+        if super::work::over().is_some() {
+            break;
+        }
         let readings = if tries.language {
             readings_of(s)
         } else {
@@ -445,11 +450,11 @@ fn check_with(
             Step::SecretPath,
             "input names a folder that holds agent accounts' sign-in stores".into(),
         )),
-        None if probe.unresolved => Some((
-            Step::SecretPath,
-            "a path the tool names cannot be resolved, so derm cannot tell whether it reaches an agent account's sign-in store".into(),
-        )),
-        None => None,
+        None => super::work::over()
+            .or(probe.unresolved.then_some(
+                "a path the tool names cannot be resolved, so derm cannot tell whether it reaches an agent account's sign-in store",
+            ))
+            .map(|why| (Step::SecretPath, why.into())),
     }
 }
 
@@ -466,7 +471,7 @@ struct Probe<'a> {
     base: Option<&'a Path>,
     home: Option<&'a str>,
     tries: Tries,
-    seen: Vec<(String, Reading)>,
+    seen: std::collections::HashMap<String, Reading>,
     found: Option<Reach>,
     unresolved: bool,
 }
@@ -474,7 +479,7 @@ struct Probe<'a> {
 impl Probe<'_> {
     /// `s`'s reading; what it reaches is noted for the call.
     fn get(&mut self, s: &str) -> Reading {
-        if let Some((_, r)) = self.seen.iter().find(|(k, _)| k == s) {
+        if let Some(r) = self.seen.get(s) {
             return *r;
         }
         let r = reach_of(s, self.base, self.home, self.tries);
@@ -486,7 +491,7 @@ impl Probe<'_> {
             });
         }
         self.unresolved |= r.unresolved;
-        self.seen.push((s.to_string(), r));
+        self.seen.insert(s.to_string(), r);
         r
     }
 
@@ -591,7 +596,7 @@ impl Probe<'_> {
 }
 
 fn exists(p: &str) -> bool {
-    Path::new(p).exists()
+    super::work::id(Path::new(p)).is_some()
 }
 
 /// The less certain of two answers: an uncomputed try, then a miss.
@@ -637,15 +642,22 @@ fn nf_stable(s: &str) -> bool {
 }
 
 /// What one named path reaches, in any of its spellings: as written,
-/// trimmed and as Pi's `resolveToCwd` reads it, each joined lexically and
-/// as the kernel walks it, each also shell-unescaped with `tries.unescape`,
-/// and each with [`fallbacks`].
+/// trimmed, and as Claude Code's `expandPath` and Pi's `resolveToCwd` read
+/// it, each joined lexically and as the kernel walks it, each also
+/// shell-unescaped with `tries.unescape`, and each with [`fallbacks`].
 fn reach_of(s: &str, base: Option<&Path>, home: Option<&str>, tries: Tries) -> Reading {
     let mut out = Reading::default();
+    // Some ten spellings, each of them gone through some twenty times.
+    if !super::work::spend(200 * (50 + s.len())) {
+        out.unresolved = true;
+        return out;
+    }
     let mut spellings = vec![s.to_string(), s.trim().to_string()];
-    match pi_spelling(s, home) {
-        Ok(p) => spellings.push(p),
-        Err(()) => out.unresolved = true,
+    for sp in [claude_spelling(s, home), pi_spelling(s, home)] {
+        match sp {
+            Ok(p) => spellings.push(p),
+            Err(()) => out.unresolved = true,
+        }
     }
     if tries.language {
         for sp in [omp_spelling(s, home), openclaw_spelling(s, home)] {
@@ -727,11 +739,13 @@ fn reach_of(s: &str, base: Option<&Path>, home: Option<&str>, tries: Tries) -> R
 /// `read-json.ts:94-99`); and, when it splits, each part on `;`, `,` and
 /// whitespace (`path-utils.ts:589-598, 659-764`), trimmed and stripped of
 /// outer double quotes (`normalizePathLikeInput`, `:577-579`), each cut
-/// the same way. More readings only add asks.
+/// the same way. More readings only add asks, and past what derm looks up
+/// ([`super::work`]) there are no more: that asks too.
 fn readings_of(s: &str) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
+    let mut seen = std::collections::HashSet::new();
     let mut add = |x: &str| {
-        if !x.is_empty() && !out.iter().any(|o| o == x) {
+        if !x.is_empty() && super::work::spend(20 * x.len()) && seen.insert(x.to_string()) {
             out.push(x.to_string());
         }
     };
@@ -829,6 +843,9 @@ fn candidates_open(x: &str, probe: &Probe) -> Open {
     ends.push((x.len(), '\0'));
     for (i, c) in ends {
         let prefix = &x[..i];
+        if !super::work::spend(prefix.len()) {
+            return Open::Uncomputed;
+        }
         let lower = prefix.to_ascii_lowercase();
         let archive = c != '?' && ARCHIVE_EXTS.iter().any(|e| ends_with_ext(&lower, e));
         let sqlite = ["sqlite", "sqlite3", "db", "db3"]
@@ -1400,6 +1417,19 @@ fn openclaw_media_ref(s: &str) -> bool {
         .is_some_and(|r| media(r.trim_matches(is_js_space)))
 }
 
+/// The path as Claude Code 2.1.322's `expandPath` reads it before joining it
+/// (the `claude` binary's own function): trimmed as JavaScript trims
+/// ([`js_trim`]: U+FEFF too), then `~` and `~/` from `os.homedir()`, which is
+/// `$HOME`. `Err` with no `$HOME`.
+fn claude_spelling(s: &str, home: Option<&str>) -> Result<String, ()> {
+    let p = js_trim(s);
+    if p == "~" || p.starts_with("~/") {
+        let home = home.filter(|h| h.starts_with('/')).ok_or(())?;
+        return Ok(format!("{}{}", home.trim_end_matches('/'), &p[1..]));
+    }
+    Ok(p.to_string())
+}
+
 /// The path as Pi 1.6.0's `resolveToCwd` reads it before joining it
 /// (`utils/paths.js:100-123`: `normalizeUnicodeSpaces`, `stripAtPrefix`,
 /// `~` and `~/` from `os.homedir()`, which is `$HOME`, and a `file://` URL
@@ -1827,5 +1857,51 @@ mod tests {
             ),
             None
         );
+    }
+
+    /// Every place where a path may be cut was a path of its own, with a copy
+    /// of all that stands before it: twice the length took four times the
+    /// memory.
+    #[test]
+    fn a_long_path_field_is_not_copied_without_an_end() {
+        for n in [100, 10_000] {
+            let s = "a:".repeat(n);
+            let bytes: usize = readings_of(&s).iter().map(String::len).sum();
+            assert!(bytes >= s.len(), "{n}: {bytes}");
+            assert!(bytes <= 8_000_000, "{n}: {bytes}");
+        }
+    }
+
+    /// The disk of another machine may take a while for each answer: a call
+    /// with many names waited for all of them. One with one name is looked up
+    /// to its end, under each home `~` may be.
+    #[test]
+    fn a_call_waits_for_a_slow_disk_only_so_long() {
+        use crate::gate::work::on_a_slow_disk;
+        use serde_json::json;
+        let slow = std::time::Duration::from_millis(20);
+        let homes = [Some("/nowhere/a"), Some("/nowhere/b")];
+        let cwd = std::env::temp_dir();
+        let asks = |tool: &str, input: Value| {
+            check_homes(Some("codex"), tool, &input, Some(&cwd), &homes, homes[0])
+        };
+        let one = || asks("read", json!({"path": "a/b.ts"}));
+        assert_eq!(one(), None);
+        assert_eq!(on_a_slow_disk(slow, one), None);
+        let files: String = (0..200)
+            .map(|i| {
+                format!(
+                    "*** Add File: d{i}/f.ts
++x
+"
+                )
+            })
+            .collect();
+        let patch = json!({"input": format!("*** Begin Patch
+{files}*** End Patch")});
+        let many = || asks("apply_patch", patch.clone());
+        assert_eq!(many(), None);
+        let (_, why) = on_a_slow_disk(slow, many).expect("a slow disk");
+        assert!(why.contains("the disk answers too slowly"), "{why}");
     }
 }

@@ -581,7 +581,7 @@ fn plugin_bare_servers(server: &str) -> Vec<&str> {
 /// JavaScript's `String.prototype.trim`, so the three matchers drop the same
 /// characters (integration w2 review, W2-S11): Rust's `trim` keeps U+FEFF
 /// and drops U+0085, JavaScript's the other way round.
-fn js_trim(raw: &str) -> &str {
+pub fn js_trim(raw: &str) -> &str {
     raw.trim_matches(|c: char| (c.is_whitespace() && c != '\u{85}') || c == '\u{feff}')
 }
 

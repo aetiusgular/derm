@@ -1497,6 +1497,20 @@ impl Plan {
     }
 }
 
+/// Lets the chat read `file` under srt, which hides `~/.derm`: a literal path, read-only
+/// (as the chat's own file, `Inputs::chat_file`).
+pub fn srt_may_read(p: &mut Plan, file: &Path) -> Result<(), String> {
+    let Some(text) = p.srt_settings.as_deref() else {
+        return Ok(());
+    };
+    let mut v: serde_json::Value = serde_json::from_str(text).map_err(|e| e.to_string())?;
+    let list = v["filesystem"]["allowRead"].as_array_mut();
+    let list = list.ok_or("internal: srt's settings name no file that it may read")?;
+    list.push(json!({"path": file.to_string_lossy(), "literal": true}));
+    p.srt_settings = Some(serde_json::to_string_pretty(&v).map_err(|e| e.to_string())?);
+    Ok(())
+}
+
 /// The plan as the terminal shows it: argv, variable names (values only for
 /// variables that carry no secret), the srt settings.
 pub fn describe(p: &Plan) -> String {

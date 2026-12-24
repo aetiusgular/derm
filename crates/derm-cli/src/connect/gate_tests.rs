@@ -263,8 +263,11 @@ fn claude_format_list_beside_orcas_entry_and_out_again() {
     assert_eq!(groups.len(), 2);
     assert!(json::compact(&groups[0]).contains("Orca.app"));
     let ours = json::compact(&groups[1]);
+    let name = gate::read_gate_name(&home).unwrap().unwrap();
     assert!(
-        ours.contains(&format!("\"command\": \"{derm} hook openclaude pre\"")),
+        ours.contains(&format!(
+            "\"command\": \"{derm} hook openclaude pre # {name}\""
+        )),
         "{ours}"
     );
     assert!(ours.contains("\"timeout\": 120"), "{ours}");
@@ -274,6 +277,49 @@ fn claude_format_list_beside_orcas_entry_and_out_again() {
     let r = go(&home, &["openclaude", "--ungate", "--write"]);
     assert_eq!(r.code, 0, "{}{}", r.out, r.err);
     assert_eq!(parse(&read(&cfg)), parse(before));
+}
+
+#[cfg(unix)]
+/// Command Code, OpenClaude and Qwen Code run one of two hooks that are the same to them,
+/// and take the project's: Qwen Code goes by the name and the command, the other two by
+/// the command. So derm's has the name drawn for you, and an entry from an earlier release
+/// gets it.
+#[test]
+fn a_hook_that_a_project_can_have_too_takes_a_name_it_cannot_know() {
+    let home = scratch("gate-drawn");
+    let derm = fake_derm(&home);
+    let mut names = Vec::new();
+    for (agent, file, earlier) in [
+        ("openclaude", ".openclaude/settings.json", ""),
+        ("qwen-code", ".qwen/settings.json", r#""name": "derm", "#),
+        ("command-code", ".commandcode/settings.json", ""),
+    ] {
+        let file = home.join(file);
+        fs::create_dir_all(file.parent().unwrap()).unwrap();
+        let hook = format!(
+            r#"{{"type": "command", "command": "{derm} hook {agent} pre", {earlier}"timeout": 120}}"#
+        );
+        let before =
+            format!(r#"{{"hooks": {{"PreToolUse": [{{"matcher": "*", "hooks": [{hook}]}}]}}}}"#);
+        fs::write(&file, before).unwrap();
+        let r = go(&home, &[agent, "--gate", "--write"]);
+        assert_eq!(r.code, 0, "{agent}: {}{}", r.out, r.err);
+        let name = gate::read_gate_name(&home).unwrap().unwrap();
+        let text = read(&file);
+        assert_eq!(text.matches(" hook ").count(), 1, "{text}");
+        let named = match agent {
+            "qwen-code" => format!("\"name\": \"{name}\""),
+            _ => format!("{derm} hook {agent} pre # {name}\""),
+        };
+        assert!(text.contains(&named), "{agent}: {text}");
+        let r = go(&home, &[agent, "--gate", "--write"]);
+        assert!(r.out.contains("already registered"), "{agent}: {}", r.out);
+        let r = go(&home, &[agent, "--ungate", "--write"]);
+        assert_eq!(r.code, 0, "{agent}: {}{}", r.out, r.err);
+        assert!(!read(&file).contains(" hook "), "{agent}: {}", read(&file));
+        names.push(name);
+    }
+    assert!(names.iter().all(|name| *name == names[0]), "{names:?}");
 }
 
 #[cfg(unix)]
@@ -1452,7 +1498,10 @@ fn codexs_plugin_hooks_run_the_launcher() {
             format!("/bin/sh \"$PLUGIN_ROOT/hooks/derm-gate.sh\" codex {arg}")
         );
     }
-    assert_eq!(h["hooks"]["PreToolUse"][0]["hooks"][0]["timeout"], 120);
+    let pre = &h["hooks"]["PreToolUse"][0]["hooks"][0];
+    assert_eq!(pre["timeout"], 120);
+    // Codex 0.173.0 and later block the call when this hook fails.
+    assert_eq!(pre["onFailure"], "block");
 }
 
 #[cfg(unix)]
@@ -1917,6 +1966,17 @@ fn derm_hook_rows() -> Vec<gate::Agent> {
 }
 
 #[cfg(unix)]
+/// What a row's line has behind `derm hook <agent> pre`: in OpenClaude and Command Code,
+/// which know a hook by its command, the name drawn for you, which a shell takes for a
+/// comment.
+fn the_name(agent: &str) -> &'static str {
+    match agent {
+        "openclaude" | "command-code" => " # {gatename}",
+        _ => "",
+    }
+}
+
+#[cfg(unix)]
 /// Ports "covers every dialect": every command-hook agent `derm hook`
 /// answers but Claude Code, Codex, Gemini and Hermes (whose gates install
 /// through their own plugin files) has a row that runs `derm hook <agent>
@@ -1933,10 +1993,8 @@ fn every_command_hook_agent_has_a_derm_hook_row() {
             .iter()
             .find(|r| r.agent == agent)
             .unwrap_or_else(|| panic!("{agent} has no derm hook row"));
-        assert_eq!(
-            row.command.as_deref(),
-            Some(format!("{{derm}} hook {agent} pre").as_str())
-        );
+        let line = format!("{{derm}} hook {agent} pre{}", the_name(agent));
+        assert_eq!(row.command.as_deref(), Some(line.as_str()));
         assert!(events.contains(&"pre"), "{agent}");
         assert_eq!(row.markers[0], format!("/derm hook {agent} "));
     }
@@ -2169,7 +2227,8 @@ fn each_registered_line_runs_derm_hook() {
             "{}",
             row.agent
         );
-        let words: Vec<&str> = line.split_whitespace().collect();
+        let words = line.strip_suffix(the_name(&row.agent)).unwrap();
+        let words: Vec<&str> = words.split_whitespace().collect();
         assert_eq!(words, [derm.as_str(), "hook", row.agent.as_str(), "pre"]);
     }
 }

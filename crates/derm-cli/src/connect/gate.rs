@@ -137,9 +137,11 @@ pub fn read_gate_name(home: &Path) -> Result<Option<String>, String> {
     Ok(Some(name.to_string()))
 }
 
-/// Whether the row names its entry `{gatename}`.
+/// Whether the row names its entry `{gatename}`, or has it in its command.
 pub fn uses_gate_name(agent: &Agent) -> bool {
-    agent.steps.iter().any(Step::takes_gate_name)
+    let command = agent.command.as_deref();
+    command.is_some_and(|c| c.contains("{gatename}"))
+        || agent.steps.iter().any(Step::takes_gate_name)
 }
 
 impl Step {
@@ -155,6 +157,7 @@ impl Step {
             Step::TomlArrayEntry { entry, .. } => entry
                 .iter()
                 .any(|(_, v)| matches!(v, Value::Str(x) if x == "{gatename}")),
+            Step::JsonArrayEntry { entry, .. } => json::compact(entry).contains("{gatename}"),
             _ => false,
         }
     }
@@ -2345,6 +2348,10 @@ pub fn run(o: &Opts, ctx: &mut Ctx) -> Result<u8, String> {
         }
     } else {
         (None, false)
+    };
+    let command = match &gate_name {
+        Some(name) => command.map(|c| c.replace("{gatename}", name)),
+        None => command,
     };
     let command_post = agent.command_post.as_deref().and_then(|t| {
         derm.as_deref()

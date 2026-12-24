@@ -18,6 +18,7 @@ describe("terminal-bench bundle", () => {
   it("trusts the plugin's hooks the way the contract check does", () => {
     const hooks = JSON.parse(readFileSync(path.join(REPO, "packages", "derm-codex-plugin", "hooks", "hooks.json"), "utf8"));
     expect(trustToml(hooks)).toBe(checkTrust(hooks, "derm@derm"));
+    expect(trustToml(hooks, "derm@derm", { onFailure: false })).toBe(checkTrust(hooks, "derm@derm", { onFailure: false }));
     expect(trustToml(hooks)).toContain('[hooks.state."derm@derm:hooks/hooks.json:pre_tool_use:0:0"]');
   });
 
@@ -36,6 +37,10 @@ describe("terminal-bench bundle", () => {
     expect(policy.version).toBe(1);
     expect(policy.rules.length).toBeGreaterThan(10);
     expect(policy.$comment).toBeUndefined();
+    // One entry for every Codex: the bundle's hooks hold no key that only some of them hash.
+    const hooks = JSON.parse(readFileSync(path.join(out, "mkt/derm/hooks/hooks.json"), "utf8"));
+    expect(readFileSync(path.join(out, "trust.toml"), "utf8")).toBe(`\n${trustToml(hooks)}`);
+    expect(trustToml(hooks)).toBe(trustToml(hooks, "derm@derm", { onFailure: false }));
     expect(() => buildBundle({ out, derm: path.join(root, "missing"), daemon: bin })).toThrow(/no such file/);
   });
 

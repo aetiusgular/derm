@@ -171,6 +171,7 @@ pub fn render_signin(v: &Value) -> String {
 }
 
 /// What `derm status` reads from the machine. Tests build their own.
+#[derive(Clone)]
 pub struct Env {
     pub home: Option<PathBuf>,
     pub path: String,
@@ -189,6 +190,25 @@ impl Env {
             "PI_CODING_AGENT_DIR",
             "OPENCODE_CONFIG",
             "OPENCODE_CONFIG_DIR",
+            "GEMINI_CLI_HOME",
+            "OPENCLAUDE_CONFIG_DIR",
+            "OPENCLAUDE_SIMPLE",
+            "CLAUDE_CODE_SIMPLE",
+            "QWEN_HOME",
+            "QWEN_CODE_SYSTEM_SETTINGS_PATH",
+            "QWEN_CODE_SYSTEM_DEFAULTS_PATH",
+            "QWEN_CODE_SAFE_MODE",
+            "QWEN_CODE_SIMPLE",
+            "COPILOT_HOME",
+            "FACTORY_HOME_OVERRIDE",
+            "OMP_PROFILE",
+            "PI_PROFILE",
+            "PI_CONFIG_DIR",
+            "PI_CONFIG_FILES",
+            "XDG_DATA_HOME",
+            "NODE_ENV",
+            "CRUSH_GLOBAL_CONFIG",
+            "VIBE_HOME",
         ];
         Env {
             home: derm_core::runtime::home_dir(),
@@ -242,7 +262,7 @@ fn agent_row(row: &Value, planned_row: bool, env: &Env, probe: bool) -> Value {
         .map(str::to_string);
     let found = cli.as_deref().and_then(|c| find_on_path(c, &env.path));
     let registered = if status == "built" {
-        register::check(&id, env)
+        register::check_here(&id, env)
     } else {
         Registered::NotBuilt
     };

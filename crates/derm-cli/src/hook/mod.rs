@@ -19,7 +19,9 @@
 pub mod claude_format;
 pub mod native;
 
+use crate::gate::limit::{self, Clock};
 use std::io::Write;
+use std::time::Duration;
 
 /// Which lane's dialect answers an agent.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -196,7 +198,7 @@ pub fn main(args: &[String]) -> u8 {
             }
         }
     }
-    if guards_panics(agent, event) {
+    if before_a_call(event) {
         // A panic's own message can quote the tool input; the reply's
         // reason says what happened, so the hook prints only where.
         std::panic::set_hook(Box::new(|info| {
@@ -207,10 +209,39 @@ pub fn main(args: &[String]) -> u8 {
             let _ = writeln!(std::io::stderr(), "derm: panicked{at}");
         }));
     }
-    let reply = answer(agent, event, &mut std::io::stdin().lock());
-    let _ = std::io::stdout().write_all(reply.stdout.as_bytes());
-    let _ = std::io::stderr().write_all(reply.stderr.as_bytes());
+    let clock = Clock::start(limit::WORK, Some(WAITS));
+    let run = || answer(agent, event, &mut std::io::stdin().lock());
+    let reply = match event {
+        "pre" | "before" => in_time(agent, clock, run),
+        // The call has run.
+        _ => run(),
+    };
+    say(&reply);
     reply.exit
+}
+
+/// The reply of `f` for one call of `agent`. When `clock` is over first, the
+/// agent gets its own no and derm ends ([`limit`]).
+fn in_time(agent: &str, clock: Clock, f: impl FnOnce() -> Reply) -> Reply {
+    limit::or_end(clock, f, || {
+        let r = fail_closed(agent, limit::OVER);
+        say(&r);
+        r.exit
+    })
+}
+
+fn say(r: &Reply) {
+    let _ = std::io::stdout().write_all(r.stdout.as_bytes());
+    let _ = std::io::stderr().write_all(r.stderr.as_bytes());
+}
+
+/// The time an agent waits for its gate, less what the answer takes. derm
+/// registers 120 seconds, of which an ask may wait 90.
+const WAITS: Duration = Duration::from_secs(110);
+
+#[cfg(test)]
+fn a_short_time() -> Clock {
+    Clock::start(Duration::from_millis(200), None)
 }
 
 /// The reply for one call, with stdin passed in (for tests).
@@ -252,7 +283,7 @@ pub fn answer(agent: &str, event: &str, stdin: &mut dyn std::io::Read) -> Reply 
             Family::Native => native::answer(agent, event, stdin),
         }
     };
-    if !guards_panics(agent, event) {
+    if !before_a_call(event) {
         return run();
     }
     match std::panic::catch_unwind(std::panic::AssertUnwindSafe(run)) {
@@ -276,11 +307,12 @@ pub const PANICKED: &str =
 /// input, on stderr; [`fail_closed`] is each one's deny there (exit 2 with
 /// the reason on stderr, Gemini's `decision: "deny"` on stdout), the reply
 /// derm already gives both for a bad call.
-fn guards_panics(agent: &str, event: &str) -> bool {
-    matches!(
-        (agent, event),
-        ("codex", "pre") | ("claude-code", "pre") | ("gemini", "before")
-    )
+///
+/// Every agent since: most of the others read an exit they do not know as
+/// "go on" too (the table in `contracts/hook-dialects.md`), and
+/// [`fail_closed`] is each one's own no.
+fn before_a_call(event: &str) -> bool {
+    matches!(event, "pre" | "before")
 }
 
 #[cfg(test)]
@@ -347,6 +379,44 @@ mod tests {
         }
     }
 
+    /// A panic in the gate ended derm with exit 101, which several agents take
+    /// for "go on". Each agent gets the exit code and the words it reads as a
+    /// no.
+    #[test]
+    fn a_panic_in_the_gate_of_any_agent_is_its_own_no() {
+        let bad: Vec<String> = super::AGENTS
+            .iter()
+            .filter_map(|(agent, _, events)| {
+                super::PANIC_FOR_TEST.with(|p| p.set(true));
+                let r =
+                    std::panic::catch_unwind(|| super::answer(agent, events[0], &mut &b"{}"[..]));
+                super::PANIC_FOR_TEST.with(|p| p.set(false));
+                let Ok(r) = r else {
+                    return Some(format!("{agent}: not caught"));
+                };
+                let said: serde_json::Value = serde_json::from_str(&r.stdout).unwrap_or_default();
+                let no = match *agent {
+                    "gemini" => r.exit == 2 && said["decision"] == "deny",
+                    "goose" => r.exit == 2 && said["decision"] == "block",
+                    "cursor" => r.exit == 0 && said["permission"] == "deny",
+                    "antigravity" | "mistral-vibe" | "hermes" => {
+                        r.exit == 0 && said["decision"] == "deny"
+                    }
+                    "claude-code" | "codex" | "openclaude" | "qwen-code" | "droid"
+                    | "command-code" | "kimi" | "auggie" | "copilot-cli" | "grok" | "crush"
+                    | "kiro" => {
+                        r.exit == 2 && r.stdout.is_empty() && r.stderr.starts_with("derm: ")
+                    }
+                    other => panic!("what does {other} read as a no?"),
+                };
+                let why = format!("{}{}", r.stdout, r.stderr);
+                let named = why.contains("panicked") && !why.contains("forced by a test");
+                (!no || !named).then(|| format!("{agent}: {r:?}"))
+            })
+            .collect();
+        assert!(bad.is_empty(), "{bad:#?}");
+    }
+
     /// Fix pass 9 (note BG section 1): a leading UTF-8 BOM, as Windows
     /// PowerShell 5.1 can put on a hook's stdin, is not a reason to deny.
     #[test]
@@ -387,6 +457,57 @@ mod tests {
     }
 
     use super::*;
+
+    /// The gate of `DERM_TEST_AGENT` at work on a call that does not end, in a
+    /// process of its own.
+    #[test]
+    #[ignore = "started by the test after it"]
+    fn a_call_that_does_not_end() {
+        let agent = std::env::var("DERM_TEST_AGENT").unwrap();
+        let end = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        let r = in_time(&agent, a_short_time(), || {
+            while std::time::Instant::now() < end {
+                std::hint::spin_loop();
+            }
+            Reply {
+                stdout: String::new(),
+                stderr: String::new(),
+                exit: 77,
+            }
+        });
+        std::process::exit(i32::from(r.exit));
+    }
+
+    /// An agent waits for its hook for some time, and several then let the
+    /// call run. derm answers before that, with the no each agent reads.
+    #[test]
+    fn a_call_that_takes_too_long_gets_the_agents_own_no() {
+        let me = std::env::current_exe().unwrap();
+        for (agent, _, _) in AGENTS {
+            let out = std::process::Command::new(&me)
+                .args(["--exact", "hook::tests::a_call_that_does_not_end"])
+                .args(["--ignored", "--nocapture"])
+                .env("DERM_TEST_AGENT", agent)
+                .output()
+                .unwrap();
+            let want = fail_closed(
+                agent,
+                "derm's gate did not get through this call in time, so it blocks the call",
+            );
+            let said = |b: &[u8]| String::from_utf8_lossy(b).into_owned();
+            assert_eq!(out.status.code(), Some(i32::from(want.exit)), "{agent}");
+            assert!(
+                said(&out.stdout).contains(&want.stdout),
+                "{agent}: {}",
+                said(&out.stdout)
+            );
+            assert!(
+                said(&out.stderr).contains(&want.stderr),
+                "{agent}: {}",
+                said(&out.stderr)
+            );
+        }
+    }
 
     #[test]
     fn an_unknown_agent_or_event_is_a_deny() {

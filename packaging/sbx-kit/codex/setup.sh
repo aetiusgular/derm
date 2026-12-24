@@ -16,13 +16,22 @@ fail() {
 kit=/opt/derm-kit
 cfg="${CODEX_HOME:-$HOME/.codex}/config.toml"
 
-[ -f "$kit/trust.toml" ] || fail "$kit/trust.toml is missing; install.sh did not run"
 command -v codex >/dev/null 2>&1 || fail "no codex on PATH in this image"
+
+# Codex trusts a hook by a hash of what it reads in it, and it reads
+# `onFailure` from 0.173.0 on: an entry for each side of that version.
+ver=$(codex --version 2>/dev/null | sed -n '1s/^[^0-9]*\([0-9][0-9]*\)\.\([0-9][0-9]*\).*/\1 \2/p')
+case "$ver" in
+  "") fail "cannot read this Codex's version ($(codex --version 2>&1 | head -n 1))" ;;
+  "0 "*) if [ "${ver#0 }" -lt 173 ]; then trust=$kit/trust-0.172.toml; else trust=$kit/trust.toml; fi ;;
+  *) trust=$kit/trust.toml ;;
+esac
+[ -f "$trust" ] || fail "$trust is missing; install.sh did not run"
 
 codex plugin marketplace add "$kit/mkt" --json >/dev/null || fail "codex plugin marketplace add failed ($(codex --version 2>&1 | head -n 1))"
 codex plugin add derm@derm --json >/dev/null || fail "codex plugin add derm@derm failed ($(codex --version 2>&1 | head -n 1))"
 
 grep -q '^\[plugins\."derm@derm"\]' "$cfg" 2>/dev/null || fail "Codex did not record the plugin in $cfg"
-grep -q 'derm@derm:hooks/hooks.json' "$cfg" || cat "$kit/trust.toml" >> "$cfg"
+grep -q 'derm@derm:hooks/hooks.json' "$cfg" || cat "$trust" >> "$cfg"
 
 echo "derm kit: derm's gate is registered for codex ($(codex --version 2>&1 | head -n 1))"

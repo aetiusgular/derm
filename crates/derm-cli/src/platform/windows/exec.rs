@@ -462,6 +462,11 @@ pub fn wait(child: &mut Child) -> std::io::Result<ExitStatus> {
 /// STATUS_CONTROL_C_EXIT: how a console program ends after Ctrl-C.
 const STATUS_CONTROL_C_EXIT: u32 = 0xC000_013A;
 
+/// Ends the chat whose agent is `child`, with every program of its job.
+pub fn end(child: u32) {
+    with_job(child, |job| job.terminate(1));
+}
+
 /// The exit code for `run.stop` and `derm run`'s own exit. Windows codes are
 /// 32 bits; one outside 0 to 255 becomes 1, so a failure never reads as
 /// success by truncation (256 is not 0). Ctrl-C's status reads as 130, the

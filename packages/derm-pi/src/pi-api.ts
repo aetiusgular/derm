@@ -38,6 +38,8 @@ export interface PiContext {
   cwd: string;
   sessionManager: PiSessionManager;
   signal: AbortSignal | undefined;
+  /** Whether Pi goes by what the project brings (Pi 1.6.0 `core/extensions/types.d.ts`). */
+  isProjectTrusted?(): boolean;
 }
 
 export interface ToolCallEvent {
@@ -175,6 +177,8 @@ export interface PiApi {
   on(event: "session_start", handler: Handler<SessionStartEvent>): () => void;
   on(event: "session_shutdown", handler: Handler<SessionShutdownEvent>): () => void;
   getAllTools(): ToolInfoLike[];
+  /** A copy of the settings that Pi went by, a project's over yours (Pi 1.6.0). */
+  getSettings?(): Record<string, unknown>;
   events: EventBus;
 }
 

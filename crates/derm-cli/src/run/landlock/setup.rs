@@ -353,6 +353,8 @@ pub(crate) fn pi_agent_dir(
             let o = v
                 .as_object_mut()
                 .ok_or_else(|| format!("{}/settings.json is not an object", root.dir.display()))?;
+            let file = root.dir.join("settings.json");
+            crate::run::user::pi_code::check(o, &file, &root.from, root.trusted)?;
             // Review P2R-4: with the tool shell, "never" over root's own
             // choice, so a project's `.pi/settings.json` is not read.
             if shell.is_some() {
@@ -2143,6 +2145,200 @@ mod tests {
         )
         .unwrap_err();
         assert!(e.contains("models.json"), "{e}");
+    }
+
+    /// The settings of a chat whose root-owned `settings.json` holds `text`.
+    fn pi_chat_with(a: &Tmp, text: &str) -> Result<serde_json::Value, String> {
+        let chats = a.0.join("pi-chats");
+        let root = PiRoot {
+            dir: a.0.join("etc-pi"),
+            from: a.0.clone(),
+            // SAFETY: getuid has no preconditions.
+            trusted: unsafe { libc::getuid() },
+        };
+        pi_put(&root.dir.join("settings.json"), text, 0o644);
+        let chats_fd = super::super::rule_fd(chats.to_str().unwrap())
+            .unwrap()
+            .unwrap();
+        let name = uuid::Uuid::new_v4().simple().to_string();
+        let acct = a.0.to_string_lossy().into_owned();
+        let me = root.trusted;
+        let made = pi_agent_dir(&chats_fd.into(), &name, &acct, &acct, &root, me, None, None);
+        assert_eq!(chats.join(&name).exists(), made.is_ok(), "{text}");
+        made.map(|_| {
+            let t = std::fs::read_to_string(chats.join(&name).join("settings.json")).unwrap();
+            serde_json::from_str(&t).unwrap()
+        })
+    }
+
+    /// A file with its folders, closed to others' writes but for its `mode`.
+    fn pi_put(p: &Path, text: &str, mode: u32) {
+        use std::os::unix::fs::DirBuilderExt;
+        std::fs::DirBuilder::new()
+            .recursive(true)
+            .mode(0o755)
+            .create(p.parent().unwrap())
+            .unwrap();
+        std::fs::write(p, text).unwrap();
+        std::fs::set_permissions(p, std::fs::Permissions::from_mode(mode)).unwrap();
+    }
+
+    /// An account with a package of root's, `opt/tools`, that needs `dep`.
+    fn pi_account() -> (Tmp, std::path::PathBuf) {
+        let a = account();
+        pi_store(&a);
+        make(&setup(&a.0, "pi", Vec::new())).unwrap();
+        let tools = a.0.join("opt/tools");
+        pi_put(
+            &tools.join("package.json"),
+            r#"{"dependencies":{"dep":"1"},"optionalDependencies":{"not-here":"1"}}"#,
+            0o644,
+        );
+        pi_put(&tools.join("node_modules/dep/index.js"), "", 0o644);
+        pi_put(&tools.join("x.ts"), "", 0o644);
+        let bin = tools.join("node_modules/.bin");
+        std::fs::create_dir(&bin).unwrap();
+        std::os::unix::fs::symlink("../dep/index.js", bin.join("dep")).unwrap();
+        (a, tools)
+    }
+
+    /// Pi runs the packages and extensions that root's settings name in its
+    /// own process, the one that reads the account's sign-in. Each is a copy
+    /// that only root can change, named by its full path, and the settings
+    /// reach Pi as root wrote them.
+    #[test]
+    fn pi_code_of_roots_named_by_its_full_path_is_loaded() {
+        let (a, tools) = pi_account();
+        let file = tools.join("x.ts");
+        let text = serde_json::json!({
+            "defaultProjectTrust": "never",
+            "packages": [tools, {"source": tools, "extensions": ["x.ts"], "skills": []}, file],
+            "extensions": [file, "-builtin:mcp", "!old/*.ts"],
+            "skills": ["~/skills"],
+        });
+        assert_eq!(pi_chat_with(&a, &text.to_string()), Ok(text));
+        let none = r#"{"packages":[],"extensions":null}"#;
+        assert!(pi_chat_with(&a, none).is_ok());
+    }
+
+    /// Any other entry stops the start. The reason holds the entry as root
+    /// wrote it, what is wrong and what to write, and no chat folder is left.
+    #[test]
+    fn pi_code_that_is_not_roots_alone_stops_the_start_and_says_what_to_write() {
+        let refused = |a: &Tmp, text: serde_json::Value, words: &[&str]| {
+            let e = pi_chat_with(a, &text.to_string()).expect_err(&text.to_string());
+            for w in ["etc-pi/settings.json", "only root can change"]
+                .iter()
+                .chain(words)
+            {
+                assert!(e.contains(w), "{text}: no {w:?} in: {e}");
+            }
+        };
+        let (a, tools) = pi_account();
+        let gone = a.0.join("opt/gone").to_string_lossy().into_owned();
+        let up = tools.join("../tools").to_string_lossy().into_owned();
+        for (entry, words) in [
+            (
+                "npm:@x/tools@^1.2",
+                &[
+                    // Root's own version, and none of its install scripts as root.
+                    "sudo npm install -g --ignore-scripts --prefix /usr/local '@x/tools@^1.2')",
+                    "/usr/local/lib/node_modules/@x/tools",
+                ][..],
+            ),
+            (
+                "npm:tools@>=1.0 <2",
+                &[
+                    "--prefix /usr/local 'tools@>=1.0 <2')",
+                    "/usr/local/lib/node_modules/tools",
+                ],
+            ),
+            ("npm:tools", &["/usr/local/lib/node_modules/tools"]),
+            ("git:github.com/x/tools@v1", &["full path"]),
+            ("https://github.com/x/tools", &["full path"]),
+            ("~/tools", &["full path"]),
+            ("~/x.ts", &["full path"]),
+            ("./tools", &["full path"]),
+            ("tools", &["full path"]),
+            ("", &["full path"]),
+            (&gone, &["No such file"]),
+            (&up, &["real path"]),
+        ] {
+            let quoted = format!("{entry:?}");
+            let words: Vec<&str> = words.iter().copied().chain([&quoted[..]]).collect();
+            refused(&a, serde_json::json!({"packages": [entry]}), &words);
+            refused(
+                &a,
+                serde_json::json!({"packages": [{"source": entry}]}),
+                &words,
+            );
+            refused(&a, serde_json::json!({"extensions": [entry]}), &words);
+        }
+        // What is no list of entries.
+        for text in [
+            serde_json::json!({"packages": tools}),
+            serde_json::json!({"packages": [3]}),
+            serde_json::json!({"packages": [{"skills": []}]}),
+            serde_json::json!({"extensions": {"x": tools}}),
+        ] {
+            refused(&a, text, &["list"]);
+        }
+        // A copy with something in it, on the way to it or beside it that is
+        // not root's alone.
+        type Break = fn(&Path);
+        let breaks: [(&str, Break); 8] = [
+            ("opt can be written", |t| chmod(t.parent().unwrap(), 0o775)),
+            ("tools can be written", |t| chmod(t, 0o757)),
+            ("dep/index.js can be written", |t| {
+                chmod(&t.join("node_modules/dep/index.js"), 0o666)
+            }),
+            ("leads out of", |t| {
+                std::os::unix::fs::symlink("/etc/hostname", t.join("more.ts")).unwrap()
+            }),
+            ("leads out of", |t| {
+                std::os::unix::fs::symlink("not-there", t.join("more.ts")).unwrap()
+            }),
+            // By a step outside, back to where it began.
+            ("leads out of", |t| {
+                let hop = t.parent().unwrap().join("hop");
+                std::os::unix::fs::symlink(t.join("x.ts"), &hop).unwrap();
+                std::os::unix::fs::symlink(&hop, t.join("more.ts")).unwrap()
+            }),
+            ("\"dep\", which it needs", |t| {
+                std::fs::remove_dir_all(t.join("node_modules")).unwrap()
+            }),
+            ("not a file or a folder", |t| {
+                std::os::unix::net::UnixListener::bind(t.join("s")).unwrap();
+            }),
+        ];
+        for (why, break_it) in breaks {
+            let (a, tools) = pi_account();
+            break_it(&tools);
+            refused(&a, serde_json::json!({"packages": [tools]}), &[why]);
+        }
+        // An extension's file counts with the folder it is in.
+        let (a, tools) = pi_account();
+        chmod(&tools.join("package.json"), 0o666);
+        let file = tools.join("x.ts");
+        refused(
+            &a,
+            serde_json::json!({"extensions": [file]}),
+            &["package.json can be written"],
+        );
+        // A link is not the copy: the reason holds the copy's own path.
+        let (a, tools) = pi_account();
+        let link = a.0.join("opt/link");
+        std::os::unix::fs::symlink(&tools, &link).unwrap();
+        let real = tools.to_string_lossy().into_owned();
+        refused(
+            &a,
+            serde_json::json!({"packages": [link]}),
+            &["real path", &real],
+        );
+    }
+
+    fn chmod(p: &Path, mode: u32) {
+        std::fs::set_permissions(p, std::fs::Permissions::from_mode(mode)).unwrap();
     }
 
     /// Request PG-4 (lane PG; P2 integration, red first): Pi 1.6.0's bash

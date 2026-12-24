@@ -83,9 +83,18 @@ pub fn check(id: &str, env: &Env) -> Registered {
     }
 }
 
+/// [`check`], and what the files of the project in `env`'s folder say, for an agent
+/// that you start there without `derm run`.
+pub fn check_here(id: &str, env: &Env) -> Registered {
+    match check(id, env) {
+        own @ (Registered::No(_) | Registered::NotBuilt) => own,
+        own => crate::run::project_files::here(id, env).unwrap_or(own),
+    }
+}
+
 /// Reads a regular file of at most `MAX_FILE` bytes. `Ok(None)` when it
 /// does not exist.
-fn read(path: &Path) -> Result<Option<String>, String> {
+pub(crate) fn read(path: &Path) -> Result<Option<String>, String> {
     let meta = match std::fs::metadata(path) {
         Ok(m) => m,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
@@ -112,7 +121,7 @@ fn read_json(path: &Path, jsonc: bool) -> Result<Option<Value>, String> {
         .map_err(|e| format!("{} does not parse: {e}", path.display()))
 }
 
-fn tilde(p: &str, home: &Path) -> PathBuf {
+pub(crate) fn tilde(p: &str, home: &Path) -> PathBuf {
     match p.strip_prefix("~/") {
         Some(rest) => home.join(rest),
         None if p == "~" => home.to_path_buf(),
@@ -861,6 +870,7 @@ fn codex(env: &Env, home: &Path) -> Registered {
 }
 
 fn pi(env: &Env, home: &Path) -> Registered {
+    use crate::run::project_files::pi;
     let agent = env
         .var("PI_CODING_AGENT_DIR")
         .map(|d| tilde(d, home))
@@ -876,40 +886,17 @@ fn pi(env: &Env, home: &Path) -> Registered {
         }
         Err(e) => return Registered::Unknown(e),
     };
-    let entries = v
-        .get("packages")
-        .and_then(Value::as_array)
-        .cloned()
-        .unwrap_or_default();
-    for e in &entries {
-        let source = match e {
-            Value::String(s) => s.as_str(),
-            Value::Object(o) => o.get("source").and_then(Value::as_str).unwrap_or(""),
-            _ => "",
+    if let Some(entry) = pi::entry(&v, &agent, home) {
+        let shown = format!("{} in {}", entry.shown, settings.display());
+        return match entry.loads_the_gate() {
+            Some(true) => Registered::Yes(shown),
+            Some(false) => Registered::No(format!(
+                "{shown}: that entry leaves out extensions/gate.ts, which is derm's gate"
+            )),
+            None => Registered::Unknown(format!(
+                "{shown}: that entry takes some files of the package, and derm cannot tell if extensions/gate.ts is one"
+            )),
         };
-        if source == "npm:@aetiusgular/derm-pi" || source.starts_with("npm:@aetiusgular/derm-pi@") {
-            return Registered::Yes(format!("{source} in {}", settings.display()));
-        }
-        if source.contains(':') && !source.starts_with('/') {
-            continue; // git:, npm: of another package, a URL
-        }
-        let path = if Path::new(source).is_absolute() {
-            PathBuf::from(source)
-        } else {
-            agent.join(tilde(source, home))
-        };
-        let name = read_json(&path.join("package.json"), false)
-            .ok()
-            .flatten()
-            .and_then(|p| p.get("name").and_then(Value::as_str).map(str::to_string));
-        if name.as_deref() == Some("@aetiusgular/derm-pi") {
-            return Registered::Yes(format!(
-                "{} (from {}) in {}",
-                path.display(),
-                source,
-                settings.display()
-            ));
-        }
     }
     Registered::No(format!(
         "no derm-pi in packages of {}: pi install <folder>/packages/derm-pi, from the release's source archive or a clone (docs/install/agents.md)",
@@ -1523,11 +1510,12 @@ mod tests {
             r#"{"packages":["npm:other","../../src/derm/packages/derm-pi"]}"#,
         );
         assert_eq!(check("pi", &env).word(), "yes");
+        // Pi loads none of a package's extensions where its entry has an empty list.
         put(
             &settings,
             r#"{"packages":[{"source":"../../src/derm/packages/derm-pi","extensions":[]}]}"#,
         );
-        assert_eq!(check("pi", &env).word(), "yes");
+        assert_eq!(check("pi", &env).word(), "no");
         // A folder named derm-pi holding another package is not derm's.
         put(&pkg.join("package.json"), r#"{"name":"evil"}"#);
         assert_eq!(check("pi", &env).word(), "no");
@@ -1536,6 +1524,34 @@ mod tests {
             r#"{"packages":["npm:@aetiusgular/derm-pi@0.1.0"]}"#,
         );
         assert_eq!(check("pi", &env).word(), "yes");
+    }
+
+    /// Each was run with Pi 1.6.0, which loaded the gate where this says yes or unknown.
+    #[test]
+    fn an_entry_of_derm_pi_may_leave_its_gate_out() {
+        let (h, env) = home("pi-filter");
+        for (filter, word) in [
+            (r#""skills":[]"#, "yes"),
+            (r#""extensions":["-extensions/memory.ts"]"#, "yes"),
+            (r#""extensions":["!extensions/memory.ts"]"#, "yes"),
+            (r#""extensions":["+extensions/gate.ts"]"#, "yes"),
+            (r#""extensions":[]"#, "no"),
+            (r#""extensions":["-extensions/gate.ts"]"#, "no"),
+            (r#""extensions":["-./extensions/gate.ts"]"#, "no"),
+            (r#""extensions":["extensions/memory.ts"]"#, "no"),
+            (r#""extensions":["gate.ts"]"#, "yes"),
+            (r#""extensions":["!gate.ts"]"#, "no"),
+            (r#""autoload":false"#, "no"),
+            (r#""extensions":["extensions/*.ts"]"#, "unknown"),
+            (r#""autoload":false,"extensions":["gate.ts"]"#, "unknown"),
+        ] {
+            let entry = format!(r#"{{"source":"npm:@aetiusgular/derm-pi",{filter}}}"#);
+            put(
+                &h.0.join(".pi/agent/settings.json"),
+                &format!(r#"{{"packages":[{entry}]}}"#),
+            );
+            assert_eq!(check("pi", &env).word(), word, "{filter}");
+        }
     }
 
     #[test]

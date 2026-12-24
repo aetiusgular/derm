@@ -103,6 +103,10 @@ pub(crate) struct Spec {
     /// (`codex_mcp.rs`). `None`: nothing is listed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub codex_mcp: Option<codex_mcp::CodexMcp>,
+    /// Set by the mount layer for the stage inside it: the links to root's
+    /// programs it makes before the domain ([`mount::link_programs`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub links: Option<mount::Links>,
     /// C47: the Codex home a sign-in command gets, checked as the account
     /// before it starts (`setup::codex_home_refusal`). A chat's is checked by
     /// its setup.
@@ -258,6 +262,7 @@ pub(crate) fn project_spec(p: &ProjectPaths) -> Spec {
         mount: None,
         resolved: false,
         codex_mcp: None,
+        links: None,
         codex_home: None,
         signin_tmp: None,
     }
@@ -310,6 +315,7 @@ pub(crate) fn chat_spec(p: &ChatPaths) -> Spec {
         mount: None,
         resolved: false,
         codex_mcp: None,
+        links: None,
         codex_home: None,
         signin_tmp: None,
     }
@@ -755,7 +761,12 @@ pub(crate) fn enter(spec: &Spec, argv: &[String]) -> u8 {
     if let Some(layer) = &spec.mount {
         return mount::run(spec, layer, argv, &extra);
     }
-    if let Err(why) = apply(spec) {
+    let path = crate::run::user::project::PATH;
+    let linked = match &spec.links {
+        Some(l) => mount::link_programs(l, path),
+        None => Ok(()),
+    };
+    if let Err(why) = linked.and_then(|()| apply(spec).map(drop)) {
         eprintln!("derm {SUBCOMMAND}: {why}; not starting {}", argv[0]);
         return 126;
     }

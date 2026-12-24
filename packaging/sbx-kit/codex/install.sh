@@ -37,6 +37,7 @@ trap 'exit 143' TERM
 [ -f "$src/derm" ] || fail "$src/derm is missing; the kit was not built by derm run"
 [ -f "$src/policy.json" ] || fail "$src/policy.json is missing; derm run adds the kit only with a policy"
 [ -f "$src/trust.toml" ] || fail "$src/trust.toml is missing; the kit was not built by derm run"
+[ -f "$src/trust-0.172.toml" ] || fail "$src/trust-0.172.toml is missing; the kit was not built by derm run"
 [ -f "$src/mkt/derm/hooks/derm-gate.sh" ] || fail "$src/mkt is missing; the kit was not built by derm run"
 [ -d "$home" ] || fail "$home is missing; this image is not one derm's kit knows"
 
@@ -57,7 +58,7 @@ install -o root -g root -m 0755 "$src/derm" "$bin"
 rm -rf "$dest"
 mkdir -p "$dest"
 cp -R "$src/mkt" "$dest/mkt"
-cp "$src/trust.toml" "$src/setup.sh" "$dest/"
+cp "$src/trust.toml" "$src/trust-0.172.toml" "$src/setup.sh" "$dest/"
 chown -R root:root "$dest"
 chmod -R u=rwX,go=rX "$dest"
 

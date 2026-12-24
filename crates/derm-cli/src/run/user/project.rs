@@ -16,8 +16,6 @@
 
 use super::codex_gate::{codex_gate_args, codex_hook_lines, plain_daemon, SERVER_VARS};
 // G2b: Codex's gate words moved to `codex_gate` (OS-free); these paths stay.
-#[cfg(test)]
-use super::codex_gate::codex_hook_hash;
 pub(crate) use super::codex_gate::{codex_pins, SERVER};
 use super::landlock::{makes_ptys, project_spec, setup, ProjectPaths, Spec};
 use crate::project::ProjectId;
@@ -393,6 +391,11 @@ pub(crate) const PI_PACKAGE: &str = "/usr/local/lib/derm/derm-pi";
 /// Node's module compile cache off (`NODE_DISABLE_COMPILE_CACHE`, Node 22's
 /// `module.enableCompileCache` docs; run on 22.23.5).
 const NODE_CACHE_OFF: (&str, &str) = ("NODE_DISABLE_COMPILE_CACHE", "1");
+/// Node looks for a module that is in no folder above the file that asks for
+/// it in the home too (`$HOME/.node_modules`), and an account chat's home is
+/// the project's. With this word it does not (Node 22.19, 24, 25 and 26, run).
+/// It is for Pi's own node: `mount::tool_command` takes it from a command's.
+pub(crate) const NODE_HOME_OFF: (&str, &str) = ("NODE_OPTIONS", "--no-global-search-paths");
 
 /// F4R-4 (P fix 4's review): ws's two optional native helpers, which Pi
 /// 1.6.0's bundle asks for through `createRequire` only when these are unset
@@ -514,6 +517,7 @@ fn harness_gate_only(
                 env: vec![
                     ("JITI_FS_CACHE".into(), "false".into()),
                     (NODE_CACHE_OFF.0.into(), NODE_CACHE_OFF.1.into()),
+                    (NODE_HOME_OFF.0.into(), NODE_HOME_OFF.1.into()),
                     (WS_OFF[0].0.into(), WS_OFF[0].1.into()),
                     (WS_OFF[1].0.into(), WS_OFF[1].1.into()),
                 ],
@@ -525,6 +529,7 @@ fn harness_gate_only(
                 how: "none",
                 env: vec![
                     (NODE_CACHE_OFF.0.into(), NODE_CACHE_OFF.1.into()),
+                    (NODE_HOME_OFF.0.into(), NODE_HOME_OFF.1.into()),
                     (WS_OFF[0].0.into(), WS_OFF[0].1.into()),
                     (WS_OFF[1].0.into(), WS_OFF[1].1.into()),
                 ],
@@ -594,42 +599,42 @@ pub(crate) fn tool_shell_route(harness: &str) -> bool {
 /// program that takes one command string: Claude Code 2.1.322 spawns a
 /// stdio MCP server as the prefix whole, P2B-2, and runs a Bash command or
 /// hook as `'<prefix>' '<command>'` when the prefix has no " -", `Gwe`),
-/// Codex's `PATH` with `dir` first. Applied over [`project_env`]'s.
+/// Codex's `bash` first on `PATH`. For each of them `PATH` is `dir` and the
+/// links to root's programs beside it (`mount::link_programs`), and none of
+/// root's folders: what the harness itself starts by name goes through
+/// derm's entry too, and a name with no link is not found. An entry gives
+/// what it starts root's folders back (`mount::roots_path`). Applied over
+/// [`project_env`]'s.
 pub(crate) fn tool_shell_env(harness: &str, dir: &str, env: &mut Vec<(String, String)>) {
-    match harness {
-        "claude-code" => {
-            // 0.2.1, review round 1, H-1 (research section 11, fix (iii)):
-            // Claude Code 2.1.322 runs its shell snapshot (`bash -c -l`,
-            // which sources `HOME/.bashrc` and the login profile), its env
-            // probe (`bash -c env`) and each command's outer shell as its own
-            // children, outside the prefix, with `CLAUDE_CODE_SHELL`, else
-            // `SHELL`, as the shell (offsets 296558667, 296560574,
-            // 291100714). Both name the tool shell's `bash` entry
-            // (`mount::Role::Shell`: the tool domain, then `/bin/bash` with
-            // the same words; run with strace), so a start-up file the chat
-            // wrote runs where the store is hidden.
-            let shell = format!("{dir}/bash");
-            env.retain(|(k, _)| {
-                !matches!(
-                    k.as_str(),
-                    "CLAUDE_CODE_SHELL_PREFIX" | "SHELL" | "CLAUDE_CODE_SHELL"
-                )
-            });
-            env.push((
-                "CLAUDE_CODE_SHELL_PREFIX".into(),
-                format!("{dir}/{}", crate::run::mount::PREFIX),
-            ));
-            env.push(("SHELL".into(), shell.clone()));
-            env.push(("CLAUDE_CODE_SHELL".into(), shell));
-        }
-        "codex" => {
-            for (k, v) in env.iter_mut() {
-                if k == "PATH" {
-                    *v = format!("{dir}:{v}");
-                }
-            }
-        }
-        _ => {}
+    if tool_shell_route(harness) {
+        env.retain(|(k, _)| k != "PATH");
+        let names = crate::run::mount::names_beside(dir);
+        env.push(("PATH".into(), format!("{dir}:{names}")));
+    }
+    if harness == "claude-code" {
+        // 0.2.1, review round 1, H-1 (research section 11, fix (iii)):
+        // Claude Code 2.1.322 runs its shell snapshot (`bash -c -l`,
+        // which sources `HOME/.bashrc` and the login profile), its env
+        // probe (`bash -c env`) and each command's outer shell as its own
+        // children, outside the prefix, with `CLAUDE_CODE_SHELL`, else
+        // `SHELL`, as the shell (offsets 296558667, 296560574,
+        // 291100714). Both name the tool shell's `bash` entry
+        // (`mount::Role::Shell`: the tool domain, then `/bin/bash` with
+        // the same words; run with strace), so a start-up file the chat
+        // wrote runs where the store is hidden.
+        let shell = format!("{dir}/bash");
+        env.retain(|(k, _)| {
+            !matches!(
+                k.as_str(),
+                "CLAUDE_CODE_SHELL_PREFIX" | "SHELL" | "CLAUDE_CODE_SHELL"
+            )
+        });
+        env.push((
+            "CLAUDE_CODE_SHELL_PREFIX".into(),
+            format!("{dir}/{}", crate::run::mount::PREFIX),
+        ));
+        env.push(("SHELL".into(), shell.clone()));
+        env.push(("CLAUDE_CODE_SHELL".into(), shell));
     }
 }
 
@@ -722,6 +727,7 @@ pub(crate) fn pi_package(dir: &str) -> Result<String, String> {
 
 #[cfg(test)]
 mod tests {
+    use super::super::codex_gate::codex_hook_hash;
     use super::*;
 
     const ACCOUNT: &str = "/var/lib/derm/agents/max";
@@ -1366,6 +1372,8 @@ mod tests {
         );
         let args = codex_gate_args("/usr/local/bin/derm", None).unwrap();
         assert_eq!(args[0], "-c");
+        use crate::run::user::codex_gate::on_line;
+        assert!(on_line(&args) && !on_line(&["-c".into(), "hooks={}".into()]));
         // Lane PG (SBT-4): Codex's own sandbox off after the hooks.
         assert_eq!(
             args[2..],
@@ -1555,6 +1563,10 @@ mod tests {
             vec![
                 ("JITI_FS_CACHE".to_string(), "false".to_string()),
                 ("NODE_DISABLE_COMPILE_CACHE".to_string(), "1".to_string()),
+                (
+                    "NODE_OPTIONS".to_string(),
+                    "--no-global-search-paths".to_string()
+                ),
                 // F4R-4 (red first): ws's optional native helpers off.
                 ("WS_NO_BUFFER_UTIL".to_string(), "1".to_string()),
                 ("WS_NO_UTF_8_VALIDATE".to_string(), "1".to_string())
@@ -1585,6 +1597,22 @@ mod tests {
         let other = harness_gate("gemini", d, None, None);
         assert!(!other.expected && other.args.is_empty());
         assert_eq!(harness_gate("claude-code", d, None, None).how, "settings");
+    }
+
+    /// Node looks for a module that is nowhere above the file that asks for it
+    /// in the home as well, and an account chat's home is the project's. Pi's
+    /// node is told not to, with derm's package or without it.
+    #[test]
+    fn an_accounts_pi_looks_for_no_module_in_the_home() {
+        for package in [Some(PI_PACKAGE), None] {
+            let env = harness_gate("pi", "/usr/local/bin/derm", package, None).env;
+            let node = env.iter().find(|(k, _)| k == "NODE_OPTIONS");
+            assert_eq!(
+                node.map(|(_, v)| v.as_str()),
+                Some("--no-global-search-paths"),
+                "{env:?}"
+            );
+        }
     }
 
     #[test]
@@ -1675,16 +1703,27 @@ mod tests {
             cc.contains(&("CLAUDE_CODE_SHELL_PREFIX".into(), format!("{dir}/prefix"))),
             "{cc:?}"
         );
-        let mut cx = project_env(&chat(&id, &f, "codex"));
-        tool_shell_env("codex", dir, &mut cx);
-        assert!(
-            cx.contains(&("PATH".into(), format!("{dir}:{PATH}"))),
-            "{cx:?}"
-        );
+        // Each one's `PATH` is derm's two folders, `bash` first, and none of
+        // root's: what a harness starts by name goes through derm too.
+        let names = "/var/lib/derm/agents/max/projects/.derm-names";
+        for h in ["claude-code", "codex", "pi"] {
+            let mut e = project_env(&chat(&id, &f, h));
+            tool_shell_env(h, dir, &mut e);
+            let paths: Vec<_> = e.iter().filter(|(k, _)| k == "PATH").collect();
+            assert_eq!(paths, [&("PATH".into(), format!("{dir}:{names}"))], "{h}");
+        }
         let before = project_env(&chat(&id, &f, "pi"));
         let mut pi = before.clone();
         tool_shell_env("pi", dir, &mut pi);
-        assert_eq!(pi, before);
+        let rest = |e: &[(String, String)]| {
+            let e = e.iter().filter(|(k, _)| k != "PATH");
+            e.cloned().collect::<Vec<_>>()
+        };
+        assert_eq!(rest(&pi), rest(&before));
+        // One with no tool shell keeps root's folders.
+        let mut other = before.clone();
+        tool_shell_env("gemini", dir, &mut other);
+        assert_eq!(other, before);
         assert!(
             tool_shell_route("claude-code") && tool_shell_route("codex") && tool_shell_route("pi")
         );

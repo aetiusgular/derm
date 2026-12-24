@@ -38,6 +38,8 @@
 
 use std::path::{Path, PathBuf};
 
+pub(crate) use crate::run::project_files::codex::{is_root, layer_dirs};
+
 /// The top-level keys refused in a project's `.codex/config.toml`.
 pub(crate) const REFUSED_KEYS: &[&str] = &[
     "model_instructions_file",
@@ -193,35 +195,6 @@ fn policy_key(policy: &toml_edit::Item) -> Option<String> {
         .map(|(k, _)| k)
         .find(|k| !shell_name(k) || (loader_var(k) && *k != "TMPDIR"))
         .map(|k| format!("{KEY}.set.{k}"))
-}
-
-/// The folders whose `.codex/config.toml` Codex reads as project layers for
-/// a chat started in `cwd`: `cwd` and each folder above it up to the nearest
-/// one with a `.git` (a folder with `HEAD`, or anything else of that name),
-/// Codex's default root marker (`config/src/project_root_markers.rs`,
-/// `loader/mod.rs:1687-1722`); `cwd` alone when there is none, as Codex
-/// does. derm pins `project_root_markers=[".git"]` on Codex's line
-/// (`project::codex_pins`; N-1 fix round 1, review R-4), so a person's own
-/// markers in the account's Codex config do not move Codex's walk.
-pub(crate) fn layer_dirs(cwd: &Path) -> Vec<PathBuf> {
-    let root = cwd.ancestors().find(|d| is_root(d));
-    let mut v = Vec::new();
-    for d in cwd.ancestors() {
-        v.push(d.to_path_buf());
-        if root.is_none() || Some(d) == root {
-            break;
-        }
-    }
-    v
-}
-
-pub(crate) fn is_root(dir: &Path) -> bool {
-    let git = dir.join(".git");
-    match std::fs::metadata(&git) {
-        Ok(m) if m.is_dir() => git.join("HEAD").exists(),
-        Ok(_) => true,
-        Err(_) => false,
-    }
 }
 
 /// [`refusal`]'s check of one project config's text.

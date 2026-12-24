@@ -2,7 +2,7 @@
 
 > derm is a skin for AI agents: a gate that allows, asks or denies each tool call from one policy file (~/.derm/policy.json), a boundary that starts an agent under a sandbox (derm run), and an audit daemon (derm-daemon) that keeps one log of what every agent did. It works with Claude Code, Codex, Pi, OpenCode, Gemini CLI, Kilo Code, oh-my-pi, Hermes Agent and OpenClaw, and from outside with any other CLI agent. MIT.
 
-The daemon makes no outbound connection. The gate fails closed where the agent lets it; Codex and Gemini CLI let a call through when their hook crashes, and derm says so. Nothing derm installs starts on its own: the user unit is installed and not enabled.
+The daemon makes no outbound connection. The gate fails closed where the agent lets it; Codex before 0.173.0 and Gemini CLI let a call through when their hook crashes, and derm says so. Nothing derm installs starts on its own: the user unit is installed and not enabled.
 
 ## Docs
 

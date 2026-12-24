@@ -92,6 +92,10 @@ pub(crate) mod landlock;
 /// its tests call it, so the `allow` is for the other systems alone.
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 pub(crate) mod macos;
+/// The code that root's Pi settings name is root's alone. Linux, where a
+/// chat on an agent account starts.
+#[cfg(target_os = "linux")]
+pub(crate) mod pi_code;
 /// The high finding of the lane 4 review (G3): a caller's own Pi extension.
 #[cfg(target_os = "linux")]
 mod pi_words;

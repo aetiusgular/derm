@@ -3,9 +3,10 @@
 // hooks.json, so the file in the kit is held equal to what the same
 // function writes for the Terminal-Bench bundle and the contract check
 // (tests/eval/lib/terminal-bench.mjs, trustToml). A change to hooks.json
-// fails this until packaging/sbx-kit/codex/trust.toml is written again:
+// fails this until packaging/sbx-kit/codex/trust.toml, and trust-0.172.toml
+// for Codex before 0.173.0, are written again:
 //
-//   node -e 'import("./tests/eval/lib/terminal-bench.mjs").then(async (m) => { const fs = await import("node:fs"); fs.writeFileSync("packaging/sbx-kit/codex/trust.toml", "\n" + m.trustToml(JSON.parse(fs.readFileSync("packages/derm-codex-plugin/hooks/hooks.json", "utf8")))); })'
+//   node -e 'import("./tests/eval/lib/terminal-bench.mjs").then(async (m) => { const fs = await import("node:fs"); const h = JSON.parse(fs.readFileSync("packages/derm-codex-plugin/hooks/hooks.json", "utf8")); for (const [f, onFailure] of [["trust", true], ["trust-0.172", false]]) fs.writeFileSync(`packaging/sbx-kit/codex/${f}.toml`, "\n" + m.trustToml(h, "derm@derm", { onFailure })); })'
 
 import { readFileSync } from "node:fs";
 import path from "node:path";
@@ -21,6 +22,9 @@ describe("the Codex kit's trust entries", () => {
   it("are the ones Codex computes for derm's plugin hooks", () => {
     const hooks = JSON.parse(read("..", "..", "packages", "derm-codex-plugin", "hooks", "hooks.json"));
     expect(read("codex", "trust.toml")).toBe(`\n${trustToml(hooks)}`);
+    // Before 0.173.0 Codex does not read `onFailure`, so it does not count.
+    expect(read("codex", "trust-0.172.toml")).toBe(`\n${trustToml(hooks, "derm@derm", { onFailure: false })}`);
+    expect(read("codex", "trust-0.172.toml")).not.toBe(read("codex", "trust.toml"));
   });
 
   it("name the marketplace and plugin the kit's scripts add", () => {

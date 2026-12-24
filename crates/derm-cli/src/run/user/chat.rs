@@ -309,6 +309,7 @@ pub(crate) fn wrap(
             codex_binary_inside(&pkg).map_err(|e| (1, e))?;
         }
     }
+    let interpreter = interpreter(Path::new(&program_real)).map_err(|e| (1, e))?;
     // Request PB-4 (contracts/projects.md 2.3): Pi below 1.5.1 locks the
     // link's path, not the store's file, so two projects can lose a sign-in
     // write (note CD C1; Pi 1.5.1 `CHANGELOG.md:96`). The version is read
@@ -586,7 +587,7 @@ pub(crate) fn wrap(
     // in the chat's domain (no TCP) and starts each stdio one through the
     // prefix; the spec already in `set` is written again with it.
     if let (true, Some(dir)) = (harness == "codex", &tool_dir) {
-        let mut m = codex_mcp_for(dir, assign.len(), after_gate);
+        let mut m = codex_mcp_for(dir, assign.len() + interpreter.len(), after_gate);
         // R7-F1: the folders a command could make the project's root.
         m.covered = layer
             .iter()
@@ -649,6 +650,7 @@ pub(crate) fn wrap(
             helper: &helper,
             user: &acct.name,
             assign: &assign,
+            interpreter: &interpreter,
             program: &program_path,
         },
         &set,
@@ -925,8 +927,9 @@ pub(crate) use super::codex_gate::{codex_cd, place_gate_args};
 
 /// F-1 (PG-F2): what the helper's inner stage needs to start a Codex
 /// chat's stdio MCP servers through the tool shell's prefix. The helper's
-/// argv is `<env> <assign>… <program> <args>…` (`rewrite`), so Codex is at
-/// `1 + assign`, and derm's pairs end `after_gate` words past it.
+/// argv is `<env> <assign>… <program> <args>…` (`rewrite`), an interpreter's
+/// words counted with `assign`, so Codex is at `1 + assign`, and derm's pairs
+/// end `after_gate` words past it.
 pub(crate) fn codex_mcp_for(
     tool_dir: &str,
     assign: usize,
@@ -949,6 +952,57 @@ fn layout_home(account_home: &str, id: &crate::project::ProjectId) -> String {
         derm_core::project::layout::project_dir(account_home, id),
         derm_core::project::layout::HOME
     )
+}
+
+/// What starts the agent's program besides its own path: nothing for a
+/// native program, or for one whose first line names its interpreter by a
+/// path, which the kernel starts. For `#!/usr/bin/env <name>` (npm's Pi and
+/// Codex) and `#!/usr/bin/env -S <name> <words>`, root's `<name>` by its full
+/// path and those words, so the agent's own start looks nothing up on
+/// `PATH`. The first 256 bytes are read, what Linux reads of a first line;
+/// the file is root's ([`root_install`]). A line derm does not follow is left
+/// as it is.
+pub(crate) fn interpreter(program: &Path) -> Result<Vec<String>, String> {
+    use std::io::Read;
+    let mut head = Vec::new();
+    std::fs::File::open(program)
+        .and_then(|f| f.take(256).read_to_end(&mut head))
+        .map_err(|e| format!("{}: {e}", program.display()))?;
+    let end = head.iter().position(|b| *b == b'\n');
+    let line = match end {
+        Some(n) => &head[..n],
+        None if head.len() < 256 => &head[..],
+        None => &[],
+    };
+    let words: Vec<&str> = line
+        .strip_prefix(b"#!")
+        .and_then(|l| std::str::from_utf8(l).ok())
+        .map(|l| l.split_ascii_whitespace().collect())
+        .unwrap_or_default();
+    let asked = match &words[..] {
+        ["/usr/bin/env" | "/bin/env", "-S", rest @ ..] => rest,
+        ["/usr/bin/env" | "/bin/env", _] => &words[1..],
+        _ => &[],
+    };
+    // Not followed: `env`'s own options and assignments, and its quoting.
+    let followed = |name: &str| !name.starts_with('-') && !name.contains(['/', '=']);
+    let plain = |w: &&str| !w.contains(['\'', '"', '\\', '$', '#']);
+    let Some((name, rest)) = asked
+        .split_first()
+        .filter(|(n, _)| followed(n) && asked.iter().all(plain))
+    else {
+        return Ok(Vec::new());
+    };
+    let real = landlock::mount::program_real(name.as_ref(), project::PATH).ok_or_else(|| {
+        format!(
+            "{}: its first line asks for {name}, which is not in {}",
+            program.display(),
+            project::PATH
+        )
+    })?;
+    Ok(std::iter::once(real.to_string_lossy().into_owned())
+        .chain(rest.iter().map(|w| w.to_string()))
+        .collect())
 }
 
 /// `program` on `path` (the project chat's `PATH`): the first folder that
@@ -1209,13 +1263,15 @@ pub(super) struct Route<'a> {
     /// `PATH`, `HOME`, `TMPDIR`, `XDG_RUNTIME_DIR` and the harness's own:
     /// paths only, set by `env` after the helper.
     pub assign: &'a [(String, String)],
+    /// What the program's own first line asks `env` for ([`interpreter`]).
+    pub interpreter: &'a [String],
     pub program: &'a str,
 }
 
 /// `sudo -n -u <user> --preserve-env=<names> -- <helper> landlock --
-/// <env> HOME=<...> TMPDIR=<...> XDG_RUNTIME_DIR=<...> PATH=<...> <program>
-/// <args>`. Secrets go in the environment, names only on argv; the
-/// assignments are paths.
+/// <env> HOME=<...> TMPDIR=<...> XDG_RUNTIME_DIR=<...> PATH=<...>
+/// [<interpreter>] <program> <args>`. Secrets go in the environment, names
+/// only on argv; the assignments are paths.
 pub(super) fn rewrite(launch: &mut Plan, r: &Route, set: &[(String, String)]) {
     let fixes = super::locale_fixes(&|k| std::env::var(k).ok());
     for (k, v) in set.iter().chain(fixes.iter()) {
@@ -1248,6 +1304,7 @@ pub(super) fn rewrite(launch: &mut Plan, r: &Route, set: &[(String, String)]) {
         r.env_tool.to_string(),
     ]);
     args.extend(r.assign.iter().map(|(k, v)| format!("{k}={v}")));
+    args.extend(r.interpreter.iter().cloned());
     args.push(r.program.to_string());
     args.append(&mut launch.args);
     launch.program = r.sudo.to_string();
@@ -2664,6 +2721,7 @@ mod tests {
                 helper: "/usr/local/bin/derm",
                 user: "derm-max",
                 assign: &assign,
+                interpreter: &[],
                 program: "/usr/local/bin/codex",
             },
             &[],
@@ -2724,6 +2782,7 @@ mod tests {
                 helper: "/usr/local/bin/derm",
                 user: "derm-max",
                 assign: &assign,
+                interpreter: &[],
                 program: "/usr/local/bin/claude",
             },
             &set,
@@ -2765,6 +2824,99 @@ mod tests {
                 .map(|(_, v)| v.clone())
         };
         assert_eq!(get(landlock::SPEC_VAR).as_deref(), Some(spec));
+    }
+
+    /// An agent whose first line asks `env` for its interpreter (npm's Pi
+    /// and Codex) starts by root's interpreter's full path, on the line the
+    /// helper gets, with Codex's place counted past it.
+    #[test]
+    fn an_agents_own_start_looks_nothing_up_on_path() {
+        let d = std::env::temp_dir().join(format!("derm-first-line-{}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        let first = |bytes: &[u8]| {
+            let f = d.join("agent");
+            std::fs::write(&f, bytes).unwrap();
+            interpreter(&f)
+        };
+        let sh = project::PATH
+            .split(':')
+            .map(|p| format!("{p}/sh"))
+            .find(|p| Path::new(p).is_file())
+            .unwrap();
+        let s = |v: &[&str]| Ok(v.iter().map(|x| x.to_string()).collect::<Vec<_>>());
+        assert_eq!(first(b"#!/usr/bin/env sh\nx\n"), s(&[&sh]));
+        assert_eq!(first(b"#! /bin/env sh"), s(&[&sh]));
+        assert_eq!(
+            first(b"#!/usr/bin/env -S sh -e  -u\n"),
+            s(&[&sh, "-e", "-u"])
+        );
+        // Started by the kernel, or not followed: left as it is.
+        for l in [
+            &b"\x7fELF\x02\x01"[..],
+            b"",
+            b"#!/usr/bin/node\n",
+            b"#!/bin/sh\nexec node x\n",
+            b"#!/usr/bin/env\n",
+            b"#!/usr/bin/env sh -e\n",
+            b"#!/usr/bin/env -i sh\n",
+            b"#!/usr/bin/env -S A=1 sh\n",
+            b"#!/usr/bin/env -S sh \"a b\"\n",
+            b"#!/usr/bin/env \xff\n",
+        ] {
+            assert_eq!(first(l), s(&[]), "{}", String::from_utf8_lossy(l));
+        }
+        let mut long = b"#!/usr/bin/env -S sh ".to_vec();
+        long.extend([b'a'; 300]);
+        assert_eq!(first(&long), s(&[]), "a line Linux would cut");
+        let e = first(b"#!/usr/bin/env no-such-program-dpa\n").unwrap_err();
+        assert!(
+            e.contains("no-such-program-dpa") && e.contains(project::PATH),
+            "{e}"
+        );
+        let words = first(b"#!/usr/bin/env -S sh -e\n").unwrap();
+        std::fs::remove_dir_all(&d).unwrap();
+        let mut p = plan();
+        p.args = vec!["-c".into(), "a=1".into(), "hi".into()];
+        let assign = vec![("PATH".to_string(), "/t".to_string())];
+        rewrite(
+            &mut p,
+            &Route {
+                sudo: "/usr/bin/sudo",
+                env_tool: "/usr/bin/env",
+                helper: "/usr/local/bin/derm",
+                user: "derm-max",
+                assign: &assign,
+                interpreter: &words,
+                program: "/usr/local/bin/codex",
+            },
+            &[],
+        );
+        let i = p
+            .args
+            .iter()
+            .position(|a| a == landlock::SUBCOMMAND)
+            .unwrap();
+        let argv = &p.args[i + 2..];
+        assert_eq!(
+            argv[..6],
+            [
+                "/usr/bin/env",
+                "PATH=/t",
+                &sh,
+                "-e",
+                "/usr/local/bin/codex",
+                "-c"
+            ]
+        );
+        let m = codex_mcp_for("/t", assign.len() + words.len(), 2);
+        assert_eq!(
+            (&*argv[m.program], &*argv[m.at]),
+            ("/usr/local/bin/codex", "hi")
+        );
+        assert_eq!(
+            landlock::codex_mcp::listing_argv(argv, &m).unwrap()[..5],
+            argv[..5]
+        );
     }
 
     #[test]
