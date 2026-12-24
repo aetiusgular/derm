@@ -14,7 +14,7 @@ const UNICODE = readFileSync(join(ROOT, "LICENSES", "Unicode-3.0.txt"), "utf8").
 
 export function notice(name, table) {
   return `${name}
-Part of derm, https://github.com/opone111/derm
+Part of derm, https://github.com/aetiusgular/derm
 
 ${MIT}
 

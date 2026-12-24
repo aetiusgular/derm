@@ -15,13 +15,13 @@
     "vercel/search_vercel_documentation"
   ],
   "repository": {
-    "url": "https://github.com/opone111/derm",
+    "url": "https://github.com/aetiusgular/derm",
     "type": "git"
   },
   "packages": [
     {
       "registryType": "git",
-      "url": "https://github.com/opone111/derm",
+      "url": "https://github.com/aetiusgular/derm",
       "ref": "main",
       "subfolder": "library/catalog/derm-connectors/skills/deployments"
     }
