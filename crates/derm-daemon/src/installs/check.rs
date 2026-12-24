@@ -104,11 +104,7 @@ pub fn load_settings(path: &Path) -> (CheckSettings, Option<String>) {
 /// `contracts/settings.schema.json`'s rules for the file's shape and the
 /// `installs` key.
 pub fn parse_settings(text: &str) -> Result<CheckSettings, String> {
-    let v: Value = serde_json::from_str(text).map_err(|_| "is not JSON".to_string())?;
-    let obj = v.as_object().ok_or("is not a JSON object")?;
-    if let Some(why) = derm_tap::settings::version_problem(obj) {
-        return Err(why.into());
-    }
+    let obj = &derm_tap::settings::object(text)?;
     for k in obj.keys() {
         if !matches!(
             k.as_str(),

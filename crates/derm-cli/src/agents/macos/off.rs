@@ -203,9 +203,10 @@ pub(crate) fn chat(
 ) -> Result<(), String> {
     if let (None, Some(why), Ok(0)) = (default, unread, accounts) {
         return Err(format!(
-            "{why}. derm starts no chat as you while derm cannot tell whether it names an agent \
-             account for it. Mend that file, or move it away to go without its settings, and start \
-             the chat again; not starting the harness"
+            "{why}. derm starts no chat without a boundary while derm cannot tell whether that file \
+             names an agent account for it. Mend the file, or move it away to go without its \
+             settings, and start the chat again, or say DERM_RUN_AS=you to run it as you all the \
+             same; not starting the harness"
         ));
     }
     let why = match (default, unread, accounts) {
@@ -244,6 +245,8 @@ mod tests {
             (r#"{"tap": {"on": false}}"#, "add \"version\": 1,"),
             (r#"{"version": 1, "tapp": {}}"#, "tapp"),
             ("{", "is not JSON"),
+            ("{}", "{\"version\": 1}"),
+            ("", "{\"version\": 1}"),
         ] {
             let why = refusal(text, Ok(0));
             assert!(
@@ -251,6 +254,11 @@ mod tests {
                 "{why}"
             );
             assert!(why.contains("not starting the harness"), "{why}");
+            // A chat under srt starts, and so does one with DERM_RUN_AS=you.
+            assert!(
+                why.contains("no chat without a boundary") && why.contains("DERM_RUN_AS=you"),
+                "{why}"
+            );
             for not in [NOT_READY, "uninstall", "Remove what names"] {
                 assert!(!why.contains(not), "{not}: {why}");
             }

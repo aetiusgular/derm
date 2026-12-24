@@ -135,7 +135,7 @@ staged() {
 D="$DERM_CI_DERM"
 printf 'DERM_CHAT_TOKEN=ci-not-a-token-0123456789abcdef\n' >"$S/cplan" && printf 'TERM=xterm\n' >"$S/lplan" && chown "$P" "$S/cplan" "$S/lplan" && chmod 0600 "$S/cplan" "$S/lplan"
 helper() { derm /usr/bin/sudo -n -- "$LIB/bin/derm-macos-account" "$@"; }
-runs() { # the spellings of an account chat, $1 where
+runs() { # the spellings of an account chat, $1 where, $2 "account" when one is there
 	off "$1: --account, claude-code" derm "$D" run claude-code --account "$SLUG" --boundary none
 	off "$1: --account=, claude-code" derm "$D" run claude-code "--account=$SLUG" --boundary none
 	off "$1: --account first" derm "$D" run --account "$SLUG" --boundary none claude-code
@@ -152,7 +152,11 @@ runs() { # the spellings of an account chat, $1 where
 	off "$1: agents.default, --dry-run" derm "$D" run codex --boundary none --no-daemon --dry-run
 	settings ',"agents":{"default":7}'
 	# With no account here the refusal is about the file, so it has no OFF.
-	refused_by "$1: an agents.default derm cannot read" 1 "$SET has " "derm cannot tell whether it names an" derm "$D" run claude-code --boundary none --no-daemon
+	if [ "${2:-}" = account ]; then
+		refused_by "$1: an agents.default derm cannot read" 1 "$OFF" "so derm cannot tell whether it names an account, and derm does not run that chat as you instead. Remove what names the account (sudo /usr/local/lib/derm/agent-user/uninstall.sh --account" derm "$D" run claude-code --boundary none --no-daemon
+	else
+		refused_by "$1: an agents.default derm cannot read" 1 "$SET has " "derm cannot tell whether that file names an agent account" derm "$D" run claude-code --boundary none --no-daemon
+	fi
 	settings ""
 }
 
@@ -259,7 +263,7 @@ undo >/dev/null
 sh "$PKG/install.sh" --account "$SLUG" --subscription CI --derm "$DERM_CI_DERM_TEST" ${HCARGS[@]+"${HCARGS[@]}"} --yes >"$S/install.out" 2>&1 && ok "a test build's install: exit 0" || { bad "a test build's install"; tail -6 "$S/install.out"; }
 # G2b L-E: with a lifted stage these are lifted_checks' (I until the lift).
 if [ -z "$LIFTED" ]; then
-runs "an account is here"
+runs "an account is here" account
 off "an account is here: no --account, no default" derm "$D" run claude-code --boundary none --no-daemon
 off "install.sh over it with a default build" sh "$PKG/install.sh" --account "$SLUG" --subscription CI --derm "$D" --yes
 fi

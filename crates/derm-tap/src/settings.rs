@@ -127,14 +127,27 @@ pub fn in_file(entry: &str) -> String {
     )
 }
 
-/// Why a settings file's `version` is not one this derm reads, and how to
-/// mend it; `None` when it is.
-pub fn version_problem(file: &serde_json::Map<String, Value>) -> Option<&'static str> {
+/// The settings file as a JSON object of a `version` this derm reads. `Err`
+/// says why it is not one, and how to mend a file with no `version`: one
+/// with nothing in it is given whole, since `"version": 1,` put into `{}` is
+/// not JSON.
+pub fn object(text: &str) -> Result<serde_json::Map<String, Value>, String> {
+    const NOTHING: &str =
+        "has no \"version\": 1, and derm ignores a file without it; the shortest file derm reads is {\"version\": 1}";
+    if text.trim().is_empty() {
+        return Err(NOTHING.into());
+    }
+    let v: Value = serde_json::from_str(text).map_err(|_| "is not JSON".to_string())?;
+    let Value::Object(file) = v else {
+        return Err("is not a JSON object".into());
+    };
     match file.get("version") {
-        Some(v) if v.as_i64() == Some(1) => None,
-        Some(_) => Some("has a \"version\" other than 1, the only one this derm reads"),
-        None => Some(
-            "has no \"version\": 1, and derm ignores a file without it; add \"version\": 1, right after its first {",
+        Some(v) if v.as_i64() == Some(1) => Ok(file),
+        Some(_) => Err("has a \"version\" other than 1, the only one this derm reads".into()),
+        None if file.is_empty() => Err(NOTHING.into()),
+        None => Err(
+            "has no \"version\": 1, and derm ignores a file without it; add \"version\": 1, right after its first {"
+                .into(),
         ),
     }
 }
@@ -189,11 +202,7 @@ pub fn load(path: &Path) -> (Settings, Option<String>) {
 /// The schema's rules for the keys this crate reads, plus the shape of the
 /// rest (an unknown top-level key makes the whole file invalid).
 pub fn parse(text: &str) -> Result<Settings, String> {
-    let v: Value = serde_json::from_str(text).map_err(|_| "is not JSON".to_string())?;
-    let obj = v.as_object().ok_or("is not a JSON object")?;
-    if let Some(why) = version_problem(obj) {
-        return Err(why.into());
-    }
+    let obj = &object(text)?;
     for k in obj.keys() {
         if !matches!(
             k.as_str(),
@@ -426,13 +435,11 @@ mod tests {
     /// another version is not told to say 1.
     #[test]
     fn a_file_with_no_version_says_how_to_mend_it() {
-        for text in [r#"{"tap":{"on":false}}"#, "{}"] {
-            let why = parse(text).unwrap_err();
-            assert!(
-                why.starts_with("has no \"version\": 1") && why.contains("add \"version\": 1,"),
-                "{why}"
-            );
-        }
+        let why = parse(r#"{"tap":{"on":false}}"#).unwrap_err();
+        assert!(
+            why.starts_with("has no \"version\": 1") && why.contains("add \"version\": 1,"),
+            "{why}"
+        );
         for text in [
             r#"{"version":2}"#,
             r#"{"version":"1"}"#,
@@ -443,6 +450,18 @@ mod tests {
                 why.contains("\"version\"") && why.contains("other than 1") && !why.contains("add"),
                 "{why}"
             );
+        }
+    }
+
+    /// Red first: a file with nothing in it is given a whole file, since
+    /// `"version": 1,` put into `{}` is not JSON.
+    #[test]
+    fn a_file_with_nothing_in_it_is_given_a_whole_one() {
+        for text in ["{}", "{ }\n", "", " \n"] {
+            let why = parse(text).unwrap_err();
+            assert!(why.starts_with("has no \"version\": 1"), "{text:?}: {why}");
+            let file = &why[why.find('{').expect("a file")..];
+            assert!(parse(file).is_ok(), "{text:?}: {why}");
         }
     }
 
