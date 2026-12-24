@@ -20,6 +20,7 @@ use std::sync::Arc;
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant, SystemTime};
 
+use super::variables::When;
 use super::{claude_code, command_code, copilot_cli, gemini, openclaude, qwen_code, Sure, Taken};
 use crate::run::args::Args;
 use crate::run::exec;
@@ -76,7 +77,7 @@ impl Watch {
             "gemini" => {
                 let of = words.clone();
                 let files = move |env: &Env| gemini::files(&of, env);
-                let taken = move |env: &Env| gemini::taken(&words, env, true);
+                let taken = move |env: &Env| gemini::taken(&words, env, When::Chat);
                 (vec![Look::new(EVERY, files, taken)], "--resume latest")
             }
             // With your own gate off there is nothing to look after.
@@ -97,7 +98,9 @@ impl Watch {
                 (looks.into(), "--continue")
             }
             "qwen-code" => (
-                vec![Look::new(EVERY, qwen_code::files, qwen_code::taken)],
+                vec![Look::new(EVERY, qwen_code::files, |env: &Env| {
+                    qwen_code::taken(env, When::Chat)
+                })],
                 "--continue",
             ),
             _ => return None,

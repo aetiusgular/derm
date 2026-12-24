@@ -37,6 +37,7 @@ mod openclaude;
 pub(crate) mod pi;
 mod qwen_code;
 mod variables;
+use variables::When;
 pub mod watch;
 
 /// What takes derm's gate away, or may, and what to do about it.
@@ -79,12 +80,12 @@ pub fn refusal(a: &Args, cwd: &Path, acp: bool) -> Result<(), String> {
         "command-code" => command_code::taken(&a.rest, &env),
         "copilot-cli" => copilot_cli::taken(&a.rest, &env),
         "droid" => droid::unread(&a.rest, &env),
-        "crush" => crush::taken(&env, true),
-        "gemini" => gemini::taken(&a.rest, &env, true),
+        "crush" => crush::taken(&env, When::Start),
+        "gemini" => gemini::taken(&a.rest, &env, When::Start),
         "goose" => goose::taken(&env),
         "openclaude" => openclaude::taken(&a.rest, &env),
         "pi" => pi::unread(&env),
-        "qwen-code" => qwen_code::taken(&env),
+        "qwen-code" => qwen_code::taken(&env, When::Start),
         _ => None,
     };
     let Some(Taken { why, fix, .. }) = taken else {
@@ -277,7 +278,7 @@ pub fn here(id: &str, env: &Env) -> Option<Registered> {
         }
         "command-code" => stops(command_code::taken(&[], env)).or_else(|| command_code::here(env)),
         "copilot-cli" => stops(copilot_cli::taken(&[], env)),
-        "crush" => stops(crush::taken(env, false)).or_else(|| crush::here(env)),
+        "crush" => stops(crush::taken(env, When::Asked)).or_else(|| crush::here(env)),
         "droid" => droid::here(env),
         "codex" => {
             let codex_home = super::own_driven::codex_home(env.var("CODEX_HOME"), home);

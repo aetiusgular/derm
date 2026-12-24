@@ -29,7 +29,7 @@ use std::path::{Path, PathBuf};
 
 use serde_json::Value;
 
-use super::variables::{self, Hook, Over};
+use super::variables::{self, Hook, Over, When, BASH};
 use super::{
     command, gates, hooks, in_env_file, is_home, is_on, members, no_hooks, no_text, Gate, Settings,
     Taken,
@@ -136,17 +136,17 @@ fn own_folder(env: &Env) -> Option<PathBuf> {
 
 /// Why derm cannot tell if your own settings, or the system's, have its gate on, or what
 /// in the project leaves a call without it whatever those say.
-pub(super) fn taken(env: &Env) -> Option<Taken> {
+pub(super) fn taken(env: &Env, when: When) -> Option<Taken> {
     match Theirs::read(env) {
         Ok(theirs) if theirs.gates(env).is_empty() => None,
-        Ok(theirs) => unmatched(env).or_else(|| in_variables(env, &theirs, true)),
+        Ok(_) => unmatched(env).or_else(|| in_variables(env, when)),
         Err(unread) => Some(unread),
     }
 }
 
 /// The variable of the project's that keeps derm's hook from running: from the environment
 /// file that Qwen Code reads, or from the project's settings. It starts the hook by `bash`.
-fn in_variables(env: &Env, theirs: &Theirs, runs: bool) -> Option<Taken> {
+fn in_variables(env: &Env, when: When) -> Option<Taken> {
     let cwd = env.cwd.as_deref().filter(|cwd| !is_home(cwd, env))?;
     let mut files = variables::env_files(cwd, env, ".qwen").into_iter();
     let in_file = files.find(|file| file.exists());
@@ -156,17 +156,15 @@ fn in_variables(env: &Env, theirs: &Theirs, runs: bool) -> Option<Taken> {
     };
     let settings = Settings::read(project_settings(cwd)).ok().flatten();
     let in_settings = settings.map(|settings| variables::of_settings(&settings));
-    let gates = theirs.gates(env);
-    let lines = gates
-        .iter()
-        .filter_map(|gate| gate.hook.get("command")?.as_str());
+    // As in the chat's own hook, which names this derm by its path.
+    let line = crate::run::gate_exe().map(|derm| format!("'{derm}' hook qwen-code pre"));
     let hook = Hook {
         agent: "Qwen Code",
-        shell: "bash",
-        lines: lines.map(String::from).collect(),
-        cwd,
+        shell: BASH,
+        lines: line.into_iter().collect(),
+        home: env.home.as_deref(),
         over: Over::Unset,
-        runs,
+        when,
         direct: false,
     };
     let mut all = in_file.into_iter().chain(in_settings);
@@ -260,7 +258,7 @@ pub(super) fn here(env: &Env) -> Option<Registered> {
         return None;
     }
     let and = "in a Qwen Code that you start here yourself, and derm run qwen-code holds it on";
-    let taken = unmatched(env).or_else(|| in_variables(env, &theirs, false));
+    let taken = unmatched(env).or_else(|| in_variables(env, When::Asked));
     if let Some(taken) = taken {
         let and = "; derm run qwen-code does not start here";
         return Some(super::said(taken, and));

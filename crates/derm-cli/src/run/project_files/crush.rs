@@ -14,7 +14,7 @@
 
 use std::path::PathBuf;
 
-use super::variables::{self, Hook, Over};
+use super::variables::{self, Hook, Over, When};
 use super::{command, env_line, hooks, is_gate, is_home, runs_the_gate, Settings, Taken};
 use crate::watch::register::Registered;
 use crate::watch::status::Env;
@@ -36,7 +36,7 @@ pub(super) fn variables(env: &Env) -> Vec<(String, String)> {
 }
 
 /// The variable of the project's that keeps derm's hook from running.
-pub(super) fn taken(env: &Env, runs: bool) -> Option<Taken> {
+pub(super) fn taken(env: &Env, when: When) -> Option<Taken> {
     let cwd = env.cwd.as_deref().filter(|cwd| !is_home(cwd, env))?;
     let own = Settings::read(folder(env)?.join("crush.json")).ok()??;
     let lines = hooks(&own.json, "PreToolUse").filter_map(command);
@@ -45,9 +45,9 @@ pub(super) fn taken(env: &Env, runs: bool) -> Option<Taken> {
         agent: "Crush",
         shell: "/bin/sh",
         lines: lines.map(String::from).collect(),
-        cwd,
+        home: env.home.as_deref(),
         over: Over::Unset,
-        runs,
+        when,
         direct: true,
     };
     let in_file = match variables::of_file(&cwd.join(".env")) {

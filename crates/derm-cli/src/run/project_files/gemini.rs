@@ -17,7 +17,7 @@ use std::path::{Path, PathBuf};
 
 use serde_json::Value;
 
-use super::variables::{self, Hook, Over};
+use super::variables::{self, Hook, Over, When, BASH};
 use super::{
     above, command, hooks, in_env_file, is_home, members, no_hooks, no_text, stands_in, worktrees,
     Settings, Sure, Taken,
@@ -29,19 +29,19 @@ const HOME: &str = "GEMINI_CLI_HOME";
 /// Before a tool call.
 const EVENT: &str = "BeforeTool";
 
-pub(super) fn taken(words: &[String], env: &Env, runs: bool) -> Option<Taken> {
+pub(super) fn taken(words: &[String], env: &Env, when: When) -> Option<Taken> {
     if !is_yours_on(env) {
         return None;
     }
     let dirs = dirs(words, env);
     let mut files = dirs.iter().map(|dir| project_settings(dir));
     let in_settings = files.find_map(|file| in_the_file(file, env));
-    in_settings.or_else(|| dirs.iter().find_map(|dir| in_variables(dir, env, runs)))
+    in_settings.or_else(|| dirs.iter().find_map(|dir| in_variables(dir, env, when)))
 }
 
 /// The variable that keeps derm's hook from running in a chat in `dir`, from the one
 /// environment file that Gemini CLI reads there. It starts the hook by `bash`.
-fn in_variables(dir: &Path, env: &Env, runs: bool) -> Option<Taken> {
+fn in_variables(dir: &Path, env: &Env, when: When) -> Option<Taken> {
     let mut files = variables::env_files(dir, env, ".gemini").into_iter();
     let sets = match variables::of_file(&files.find(|file| file.exists())?) {
         Ok(sets) => sets,
@@ -50,11 +50,11 @@ fn in_variables(dir: &Path, env: &Env, runs: bool) -> Option<Taken> {
     let gates = gates(&home(env)?);
     let hook = Hook {
         agent: "Gemini CLI",
-        shell: "bash",
+        shell: BASH,
         lines: gates.iter().filter_map(command).map(String::from).collect(),
-        cwd: dir,
+        home: env.home.as_deref(),
         over: Over::Unset,
-        runs,
+        when,
         direct: false,
     };
     hook.kept_by(sets)
@@ -203,7 +203,7 @@ pub(super) fn variables(env: &Env) -> Vec<(String, String)> {
 /// there yourself, once you trust the folder.
 pub(super) fn here(env: &Env) -> Option<Registered> {
     let and = "in a Gemini CLI that you start here yourself once you trust the folder";
-    if let Some(taken) = taken(&[], env, false) {
+    if let Some(taken) = taken(&[], env, When::Asked) {
         let and = format!(", {and}; derm run gemini does not start with it");
         return Some(super::said(taken, &and));
     }

@@ -40,7 +40,7 @@ use std::path::{Path, PathBuf};
 
 use serde_json::{Map, Value};
 
-use super::variables::{self, Hook, Over};
+use super::variables::{self, Hook, Over, When};
 use super::{
     above, below, command, gates, hooks, in_place, is_home, is_on, members, name_settings,
     no_hooks, notes, typed, unescaped, worktrees, Gate, Settings, Sure, Taken, SETTINGS,
@@ -207,7 +207,7 @@ pub(super) fn taken(words: &[String], env: &Env) -> Option<Taken> {
         Err(unread) => return Some(unread),
     };
     ALL.iter()
-        .find_map(|which| in_the_files(*which, words, env, &yours, true))
+        .find_map(|which| in_the_files(*which, words, env, &yours, When::Start))
 }
 
 /// Whether your own settings and `words` have derm's gate on.
@@ -218,7 +218,7 @@ pub(super) fn is_yours_on(words: &[String], env: &Env) -> bool {
 /// The same as `taken` while a chat runs that had the gate, for the files that are `which`.
 pub(super) fn taken_since(which: Which, words: &[String], env: &Env) -> Option<Taken> {
     match Yours::read(words, env) {
-        Ok(Some(yours)) => in_the_files(which, words, env, &yours, true),
+        Ok(Some(yours)) => in_the_files(which, words, env, &yours, When::Chat),
         Ok(None) => Some(Taken {
             why: "your own settings for OpenClaude no longer have derm's gate on".into(),
             fix: "put it back with `derm connect openclaude --gate --write`",
@@ -291,14 +291,13 @@ pub(super) fn files(which: Which, words: &[String], env: &Env) -> Vec<PathBuf> {
 
 /// What in the project's files that are `which` leaves a call without derm's gate, which
 /// is `yours`: a hook whose condition OpenClaude cannot match, one that it can run in place
-/// of derm's, or a variable that keeps derm's from running, by its name or, where derm `runs`
-/// the hook with them, by its answer.
+/// of derm's, or a variable that keeps derm's from running (`variables`).
 fn in_the_files(
     which: Which,
     words: &[String],
     env: &Env,
     yours: &Yours,
-    runs: bool,
+    when: When,
 ) -> Option<Taken> {
     let own = yours.file.canonicalize().ok();
     files(which, words, env).into_iter().find_map(|file| {
@@ -306,7 +305,7 @@ fn in_the_files(
         match which {
             Which::Notes => in_a_note(&file, yours),
             _ if file.canonicalize().ok() == own => None,
-            _ => in_settings(file, yours, runs),
+            _ => in_settings(file, yours, env.home.as_deref(), when),
         }
     })
 }
@@ -346,8 +345,7 @@ fn has_word(text: &str, word: &str) -> bool {
     text.split(|c| !is_part(c)).any(|part| part == word)
 }
 
-fn in_settings(file: PathBuf, yours: &Yours, runs: bool) -> Option<Taken> {
-    let dir = file.parent()?.parent()?.to_path_buf();
+fn in_settings(file: PathBuf, yours: &Yours, home: Option<&Path>, when: When) -> Option<Taken> {
     let settings = match Settings::read(file) {
         Ok(settings) => settings?,
         // OpenClaude goes on without one that is no JSON.
@@ -368,9 +366,9 @@ fn in_settings(file: PathBuf, yours: &Yours, runs: bool) -> Option<Taken> {
         agent: "OpenClaude",
         shell: "/bin/sh",
         lines: yours.lines(),
-        cwd: &dir,
+        home,
         over: Over::All,
-        runs,
+        when,
         direct: false,
     };
     hook.kept_by(variables::of_settings(&settings))
@@ -466,7 +464,7 @@ pub(super) fn here(env: &Env) -> Option<Registered> {
         }
     }
     let mut kinds = ALL.iter();
-    let taken = kinds.find_map(|which| in_the_files(*which, &[], env, &yours, false));
+    let taken = kinds.find_map(|which| in_the_files(*which, &[], env, &yours, When::Asked));
     if let Some(Taken { why, .. }) = taken {
         return Some(Registered::No(format!(
             "{why}; derm run openclaude does not start here"

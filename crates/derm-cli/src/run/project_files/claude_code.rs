@@ -15,7 +15,7 @@ use std::path::PathBuf;
 
 use serde_json::{json, Value};
 
-use super::variables::{self, Hook, Over};
+use super::variables::{self, Hook, Over, When};
 use super::{
     above, command, hooks, in_place, is_home, members, notes, read, same_command, stands_in,
     unescaped, Settings, Taken,
@@ -38,9 +38,9 @@ pub(super) fn in_variables(env: &Env, direct: bool) -> Option<Taken> {
         agent: "Claude Code",
         shell: "/bin/sh",
         lines: Vec::new(),
-        cwd: env.cwd.as_deref()?,
+        home: None,
         over: Over::All,
-        runs: false,
+        when: When::Asked,
         direct,
     };
     let mut files = files(env).into_iter();
