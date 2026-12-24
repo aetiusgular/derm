@@ -4,10 +4,23 @@
 // table, real sockets) are tests/root-e2e.sh, run as root on a throwaway
 // machine; CI's runners are not used for that.
 import { execFileSync, spawnSync } from "node:child_process";
-import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir, userInfo } from "node:os";
 import { join } from "node:path";
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it } from "vitest";
+
+// Each test's folders in the temporary folder go when it ends, also when it
+// fails: one of them holds 200,000 files, and what is left of many runs
+// uses up a disk's inodes.
+const folders: string[] = [];
+const folder = (prefix: string) => {
+  const d = mkdtempSync(join(tmpdir(), prefix));
+  folders.push(d);
+  return d;
+};
+afterEach(() => {
+  for (const d of folders.splice(0)) rmSync(d, { recursive: true, force: true });
+}, 120_000);
 
 const dir = new URL("./", import.meta.url).pathname;
 const helper = join(dir, "accounts.py");
@@ -77,7 +90,7 @@ describe.skipIf(process.platform !== "linux")("agent accounts (Linux)", () => {
   });
 
   it("refuses an accounts file root did not write, and says why", () => {
-    const d = mkdtempSync(join(tmpdir(), "derm-l2-"));
+    const d = folder("derm-l2-");
     const f = join(d, "agents.json");
     writeFileSync(f, JSON.stringify({ version: 1, group: "derm-agents", accounts: [] }));
     const r = spawnSync(
@@ -231,7 +244,7 @@ describe.skipIf(process.platform !== "linux")("agent accounts (Linux)", () => {
     // Every folder from / must be a real folder of root's that no one else
     // can write: a folder of this test's own user is refused.
     if (me.uid !== 0) {
-      const t = mkdtempSync(join(tmpdir(), "derm-trust-"));
+      const t = folder("derm-trust-");
       const own = py("trusted-dir", t);
       expect(own.status).toBe(1);
       expect(own.stderr).toMatch(/not root's|writable by others/);
@@ -278,7 +291,7 @@ describe.skipIf(process.platform !== "linux")("agent accounts (Linux)", () => {
     const text = readFileSync(join(dir, "install-account.sh"), "utf8");
     const m = /# step-12-load: begin\n([\s\S]*?)\n\s*# step-12-load: end/.exec(text);
     expect(m, "step 12's markers").not.toBeNull();
-    const t = mkdtempSync(join(tmpdir(), "step12-"));
+    const t = folder("step12-");
     const stub = (name: string, body: string) => {
       writeFileSync(join(t, name), `#!/bin/sh\n${body}\n`, { mode: 0o755 });
       return join(t, name);
@@ -325,7 +338,7 @@ describe.skipIf(process.platform !== "linux")("agent accounts (Linux)", () => {
   it("step 12 names the kernel and auditctl, not the person's files, when only the io_uring rules did not load", () => {
     const text = readFileSync(join(dir, "install-account.sh"), "utf8");
     const m = /# step-12-load: begin\n([\s\S]*?)\n\s*# step-12-load: end/.exec(text);
-    const t = mkdtempSync(join(tmpdir(), "step12-uring-"));
+    const t = folder("step12-uring-");
     const plain = "-a always,exit -F arch=b64 -S openat -F uid=4242 -F key=a";
     const uring = [
       "-a always,io_uring -S openat,openat2,renameat,unlinkat,symlinkat,linkat -F uid=4242 -k derm_write",
@@ -365,7 +378,7 @@ describe.skipIf(process.platform !== "linux")("agent accounts (Linux)", () => {
     const text = readFileSync(join(dir, "uninstall-account.sh"), "utf8");
     const m = /# step-4c: begin\n([\s\S]*?)\n\s*# step-4c: end/.exec(text);
     expect(m, "step 4c's markers").not.toBeNull();
-    const t = mkdtempSync(join(tmpdir(), "step4c-"));
+    const t = folder("step4c-");
     const policy = join(t, "policy");
     const files = [["claude-code", "managed-settings.json"], ["codex", "requirements.toml"]];
     const make = (slug: string) => {
@@ -413,7 +426,7 @@ describe.skipIf(process.platform !== "linux")("agent accounts (Linux)", () => {
   // reading each registry with no link followed; the uninstaller keeps the
   // group while any is listed.
   it("names the project folders that still carry the group's id (SBT-6)", () => {
-    const base = mkdtempSync(join(tmpdir(), "derm-sbt6-"));
+    const base = folder("derm-sbt6-");
     const proj = join(base, "srv", "agents", "pa");
     mkdirSync(proj, { recursive: true });
     const reg = join(base, "projects.json");
@@ -446,7 +459,7 @@ describe.skipIf(process.platform !== "linux")("agent accounts (Linux)", () => {
   // carry the group's id too, a registry under a linked folder is not read,
   // and the uninstaller keeps the group when the helper fails.
   it("looks inside the project folders and follows no link to a registry (P2R-13)", () => {
-    const base = mkdtempSync(join(tmpdir(), "derm-p2r13-"));
+    const base = folder("derm-p2r13-");
     const proj = join(base, "p");
     mkdirSync(join(proj, "src"), { recursive: true });
     writeFileSync(join(proj, "src", "made.txt"), "x");
@@ -481,7 +494,7 @@ describe.skipIf(process.platform !== "linux")("agent accounts (Linux)", () => {
   // listed. On the box `/srv/agents/v-test` (gid 971, made in the S box test
   // and never registered) was missed.
   it("lists what sits beside a registered project in a folder above it that carries the group (P2B-10)", () => {
-    const base = mkdtempSync(join(tmpdir(), "derm-p2b10-"));
+    const base = folder("derm-p2b10-");
     const pa = join(base, "pa");
     const other = join(base, "v-test");
     mkdirSync(pa);
@@ -517,7 +530,7 @@ describe.skipIf(process.platform !== "linux")("agent accounts (Linux)", () => {
     expect(un).toContain("$STASH");
     // No setfacl runs on a path an agent could change.
     expect(un).not.toMatch(/^[^#]*\brun setfacl/m);
-    const base = mkdtempSync(join(tmpdir(), "derm-ra4-6-"));
+    const base = folder("derm-ra4-6-");
     const proj = join(base, "proj");
     mkdirSync(proj);
     const reg = join(base, "projects.json");
@@ -573,7 +586,7 @@ else:
       { encoding: "utf8", maxBuffer: 1 << 26 },
     );
   it("takes the uid back in a wide project with few descriptors, and past 200,000 entries (S3)", () => {
-    const base = mkdtempSync(join(tmpdir(), "derm-s3-"));
+    const base = folder("derm-s3-");
     const tool = join(base, "acl.py");
     writeFileSync(tool, aclTool);
     const proj = join(base, "proj");
@@ -701,7 +714,7 @@ else:
       { encoding: "utf8", maxBuffer: 1 << 26 },
     );
   it("takes the uid back at the bottom of 10,000 levels of long names in bounded memory (D2)", () => {
-    const base = mkdtempSync(join(tmpdir(), "derm-d2-"));
+    const base = folder("derm-d2-");
     const tool = join(base, "chain.py");
     writeFileSync(tool, chainTool);
     const proj = join(base, "proj");
@@ -745,7 +758,7 @@ else:
   // this runs as root): the folder is named, and the walk goes on to
   // `a/z/g`.
   it("names a folder it cannot go back up from and walks on past it (R1)", () => {
-    const base = mkdtempSync(join(tmpdir(), "derm-r1-"));
+    const base = folder("derm-r1-");
     chmodSync(base, 0o755);
     const tool = join(base, "acl.py");
     writeFileSync(tool, aclTool);
@@ -778,7 +791,7 @@ else:
   // acl_takeback_one, as an account racing the uninstaller would.
   it("goes on past a folder closed or moved while it is walked (R1)", () => {
     const race = (mode: "close" | "move") => {
-      const base = mkdtempSync(join(tmpdir(), `derm-r1${mode}-`));
+      const base = folder(`derm-r1${mode}-`);
       chmodSync(base, 0o777);
       const tool = join(base, "acl.py");
       writeFileSync(tool, aclTool);
@@ -854,7 +867,7 @@ else:
 
   it("names what the mount layer needs (PG-6)", () => {
     const run = (bwrap: string, restrict: string | null, profile: string) => {
-      const base = mkdtempSync(join(tmpdir(), "derm-pg6-"));
+      const base = folder("derm-pg6-");
       const sysctl = join(base, "restrict");
       if (restrict !== null) writeFileSync(sysctl, restrict);
       const out = execFileSync(
@@ -891,7 +904,7 @@ else:
     const readme = readFileSync(join(dir, "README.md"), "utf8");
     expect(readme).not.toContain("Without them a chat still starts");
     expect(readme).toContain("Without them an account Claude Code or Codex chat does not start");
-    const mine = mkdtempSync(join(tmpdir(), "derm-pg6b-"));
+    const mine = folder("derm-pg6b-");
     const fake = join(mine, "bwrap");
     writeFileSync(fake, "#!/bin/sh\n");
     chmodSync(fake, 0o777);
