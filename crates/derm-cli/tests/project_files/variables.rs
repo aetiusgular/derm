@@ -1,5 +1,5 @@
 //! The variables that a project sets in an agent: derm's hook gets them too. Run with
-//! OpenClaude 0.32.0 and 0.39.1, Qwen Code 0.31.0, Gemini CLI 0.74.1 and Crush 1.1.0.
+//! OpenClaude 0.32.0 and 0.39.1, Qwen Code 0.31.0 and Gemini CLI 0.74.1.
 
 use super::*;
 
@@ -8,7 +8,6 @@ fn agents(test: &str) -> Vec<(Case, &'static [&'static str])> {
     let openclaude = openclaude::openclaude(&format!("{test}-oc"));
     let qwen = qwen_code::qwen(&format!("{test}-qwen"));
     let gemini = gemini::gemini(&format!("{test}-gemini"));
-    let crush = crush::crush(&format!("{test}-crush"));
     // As derm's extension has it, but with this derm.
     let hook = format!(r#"{{"name":"derm-gate","command":"{DERM} hook gemini before"}}"#);
     let hooks = format!(r#"{{"hooks":{{"BeforeTool":[{{"matcher":".*","hooks":[{hook}]}}]}}}}"#);
@@ -26,10 +25,6 @@ fn agents(test: &str) -> Vec<(Case, &'static [&'static str])> {
             &[".env", ".qwen/.env", "../.env", ".qwen/settings.json"],
         ),
         (gemini, &[".env", ".gemini/.env", "../.env"]),
-        (
-            crush,
-            &[".env", "crush.json", ".crush.json", ".crush/crush.json"],
-        ),
     ]
 }
 
@@ -53,12 +48,7 @@ fn derm_does_not_start_with_a_variable_that_keeps_its_hook_from_running() {
     let mut wrong = Vec::new();
     for (c, files) in agents("vars") {
         for file in files {
-            // Crush starts derm with no shell in front.
-            let is_direct = c.agent == "crush";
-            let shells = of_shells.iter().filter(|_| !is_direct);
-            let has_loader = !(is_direct && cfg!(target_feature = "crt-static"));
-            let loaders = of_the_loader.iter().filter(|_| has_loader);
-            for name in shells.chain(loaders) {
+            for name in of_shells.iter().chain(of_the_loader) {
                 let brought = c.brings(file, &sets(file, name, "help"));
                 let says = format!("{}, line 2, sets {name}, which can keep", brought.display());
                 let end = "take that out, or start with --ungated\nexit Some(2)";
@@ -112,8 +102,7 @@ fn nothing_of_the_projects_starts_where_derm_tries_its_hook() {
         let own = match c.agent {
             "openclaude" => ".openclaude/settings.json",
             "qwen-code" => ".qwen/settings.json",
-            "gemini" => ".gemini/extensions/derm/hooks/hooks.json",
-            _ => ".config/crush/crush.json",
+            _ => ".gemini/extensions/derm/hooks/hooks.json",
         };
         // Their programs, by each name that a line of derm's has or had.
         let theirs = c.root.join("project/bin");

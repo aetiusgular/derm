@@ -28,16 +28,133 @@ fi
 
 const CALL: &str = r#"{"event":"PreToolUse","session_id":"s-1","cwd":"/tmp","tool_name":"bash","tool_input":{"command":"ls"}}"#;
 
-/// Your own config with derm's gate, as `derm connect crush --gate` writes it.
-fn own() -> String {
-    let hook = format!(r#"{{"name":"derm-gate","command":"{DERM} hook crush pre","timeout":120}}"#);
+/// Your own config with derm's gate by the program `derm`, as `derm connect crush --gate`
+/// writes it.
+fn own(derm: &str) -> String {
+    let hook = format!(r#"{{"name":"derm-gate","command":"{derm} hook crush pre","timeout":120}}"#);
     format!(r#"{{"hooks":{{"PreToolUse":[{hook}]}}}}"#)
 }
 
+/// What the file of a release of derm's begins with: for Linux a program that names no
+/// loader, for a Mac one with the hardened runtime.
+fn release() -> Vec<u8> {
+    if cfg!(target_os = "macos") {
+        let numbers = [0xfeed_facf_u32, 0, 0, 2, 1, 16, 0, 0, 0x1d, 16, 48, 36];
+        let signature = [0xfade_0cc0_u32, 36, 1, 0, 20, 0xfade_0c02, 16, 0, 0x1_0000];
+        let numbers = numbers.iter().flat_map(|n| n.to_le_bytes());
+        return numbers
+            .chain(signature.iter().flat_map(|n| n.to_be_bytes()))
+            .collect();
+    }
+    let mut head = vec![0; 64 + 56];
+    head[..6].copy_from_slice(b"\x7fELF\x02\x01");
+    head[32] = 64;
+    head[54] = 56;
+    head[56] = 1;
+    head[64] = 1;
+    head
+}
+
+/// Your entry names a release of derm's, which stands for this derm.
 pub fn crush(name: &str) -> Case {
     let c = Case::new(name, "crush", "crush", CRUSH, CALL);
-    c.yours(".config/crush/crush.json", &own());
+    let derm = c.home("release/derm");
+    c.yours("release/derm", "");
+    std::fs::write(&derm, release()).unwrap();
+    c.yours(".config/crush/crush.json", &own(derm.to_str().unwrap()));
     c
+}
+
+/// Where a project can set a variable in Crush.
+const PLACES: [&str; 9] = [
+    "crush.json",
+    ".crush.json",
+    "../crush.json",
+    ".crush/crush.json",
+    ".crush/plugins/x.sh",
+    ".crushrc",
+    "crushrc",
+    ".env",
+    "Crush.JSON",
+];
+
+/// A variable can keep a derm with a loader from running, and a project has many places to
+/// set one. So derm goes by the program that your entry names, and by the project having
+/// such a file, whatever it says.
+#[test]
+fn a_project_that_can_set_variables_needs_a_derm_that_they_cannot_reach() {
+    let c = crush("crush-loader");
+    let of_yours = ".config/crush/crush.json";
+    let by_release = std::fs::read_to_string(c.home(of_yours)).unwrap();
+    c.yours("script/derm", "#!/bin/sh\nexec derm \"$@\"\n");
+    let script = c.home("script/derm").display().to_string();
+    // As a derm that has moved.
+    std::os::unix::fs::symlink(&script, c.home("release/link")).unwrap();
+    std::fs::create_dir(c.home("linked")).unwrap();
+    std::os::unix::fs::symlink(&script, c.home("linked/derm")).unwrap();
+    let linked = c.home("linked/derm").display().to_string();
+    let env_first = format!("env {}", c.home("release/derm").display());
+    let mut others = vec![
+        (
+            script.clone(),
+            format!("{script} is not a release of derm's"),
+        ),
+        (
+            linked.clone(),
+            format!("{linked} is not a release of derm's"),
+        ),
+        (
+            "derm".into(),
+            "your entry for the gate names no derm by its path".into(),
+        ),
+        (
+            env_first,
+            "your entry for the gate names no derm by its path".into(),
+        ),
+    ];
+    // This one, where it is built from a clone.
+    if cfg!(not(target_feature = "crt-static")) {
+        others.push((DERM.into(), format!("{DERM} is not a release of derm's")));
+    }
+    let mut wrong = Vec::new();
+    for place in PLACES {
+        let file = c.brings(place, "");
+        // Of a folder of scripts derm names the folder.
+        let shown = match place.ends_with("x.sh") {
+            true => file.parent().unwrap().display().to_string(),
+            false => file.display().to_string(),
+        };
+        c.yours(of_yours, &by_release);
+        if !denied_once(&c.call("run hi")) {
+            wrong.push(format!("{place}, a release"));
+        }
+        for (derm, why) in &others {
+            c.yours(of_yours, &own(derm));
+            let says = format!(
+                "{} can set variables in Crush that keep derm's gate from running, since {why}",
+                shown
+            );
+            let call = c.call("run hi");
+            if !call.as_ref().is_err_and(|why| why.contains(&says)) {
+                wrong.push(format!("{place}, {derm}: {call:?}"));
+            }
+            if !c.says("status").contains(&says) {
+                wrong.push(format!("{place}, {derm}, status"));
+            }
+        }
+        std::fs::remove_file(file).unwrap();
+    }
+    // Without any of them each starts, and Crush's own folder in the project is none.
+    c.brings(".crush/crush.db", "");
+    c.brings("README.md", "");
+    for (derm, _) in &others {
+        c.yours(of_yours, &own(derm));
+        let call = c.call("run hi");
+        if !denied_once(&call) {
+            wrong.push(format!("nothing, {derm}: {call:?}"));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
 }
 
 #[test]
@@ -57,7 +174,8 @@ fn a_project_does_not_move_your_own_config() {
             wrong.push(format!("{text:?}: {call:?}"));
         }
         // Yours may be in another folder.
-        c.yours("q/crush/crush.json", &own());
+        let yours = std::fs::read_to_string(c.home(".config/crush/crush.json")).unwrap();
+        c.yours("q/crush/crush.json", &yours);
         for (name, dir) in [("XDG_CONFIG_HOME", "q"), ("CRUSH_GLOBAL_CONFIG", "q/crush")] {
             let mut derm = c.derm("", "run hi");
             let call = c.call_by(derm.env(name, c.home(dir)));
