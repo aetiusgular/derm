@@ -544,25 +544,41 @@ fn worktrees(dirs: &[PathBuf], own: &str) -> Vec<PathBuf> {
     trees.flat_map(|dir| entries(&dir)).collect()
 }
 
-/// The folders below `dir`, up to `most` of them, that have a folder `own`: those near it
-/// first.
-fn below(dir: &Path, own: &str, most: usize) -> Vec<PathBuf> {
+/// The folders below `dir`, up to `most` of them, that have a folder `own`, those near it
+/// first, and whether that is all of them. A link to a folder counts as one, and each
+/// folder once.
+fn below(dir: &Path, own: &str, most: usize) -> (Vec<PathBuf>, bool) {
     let mut found = Vec::new();
-    let mut dirs = VecDeque::from([dir.to_path_buf()]);
-    let mut seen = 0;
-    while let Some(at) = dirs.pop_front() {
+    let real = |at: &Path| at.canonicalize().unwrap_or(at.to_path_buf());
+    let mut seen = HashSet::from([real(dir)]);
+    // Each with its real place.
+    let mut dirs = VecDeque::from([(dir.to_path_buf(), real(dir))]);
+    let mut is_all = true;
+    while let Some((at, place)) = dirs.pop_front() {
         for entry in std::fs::read_dir(&at).into_iter().flatten().flatten() {
             let name = entry.file_name();
             if name.eq_ignore_ascii_case(own) {
                 found.push(at.clone());
-            } else if name != ".git" && seen < most && entry.file_type().is_ok_and(|t| t.is_dir()) {
-                seen += 1;
-                dirs.push_back(entry.path());
+                continue;
             }
+            let place = match entry.file_type() {
+                Ok(kind) if kind.is_dir() => place.join(&name),
+                Ok(kind) if kind.is_symlink() && entry.path().is_dir() => real(&entry.path()),
+                _ => continue,
+            };
+            if name == ".git" || seen.contains(&place) {
+                continue;
+            }
+            if seen.len() > most {
+                is_all = false;
+                continue;
+            }
+            seen.insert(place.clone());
+            dirs.push_back((entry.path(), place));
         }
     }
     found.retain(|at| at != dir);
-    found
+    (found, is_all)
 }
 
 /// The other worktrees of the repository at `root` as git lists them, wherever they are.
@@ -679,6 +695,30 @@ fn is_on(value: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    #[cfg(unix)]
+    fn the_folders_below_are_those_by_a_link_too_and_each_once() {
+        let root = std::env::temp_dir().join(format!("derm-below-{}", std::process::id()));
+        for dir in ["app/a/b/own", "app/own", "lib/c/own", "app/x/.git/own"] {
+            std::fs::create_dir_all(root.join(dir)).unwrap();
+        }
+        let link = |to: &str, at: &str| std::os::unix::fs::symlink(to, root.join(at)).unwrap();
+        link("../lib", "app/lib");
+        link("../lib", "app/lib2");
+        link("../app", "lib/up");
+        link("..", "app/a/round");
+        let app = root.join("app");
+        let (found, is_all) = below(&app, "own", 100);
+        assert!(is_all, "{found:?}");
+        assert!(found.contains(&app.join("a/b")), "{found:?}");
+        // By one of the ways that lead there.
+        let of_lib = found.iter().filter(|at| at.ends_with("c"));
+        assert_eq!((of_lib.count(), found.len()), (1, 2), "{found:?}");
+        let (found, is_all) = below(&app, "own", 2);
+        assert!(!is_all && found.len() < 2, "{found:?}");
+        std::fs::remove_dir_all(&root).unwrap();
+    }
 
     #[test]
     fn what_an_agent_may_read_is_told_from_what_is_no_json() {

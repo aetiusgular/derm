@@ -67,7 +67,11 @@ const LONGEST_TOP: usize = 8000;
 /// As much as derm reads of such a file.
 const MOST: usize = 1024 * 1024;
 /// As many folders below the project as derm looks in, those near it first.
-const MANY: usize = 100_000;
+fn many() -> usize {
+    let of_a_test = std::env::var("DERM_TEST_FOLDERS").ok();
+    let of_a_test = of_a_test.filter(|_| cfg!(debug_assertions));
+    of_a_test.and_then(|n| n.parse().ok()).unwrap_or(100_000)
+}
 
 /// What has derm's gate on: your own settings, with what your words name as more of them.
 struct Yours {
@@ -123,6 +127,19 @@ impl Yours {
     /// Whether a project can bring a hook with the same command.
     fn can_be_copied(&self) -> bool {
         self.gates.iter().all(|gate| gate.drawn().is_none())
+    }
+
+    /// Whether one of derm's hooks is for every call, and waited for.
+    fn is_for_all(&self) -> bool {
+        self.gates.iter().any(|gate| {
+            let matcher = gate.group.get("matcher").and_then(Value::as_str);
+            let is_set =
+                |name: &str| !matches!(gate.hook.get(name), None | Some(Value::Bool(false)));
+            matches!(matcher, None | Some("" | "*"))
+                && !["if", "async", "asyncRewake"]
+                    .iter()
+                    .any(|name| is_set(name))
+        })
     }
 
     /// The commands of derm's hooks.
@@ -210,14 +227,29 @@ pub(super) fn taken(words: &[String], env: &Env) -> Option<Taken> {
         .find_map(|which| in_the_files(*which, words, env, &yours, When::Start))
 }
 
-/// Whether your own settings and `words` have derm's gate on.
-pub(super) fn is_yours_on(words: &[String], env: &Env) -> bool {
-    matches!(Yours::read(words, env), Ok(Some(_)))
+/// Where your own settings and `words` have derm's gate on, whether it is for every call.
+pub(super) fn is_yours_for_all(words: &[String], env: &Env) -> Option<bool> {
+    let yours = Yours::read(words, env).ok()??;
+    Some(yours.is_for_all())
 }
 
-/// The same as `taken` while a chat runs that had the gate, for the files that are `which`.
-pub(super) fn taken_since(which: Which, words: &[String], env: &Env) -> Option<Taken> {
+/// The same as `taken` while a chat runs that had the gate, and had it `for_all` calls if
+/// so, for the files that are `which`.
+pub(super) fn taken_since(
+    which: Which,
+    words: &[String],
+    env: &Env,
+    for_all: bool,
+) -> Option<Taken> {
     match Yours::read(words, env) {
+        Ok(Some(yours)) if for_all && !yours.is_for_all() => Some(Taken {
+            why: format!(
+                "derm's entry in {} is no longer for every call",
+                yours.file.display()
+            ),
+            fix: "put it back with `derm connect openclaude --gate --write`",
+            sure: Sure::Is,
+        }),
         Ok(Some(yours)) => in_the_files(which, words, env, &yours, When::Chat),
         Ok(None) => Some(Taken {
             why: "your own settings for OpenClaude no longer have derm's gate on".into(),
@@ -261,7 +293,10 @@ pub(super) fn files(which: Which, words: &[String], env: &Env) -> Vec<PathBuf> {
     let Some(cwd) = env.cwd.as_deref() else {
         return Vec::new();
     };
-    let mut places = above(cwd, env);
+    if which == Which::Notes {
+        return notes_of(words, env).0;
+    }
+    let places = above(cwd, env);
     if which == Which::Settings {
         // The settings of your home are your own.
         let here = places.first().into_iter().flat_map(|dir| settings_of(dir));
@@ -269,12 +304,19 @@ pub(super) fn files(which: Which, words: &[String], env: &Env) -> Vec<PathBuf> {
         return own.into_iter().chain(here).collect();
     }
     let trees = worktrees(&places, ".openclaude");
-    if which == Which::Trees {
-        return trees.iter().flat_map(|dir| settings_of(dir)).collect();
-    }
-    let mut roots = match places.is_empty() {
-        true => Vec::new(),
-        false => below(cwd, ".openclaude", MANY),
+    trees.iter().flat_map(|dir| settings_of(dir)).collect()
+}
+
+/// The Markdown files, and whether derm looked in all folders below.
+fn notes_of(words: &[String], env: &Env) -> (Vec<PathBuf>, bool) {
+    let Some(cwd) = env.cwd.as_deref() else {
+        return (Vec::new(), true);
+    };
+    let mut places = above(cwd, env);
+    let trees = worktrees(&places, ".openclaude");
+    let (mut roots, is_all) = match places.is_empty() {
+        true => (Vec::new(), true),
+        false => below(cwd, ".openclaude", many()),
     };
     let added = added(words).into_iter();
     roots.extend(added.filter_map(|dir| cwd.join(dir).canonicalize().ok()));
@@ -286,7 +328,17 @@ pub(super) fn files(which: Which, words: &[String], env: &Env) -> Vec<PathBuf> {
         .iter()
         .flat_map(|dir| kinds.map(|kind| dir.join(".openclaude").join(kind)));
     dirs.extend(of_kinds);
-    notes(dirs)
+    (notes(dirs), is_all)
+}
+
+/// What derm says where it did not look in all folders below.
+fn not_all(env: &Env) -> String {
+    let cwd = env.cwd.as_deref().unwrap_or(Path::new(""));
+    format!(
+        "{} has more than {} folders below it: derm did not look for skills in all of them, and one can leave a call without derm's gate",
+        cwd.display(),
+        many()
+    )
 }
 
 /// What in the project's files that are `which` leaves a call without derm's gate, which
@@ -299,13 +351,20 @@ fn in_the_files(
     yours: &Yours,
     when: When,
 ) -> Option<Taken> {
+    if which == Which::Notes {
+        let (files, is_all) = notes_of(words, env);
+        let taken = files.iter().find_map(|file| in_a_note(file, yours));
+        if taken.is_none() && !is_all && when == When::Start {
+            eprintln!("derm run: {}", not_all(env));
+        }
+        return taken;
+    }
     let own = yours.file.canonicalize().ok();
     files(which, words, env).into_iter().find_map(|file| {
         // The settings here can be a link to your own, or yours one to them.
-        match which {
-            Which::Notes => in_a_note(&file, yours),
-            _ if file.canonicalize().ok() == own => None,
-            _ => in_settings(file, yours, env.home.as_deref(), when),
+        match file.canonicalize().ok() == own {
+            true => None,
+            false => in_settings(file, yours, env.home.as_deref(), when),
         }
     })
 }
@@ -470,7 +529,8 @@ pub(super) fn here(env: &Env) -> Option<Registered> {
             "{why}; derm run openclaude does not start here"
         )));
     }
-    yours
-        .can_be_copied()
-        .then(|| super::renew("openclaude", &yours.file))
+    if yours.can_be_copied() {
+        return Some(super::renew("openclaude", &yours.file));
+    }
+    (!notes_of(&[], env).1).then(|| Registered::YesNote(not_all(env)))
 }

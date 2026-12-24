@@ -332,6 +332,14 @@ fn claude_gate_derm(
     })
 }
 
+/// Whether the gate of a chat with the agent `id` looks for a derm, so that it can find
+/// another one than this. derm's hooks on Codex's `line` name this one, and Codex in an
+/// account's chat that is gated gets them there once derm has said its first words.
+fn looks_for_a_derm(id: &str, is_gated_account: bool, line: &[String]) -> bool {
+    let comes_there = is_gated_account && id == "codex";
+    !comes_there && !user::codex_gate::on_line(line)
+}
+
 /// derm as the gate derm run registers names it (fix pass 7, FP6-R3): by
 /// Homebrew's `opt` link when Homebrew installed it, as `derm connect`
 /// names it (`connect::gate::self_path`, MW5B-6: `brew upgrade` removes the
@@ -2587,11 +2595,8 @@ fn run_io(argv: &[String], env: &RunEnv, filter: Option<StdioFilter>) -> Result<
             .map_err(|e| (1, format!("{}: {e}", route.display())))?;
         cleanup.files.push(route);
     }
-    // derm's hooks on Codex's line run this derm, and an account's Codex always has them
-    // there, from further down on. Any other gate looks for a derm.
-    let on_the_line =
-        user::codex_gate::on_line(&p.args) || (on_account && a.harness.id == "codex" && !a.ungated);
-    if a.boundary != Boundary::Sbx && !on_the_line {
+    let looks = looks_for_a_derm(a.harness.id, on_account && !a.ungated, &p.args);
+    if a.boundary != Boundary::Sbx && looks {
         if let Some(why) = crate::connect::gate::another_derm(a.harness.id, Path::new(&home)) {
             eprintln!("derm run: {why}");
         }
@@ -3503,6 +3508,15 @@ pub(crate) fn account_gate_record(
 
 #[cfg(test)]
 mod tests {
+    /// derm's hooks name this derm on the line of a gated account's Codex, and stand there
+    /// only after derm's first words.
+    #[test]
+    fn no_other_derm_is_named_for_an_accounts_codex() {
+        assert!(!super::looks_for_a_derm("codex", true, &[]));
+        assert!(super::looks_for_a_derm("codex", false, &[]));
+        assert!(super::looks_for_a_derm("pi", true, &[]));
+    }
+
     /// I-4 (RCHK4-3, contract C5): in a macOS agent account's chat Codex's
     /// export stands down through `Applied::StoodDown`, so `run.start`
     /// records why and the plan carries no export (no header variable with

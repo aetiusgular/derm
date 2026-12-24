@@ -80,9 +80,9 @@ impl Watch {
                 let taken = move |env: &Env| gemini::taken(&words, env, When::Chat);
                 (vec![Look::new(EVERY, files, taken)], "--resume latest")
             }
-            // With your own gate off there is nothing to look after.
-            "openclaude" if !openclaude::is_yours_on(&words, &env) => return None,
             "openclaude" => {
+                // With your own gate off there is nothing to look after.
+                let for_all = openclaude::is_yours_for_all(&words, &env)?;
                 use openclaude::Which;
                 let kinds = [
                     (Which::Settings, EVERY),
@@ -92,7 +92,7 @@ impl Watch {
                 let looks = kinds.map(|(which, longest)| {
                     let (all, of) = (words.clone(), words.clone());
                     let files = move |env: &Env| openclaude::files(which, &all, env);
-                    let taken = move |env: &Env| openclaude::taken_since(which, &of, env);
+                    let taken = move |env: &Env| openclaude::taken_since(which, &of, env, for_all);
                     Look::new(longest, files, taken)
                 });
                 (looks.into(), "--continue")
