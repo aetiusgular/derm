@@ -238,16 +238,46 @@ impl fmt::Debug for Kept {
 pub(crate) struct Store {
     keep: Arc<dyn Keep>,
     server: Server,
-    /// One renewal at a time.
+    /// Whoever changes what is kept for this tool, one at a time ([`turn`]).
     renewing: Arc<tokio::sync::Mutex<()>>,
 }
 
+/// The turn to change what `keep` has for `name`: a renewal, a new sign-in and a removal
+/// each take it, so that a renewal under way puts nothing back over the other two.
+fn turn(keep: &Arc<dyn Keep>, name: &str) -> Arc<tokio::sync::Mutex<()>> {
+    type Turns = std::collections::HashMap<(usize, String), Arc<tokio::sync::Mutex<()>>>;
+    static ALL: std::sync::Mutex<Option<Turns>> = std::sync::Mutex::new(None);
+    let place = Arc::as_ptr(keep).cast::<()>() as usize;
+    let mut all = ALL.lock().unwrap_or_else(|e| e.into_inner());
+    let all = all.get_or_insert_with(Turns::new);
+    let _ = all.entry((place, name.to_string()));
+    Arc::default()
+}
+
+/// Deletes the sign-in to `server`, once no renewal is under way. Whether there was one.
+pub async fn sign_out(server: &Server, keep: &Arc<dyn Keep>) -> Result<bool, String> {
+    let _turn = turn(keep, server.name()).lock_owned().await;
+    keep.remove(server.name())
+}
+
+/// Whether there is a sign-in to `server`, and whether it is of use: a server that refused
+/// to renew one leaves it at its end.
+pub fn there_is(server: &Server, keep: &Arc<dyn Keep>) -> Result<Option<bool>, String> {
+    let kept = Store::new(keep.clone(), server.clone()).kept()?;
+    Ok(kept.map(|k| k.signed.token_response.is_some()))
+}
+
 impl Store {
+    /// Waits for the turn to change what is kept.
+    pub(crate) async fn turn(&self) -> tokio::sync::OwnedMutexGuard<()> {
+        self.renewing.clone().lock_owned().await
+    }
+
     pub(crate) fn new(keep: Arc<dyn Keep>, server: Server) -> Store {
         Store {
+            renewing: turn(&keep, server.name()),
             keep,
             server,
-            renewing: Arc::default(),
         }
     }
 
@@ -322,7 +352,7 @@ impl CredentialStore for Store {
     }
 
     async fn acquire_refresh_guard(&self) -> Result<Option<CredentialRefreshGuard>, AuthError> {
-        let guard = self.renewing.clone().lock_owned().await;
+        let guard = self.turn().await;
         Ok(Some(CredentialRefreshGuard::new(guard)))
     }
 }

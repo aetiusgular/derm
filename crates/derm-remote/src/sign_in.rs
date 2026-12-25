@@ -79,7 +79,10 @@ pub async fn sign_in(
     let answer = waiting.answer(&state, limit).await?;
 
     let step = "taking the sign-in";
+    // A renewal of the old sign-in that is under way ends first.
+    let turn = store.turn().await;
     let done = session.handle_callback_url(&answer).await;
+    drop(turn);
     done.map_err(|e| Fault::auth(step, &e))?;
     // As it is kept, not as it was given.
     let kept = store.kept().map_err(|e| Fault::new(step, e))?;

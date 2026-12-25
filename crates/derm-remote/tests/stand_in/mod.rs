@@ -25,6 +25,8 @@ pub struct Like {
     pub unwell: bool,
     /// Where it says that a sign-in is given, if not at its own address.
     pub token_at: Option<&'static str>,
+    /// How long a renewal takes, in milliseconds.
+    pub renews_in: u64,
     /// The tools answer with nothing.
     pub says_nothing: bool,
 }
@@ -39,6 +41,7 @@ impl Default for Like {
             lasts: 3600,
             unwell: false,
             token_at: None,
+            renews_in: 0,
             says_nothing: false,
         }
     }
@@ -263,6 +266,15 @@ fn tool_server(base: &str, signin: &str, like: &Like, seen: &Mutex<Seen>, r: Req
         }
         "tools/list" => json!({"tools": [tool("write_c")]}),
         "tools/call" if like.says_nothing => json!({"content": []}),
+        // Its answer says on the way that the tools changed.
+        "tools/call" if asked["params"]["name"] == "write_c" => {
+            let told = json!({"jsonrpc": "2.0", "method": "notifications/tools/list_changed"});
+            let done = json!({"content": [{"type": "text", "text": "done"}]});
+            let done = json!({"jsonrpc": "2.0", "id": asked["id"], "result": done});
+            let stream = ("Content-Type".into(), "text/event-stream".into());
+            let body = format!("data: {told}\n\ndata: {done}\n\n");
+            return Reply(200, vec![stream], body);
+        }
         "tools/call" if asked["params"]["name"] == "read_a" => {
             json!({"content": [{"type": "text", "text": "private words"}]})
         }
@@ -320,7 +332,11 @@ fn signin_server(base: &str, like: &Like, seen: &Mutex<Seen>, r: Request) -> Rep
         "/token" => {
             let f = form(&r.body);
             note(seen, &r, &f["grant_type"]);
-            token(like, &mut seen.lock().unwrap(), &f)
+            let reply = token(like, &mut seen.lock().unwrap(), &f);
+            if f["grant_type"] == "refresh_token" {
+                std::thread::sleep(std::time::Duration::from_millis(like.renews_in));
+            }
+            reply
         }
         _ => answer(404, json!({})),
     }

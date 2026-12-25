@@ -17,9 +17,9 @@ mod tools;
 pub use fault::Fault;
 #[cfg(unix)]
 pub use keep::Folder;
-pub use keep::Keep;
 #[cfg(target_os = "macos")]
 pub use keep::Keychain;
+pub use keep::{sign_out, there_is, Keep};
 pub use server::{known, Server, KNOWN};
 pub use sign_in::{sign_in, Signed};
 pub use tools::{Called, Remote};

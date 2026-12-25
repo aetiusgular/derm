@@ -4,11 +4,12 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use rmcp::model::{CallToolRequestParams, ClientCapabilities, ClientConfig, Implementation};
-use rmcp::service::{RoleClient, RunningService, ServiceError};
+use rmcp::service::{NotificationContext, RoleClient, RunningService, ServiceError};
 use rmcp::transport::auth::{AuthClient, AuthorizationManager};
 use rmcp::transport::streamable_http_client::{
     StreamableHttpClientTransport, StreamableHttpClientTransportConfig,
 };
+use rmcp::ClientHandler;
 use rmcp::ServiceExt;
 use serde_json::Value;
 
@@ -32,11 +33,26 @@ pub struct Called {
     pub failed: bool,
 }
 
+/// What derm is to a server, and whom it tells that the tools changed.
+struct Me {
+    config: ClientConfig,
+    changed: Box<dyn Fn() + Send + Sync>,
+}
+
+impl ClientHandler for Me {
+    fn get_info(&self) -> ClientConfig {
+        self.config.clone()
+    }
+    async fn on_tool_list_changed(&self, _: NotificationContext<RoleClient>) {
+        let _ = &self.changed;
+    }
+}
+
 /// A server with a sign-in that is kept.
 pub struct Remote {
     store: Store,
     auth: AuthClient<reqwest::Client>,
-    running: RunningService<RoleClient, ClientConfig>,
+    running: RunningService<RoleClient, Me>,
 }
 
 async fn within<T>(
@@ -48,9 +64,31 @@ async fn within<T>(
     tokio::time::timeout(limit, what).await.map_err(late)?
 }
 
+/// Waits for `what` up to [`LIMIT`]; it goes on by itself after that.
+async fn to_its_end(
+    step: &'static str,
+    what: impl std::future::Future<Output = Result<(), Fault>> + Send + 'static,
+) -> Result<(), Fault> {
+    let task = async { Ok::<_, ()>(what.await) };
+    let ended = async {
+        task.await
+            .unwrap_or_else(|_| Err(Fault::new(step, "it did not work")))
+    };
+    within(step, LIMIT, ended).await
+}
+
 impl Remote {
     /// Connects to `server` with the sign-in that is kept.
     pub async fn open(server: &Server, keep: Arc<dyn Keep>) -> Result<Remote, Fault> {
+        Remote::open_and_tell(server, keep, || {}).await
+    }
+
+    /// The same; `changed` is called each time the server says that its tools changed.
+    pub async fn open_and_tell(
+        server: &Server,
+        keep: Arc<dyn Keep>,
+        changed: impl Fn() + Send + Sync + 'static,
+    ) -> Result<Remote, Fault> {
         tls();
         let read = "reading the sign-in";
         let store = Store::new(keep, server.clone());
@@ -90,7 +128,10 @@ impl Remote {
             .map_err(|_| Fault::new(connect, "this machine gives no TLS"))?;
         let auth = AuthClient::new(http, auth);
         let me = Implementation::new(identity::NAME, env!("CARGO_PKG_VERSION"));
-        let me = ClientConfig::new(ClientCapabilities::default(), me);
+        let me = Me {
+            config: ClientConfig::new(ClientCapabilities::default(), me),
+            changed: Box::new(changed),
+        };
         let config = StreamableHttpClientTransportConfig::with_uri(server.url().as_str());
         let transport = StreamableHttpClientTransport::with_client(auth.clone(), config);
         let running = within(connect, LIMIT, async {
@@ -109,12 +150,31 @@ impl Remote {
         }
     }
 
+    /// Whether the connection still stands, as far as this side knows.
+    pub fn is_open(&self) -> bool {
+        !self.running.is_closed() && !self.running.is_transport_closed()
+    }
+
+    /// Renews the sign-in if it is due. Done before a call, so that no renewal is cut off
+    /// with the call: a server that has renewed one takes the old one no more.
+    pub async fn ready(&self) -> Result<(), Fault> {
+        let step = "renewing the sign-in";
+        let auth = self.auth.clone();
+        let due = async move {
+            let manager = auth.auth_manager.lock().await;
+            let token = manager.get_access_token().await;
+            token.map(|_| ()).map_err(|e| Fault::auth(step, &e))
+        };
+        to_its_end(step, due).await
+    }
+
     /// Renews the sign-in now, whether it is due or not.
     pub async fn renew(&self) -> Result<(), Fault> {
         let step = "renewing the sign-in";
-        within(step, LIMIT, async {
-            let manager = self.auth.auth_manager.lock().await;
-            let kept = self.store.kept().map_err(|e| Fault::new(step, e))?;
+        let (auth, store) = (self.auth.clone(), self.store.clone());
+        let now = async move {
+            let manager = auth.auth_manager.lock().await;
+            let kept = store.kept().map_err(|e| Fault::new(step, e))?;
             if kept.is_none_or(|k| renewal(&k.signed).is_none()) {
                 return Err(Fault::again(
                     step,
@@ -123,8 +183,8 @@ impl Remote {
             }
             let renewed = manager.refresh_token().await;
             renewed.map(|_| ()).map_err(|e| Fault::auth(step, &e))
-        })
-        .await
+        };
+        to_its_end(step, now).await
     }
 
     /// The tools, of all pages, each as MCP's `tools/list` gives one.

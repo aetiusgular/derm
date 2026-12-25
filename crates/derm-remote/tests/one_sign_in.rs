@@ -7,7 +7,7 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use derm_remote::{sign_in, Fault, Keep, Remote, Server, Signed};
+use derm_remote::{sign_in, sign_out, there_is, Fault, Keep, Remote, Server, Signed};
 use serde_json::{json, Value};
 use stand_in::{visit, Like, Pair};
 
@@ -354,6 +354,74 @@ fn a_sign_in_goes_only_to_the_server_it_is_for() {
         assert_eq!(e.why, "the sign-in that is kept cannot be read");
         keep.remove("tool").unwrap();
         assert!(refused(&there(&pair), &keep).await.sign_in_again);
+    });
+}
+
+/// What is kept once `act` has run in the middle of a renewal.
+fn in_a_renewal(act: impl FnOnce(&Pair, &Arc<Mem>) + Send + 'static) -> (Pair, Arc<Mem>) {
+    let (pair, keep) = start(Like::default());
+    pair.like.lock().unwrap().renews_in = 1000;
+    std::thread::scope(|s| {
+        s.spawn(|| {
+            run(async {
+                let remote = Remote::open(&there(&pair), keep.clone()).await.unwrap();
+                let _ = remote.renew().await;
+            })
+        });
+        while pair.asked("refresh_token") == 0 {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        act(&pair, &keep);
+    });
+    (pair, keep)
+}
+
+#[test]
+fn a_renewal_under_way_puts_nothing_back_over_a_removal_or_a_new_sign_in() {
+    let (pair, keep) = in_a_renewal(|pair, keep| {
+        let place: Arc<dyn Keep> = keep.clone();
+        assert!(run(sign_out(&there(pair), &place)).unwrap());
+    });
+    assert_eq!(text(&keep), "");
+    let place: Arc<dyn Keep> = keep.clone();
+    assert_eq!(there_is(&there(&pair), &place), Ok(None));
+
+    let (pair, keep) = in_a_renewal(|pair, keep| {
+        signed(pair, keep, None).unwrap();
+    });
+    assert!(text(&keep).contains("dummy-client-2"), "{}", text(&keep));
+    let place: Arc<dyn Keep> = keep.clone();
+    assert_eq!(there_is(&there(&pair), &place), Ok(Some(true)));
+}
+
+#[test]
+fn a_renewal_goes_on_where_nobody_waits_for_it_any_more() {
+    let (pair, keep) = start(Like::default());
+    pair.like.lock().unwrap().renews_in = 500;
+    run(async {
+        let remote = Remote::open(&there(&pair), keep.clone()).await.unwrap();
+        let waits = Duration::from_millis(200);
+        assert!(tokio::time::timeout(waits, remote.renew()).await.is_err());
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        assert!(text(&keep).contains("dummy-renewal-2"));
+    });
+}
+
+#[test]
+fn a_server_tells_that_its_tools_changed() {
+    let (pair, keep) = start(Like::default());
+    let told = Arc::new(Mutex::new(0));
+    let count = told.clone();
+    run(async {
+        let tell = move || *count.lock().unwrap() += 1;
+        let remote = Remote::open_and_tell(&there(&pair), keep, tell).await;
+        let remote = remote.unwrap();
+        assert!(remote.is_open());
+        remote.ready().await.unwrap();
+        let done = remote.call("write_c", Value::Null, LIMIT).await.unwrap();
+        assert!(!done.failed);
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        assert_eq!(*told.lock().unwrap(), 1);
     });
 }
 
