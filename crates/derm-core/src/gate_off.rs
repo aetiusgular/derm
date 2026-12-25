@@ -1,5 +1,5 @@
-//! The two commands of Codex's own that take derm's gate out of it for good: `codex
-//! features disable hooks` and `codex plugin remove derm@derm`. They write files that ask
+//! The commands of Codex's own that take derm's gate out of it for good: `codex features
+//! disable` with `hooks` or `plugins`, and `codex plugin remove derm@derm`. They write files that ask
 //! when a call names them (`policy::CONTROL_PATHS`), and do not name them.
 
 use crate::command::head_commands;
@@ -28,6 +28,9 @@ fn of(args: &[String]) -> Option<&'static str> {
     if let Some(names) = behind(["features", "disable"]) {
         if names.iter().any(|w| matches!(*w, "hooks" | "codex_hooks")) {
             return Some("codex features disable hooks");
+        }
+        if names.contains(&"plugins") {
+            return Some("codex features disable plugins");
         }
     }
     let names = behind(["plugin", "remove"])?;

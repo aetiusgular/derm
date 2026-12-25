@@ -36,6 +36,7 @@ fn a_command_that_switches_derms_gate_off_in_codex_asks() {
         for line in [
             "codex features disable hooks",
             "codex features disable codex_hooks",
+            "codex features disable plugins",
             "/opt/homebrew/bin/codex features disable hooks",
             "codex -c model=x features disable hooks",
             "cd a && codex features disable hooks",
@@ -63,6 +64,7 @@ fn codexs_other_commands_run_as_before() {
         for line in [
             "codex features list",
             "codex features enable hooks",
+            "codex features enable plugins",
             "codex features disable goals",
             "codex features disable --help",
             "codex plugin list",

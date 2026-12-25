@@ -784,6 +784,13 @@ fn codex(env: &Env, home: &Path) -> Registered {
             };
         }
     }
+    // `codex features disable plugins` writes it: derm's hooks come with its plugin.
+    if off(&"plugins") {
+        return Registered::No(format!(
+            "all of Codex's plugins are switched off in {} (features.plugins = false), derm's with them: codex features enable plugins switches them on",
+            config.display()
+        ));
+    }
     let version = env!("CARGO_PKG_VERSION");
     let readd = format!(
         "codex plugin marketplace remove derm, then codex plugin marketplace add aetiusgular/derm --ref v{version}, then codex plugin add derm@derm"
@@ -1514,6 +1521,13 @@ mod tests {
         assert!(r.detail().unwrap().contains("0 of its 2 hooks"), "{r:?}");
         put(&cfg, "[plugins.\"derm@derm\"]\nenabled = true\n\n[hooks.state.\"derm@derm:hooks/hooks.json:pre_tool_use:0:0\"]\ntrusted_hash = \"sha256:aa\"\n\n[hooks.state.\"derm@derm:hooks/hooks.json:post_tool_use:0:0\"]\ntrusted_hash = \"sha256:bb\"\n");
         assert_eq!(check("codex", &env).word(), "yes");
+        // All of its plugins switched off, derm's with them.
+        let on = std::fs::read_to_string(&cfg).unwrap();
+        for (value, word) in [("false", "no"), ("true", "yes")] {
+            put(&cfg, &format!("[features]\nplugins = {value}\n\n{on}"));
+            let r = check("codex", &env);
+            assert_eq!(r.word(), word, "plugins = {value}: {r:?}");
+        }
         put(&cfg, "[plugins.\"derm@derm\"]\nenabled = false\n");
         assert_eq!(check("codex", &env).word(), "no");
         put(&cfg, "not = [toml");
