@@ -250,8 +250,7 @@ fn turn(keep: &Arc<dyn Keep>, name: &str) -> Arc<tokio::sync::Mutex<()>> {
     let place = Arc::as_ptr(keep).cast::<()>() as usize;
     let mut all = ALL.lock().unwrap_or_else(|e| e.into_inner());
     let all = all.get_or_insert_with(Turns::new);
-    let _ = all.entry((place, name.to_string()));
-    Arc::default()
+    all.entry((place, name.to_string())).or_default().clone()
 }
 
 /// Deletes the sign-in to `server`, once no renewal is under way. Whether there was one.

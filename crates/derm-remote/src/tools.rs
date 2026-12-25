@@ -44,7 +44,7 @@ impl ClientHandler for Me {
         self.config.clone()
     }
     async fn on_tool_list_changed(&self, _: NotificationContext<RoleClient>) {
-        let _ = &self.changed;
+        (self.changed)();
     }
 }
 
@@ -69,7 +69,7 @@ async fn to_its_end(
     step: &'static str,
     what: impl std::future::Future<Output = Result<(), Fault>> + Send + 'static,
 ) -> Result<(), Fault> {
-    let task = async { Ok::<_, ()>(what.await) };
+    let task = tokio::spawn(what);
     let ended = async {
         task.await
             .unwrap_or_else(|_| Err(Fault::new(step, "it did not work")))
