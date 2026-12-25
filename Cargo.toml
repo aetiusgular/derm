@@ -12,6 +12,8 @@ members = [
     "crates/derm-sysmon",
     # Wave 6 (the wave 6 base): lane 6C's egress proxy and secrets broker.
     "crates/derm-egress",
+    # Tools that a remote MCP server gives, and the sign-in to one.
+    "crates/derm-remote",
 ]
 # The two macos/ crates are their own workspaces (each has [workspace] in its
 # Cargo.toml), as in the fork. `cargo check` at the root never builds them.

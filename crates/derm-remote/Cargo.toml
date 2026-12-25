@@ -1,0 +1,40 @@
+[package]
+name = "derm-remote"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Tools of remote MCP servers: the sign-in, its keeping and renewal, and the calls"
+
+# A crate of its own, so that the gate and `derm run` do not depend on what it needs.
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+# The official Rust SDK of the Model Context Protocol: the protocol, and OAuth as MCP
+# asks for it. One exact version: it moves fast, and what it does here is security.
+rmcp = { version = "=3.17.0", default-features = false, features = [
+    "client",
+    "auth",
+    "reqwest-tls-no-provider",
+    "transport-streamable-http-client-reqwest",
+] }
+# The SDK's own HTTP client, to set how it follows redirects.
+reqwest = { version = "=0.13.5", default-features = false, features = ["rustls-no-provider"] }
+# The TLS that derm's other crates use, with the same cryptography.
+rustls = { version = "=0.23.46", default-features = false, features = ["ring", "std", "tls12"] }
+tokio = { version = "=1.54.1", default-features = false, features = ["rt-multi-thread", "net", "time", "sync", "io-util"] }
+async-trait = "=0.1.92"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+# The keychain. rustls' system verifier brings the same version.
+security-framework = "=3.7.0"
+core-foundation = "=0.10.1"
+
+[target.'cfg(unix)'.dependencies]
+libc.workspace = true
+
+[dev-dependencies]
+sha2.workspace = true
+base64.workspace = true
