@@ -1,0 +1,11 @@
+{
+  "client_id": "https://aetiusgular.github.io/oauth/derm.json",
+  "client_name": "derm",
+  "client_uri": "https://github.com/aetiusgular/derm",
+  "redirect_uris": ["http://127.0.0.1/callback"],
+  "grant_types": ["authorization_code", "refresh_token"],
+  "response_types": ["code"],
+  "application_type": "native",
+  "token_endpoint_auth_method": "none",
+  "token_endpoint_auth_methods_supported": ["none"]
+}
