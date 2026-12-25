@@ -1,7 +1,8 @@
 //! One real sign-in, tried by hand on a Mac before the rest is built. No release ships it.
 //!
 //! ```text
-//! signin_try add <tool>      signs in, in your browser
+//! signin_try add <tool>      signs in, in your browser, by derm's document where it can
+//! signin_try register <tool> the same by a registration
 //! signin_try check <tool>    in a new process: renews it, lists the tools, calls one
 //! signin_try remove <tool>   deletes it from the keychain
 //! ```
@@ -17,9 +18,10 @@ use std::time::Duration;
 use derm_remote::{identity, known, sign_in, Fault, Keep, Remote, Server};
 use serde_json::{json, Value};
 
-const USAGE: &str = "usage: signin_try <add|check|remove> <exa|hugging_face>";
+const USAGE: &str =
+    "usage: signin_try <add|register|check|remove> <context7|exa|granola|hugging_face|vercel>";
 /// How long the person has in the browser.
-const WAIT: Duration = Duration::from_secs(5 * 60);
+const WAIT: Duration = Duration::from_secs(3 * 60);
 
 /// A reading tool of each server, and what it is asked.
 fn harmless(tool: &str) -> Option<(String, Value)> {
@@ -28,6 +30,12 @@ fn harmless(tool: &str) -> Option<(String, Value)> {
             "web_search_exa".into(),
             json!({"query": "Model Context Protocol", "numResults": 1}),
         )),
+        "context7" => Some((
+            "resolve-library-id".into(),
+            json!({"libraryName": "tokio", "query": "how to start a task"}),
+        )),
+        "granola" => Some(("get_account_info".into(), json!({}))),
+        "vercel" => Some(("list_teams".into(), json!({}))),
         "hugging_face" => Some(("hf_whoami".into(), json!({}))),
         _ => None,
     }
@@ -89,6 +97,13 @@ impl From<Fault> for End {
 }
 
 fn open(page: &str) -> Result<(), String> {
+    let asks = reqwest::Url::parse(page).ok();
+    let asks = asks.and_then(|u| Some(u.query_pairs().find(|(k, _)| k == "client_id")?.1.into()));
+    let who = match asks.map(|id: String| Some(id.as_str()) == identity::DOCUMENT) {
+        Some(true) => "its document",
+        _ => "a registration made just now",
+    };
+    println!("derm is known there by {who}. If the page shows an error, tell us what it says.");
     let mut open = Command::new(here::browser());
     let open = open.arg(page).stdin(Stdio::null()).stdout(Stdio::null());
     match open.stderr(Stdio::null()).status() {
@@ -103,21 +118,16 @@ fn plain(name: &str) -> String {
     name.chars().filter(good).take(64).collect()
 }
 
-async fn add(server: &Server, keep: Arc<dyn Keep>) -> Result<(), End> {
+async fn add(server: &Server, keep: Arc<dyn Keep>, document: Option<&str>) -> Result<(), End> {
     let host = server.url().host_str().unwrap_or("?");
     println!("{}", derm_remote::NEVER_ALLOW);
     println!("Your browser opens for {} ({host}).", server.name());
-    println!("Allow it there only because you started this. derm waits 5 minutes.");
-    let done = sign_in(server, keep, identity::DOCUMENT, open, WAIT).await?;
+    println!("Allow it there only because you started this. derm waits 3 minutes.");
+    let done = sign_in(server, keep, document, open, WAIT).await?;
     // Its host only: the rest is the server's own text.
     let from = reqwest::Url::parse(&done.from).ok();
     let from = from.as_ref().and_then(|u| u.host_str()).unwrap_or("?");
     println!("Signed in by {from}.");
-    let how = match done.by_document {
-        true => "its document",
-        false => "a registration made just now",
-    };
-    println!("derm is known there by {how}.");
     match done.lasts {
         Some(d) => println!("It lasts {} minutes.", d.as_secs() / 60),
         None => println!("The server does not say how long it lasts."),
@@ -201,7 +211,7 @@ fn main() -> ExitCode {
         return ExitCode::from(2);
     };
     let verb = verb.as_str();
-    if !["add", "check", "remove"].contains(&verb) || harmless(tool).is_none() {
+    if !["add", "register", "check", "remove"].contains(&verb) || harmless(tool).is_none() {
         eprintln!("{USAGE}");
         return ExitCode::from(2);
     }
@@ -213,7 +223,8 @@ fn main() -> ExitCode {
             .build();
         let rt = rt.map_err(|_| End::Unclear("this machine gives no threads".into()))?;
         match verb {
-            "add" => rt.block_on(add(&server, keep)),
+            "add" => rt.block_on(add(&server, keep, identity::DOCUMENT)),
+            "register" => rt.block_on(add(&server, keep, None)),
             "check" => rt.block_on(check(&server, keep)),
             _ => remove(&server, keep.as_ref()),
         }
