@@ -1,6 +1,7 @@
 //! A sign-in against stand-in servers on this machine: what it asks, what it refuses, what
 //! it keeps and what it shows.
 
+#[allow(dead_code)]
 mod stand_in;
 
 use std::collections::HashMap;

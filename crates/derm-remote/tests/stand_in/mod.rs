@@ -25,6 +25,12 @@ pub struct Like {
     pub unwell: bool,
     /// Where it says that a sign-in is given, if not at its own address.
     pub token_at: Option<&'static str>,
+    /// The tool server takes requests and never answers.
+    pub hangs: bool,
+    /// It has a tool more than before.
+    pub one_more: bool,
+    /// It says no to every call, as to wrong arguments.
+    pub refuses_calls: bool,
     /// The tool server is out of order.
     pub away: bool,
     /// How long a renewal takes, in milliseconds.
@@ -43,6 +49,9 @@ impl Default for Like {
             lasts: 3600,
             unwell: false,
             token_at: None,
+            hangs: false,
+            one_more: false,
+            refuses_calls: false,
             away: false,
             renews_in: 0,
             says_nothing: false,
@@ -233,6 +242,9 @@ fn note(seen: &Mutex<Seen>, r: &Request, more: &str) {
 }
 
 fn tool_server(base: &str, signin: &str, like: &Like, seen: &Mutex<Seen>, r: Request) -> Reply {
+    if like.hangs {
+        std::thread::sleep(std::time::Duration::from_secs(600));
+    }
     if like.away {
         return Reply(503, vec![], "secret words of the server".into());
     }
@@ -275,7 +287,13 @@ fn tool_server(base: &str, signin: &str, like: &Like, seen: &Mutex<Seen>, r: Req
         "tools/list" if asked["params"]["cursor"].is_null() => {
             json!({"tools": [tool("read_a"), tool("read_b")], "nextCursor": "2"})
         }
+        "tools/list" if like.one_more => json!({"tools": [tool("write_c"), tool("read_d")]}),
         "tools/list" => json!({"tools": [tool("write_c")]}),
+        "tools/call" if like.refuses_calls => {
+            let error = json!({"code": -32602, "message": "secret words of the server"});
+            let error = json!({"jsonrpc": "2.0", "id": asked["id"], "error": error});
+            return answer(200, error);
+        }
         "tools/call" if like.says_nothing => json!({"content": []}),
         // Its answer says on the way that the tools changed.
         "tools/call" if asked["params"]["name"] == "write_c" => {

@@ -10,7 +10,7 @@ use std::io::{BufRead, BufReader, Write};
 use std::os::unix::net::UnixStream;
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use derm_daemon::activity::store::ActivityLog;
 use derm_daemon::daemon::Daemon;
@@ -273,4 +273,79 @@ fn a_server_that_is_away_when_the_daemon_starts_is_asked_again() {
     assert_eq!(tools(), 0);
     std::thread::sleep(Duration::from_millis(5200));
     assert_eq!(tools(), 3);
+}
+
+#[test]
+fn a_server_that_never_answers_holds_up_no_other() {
+    let (exa, granola) = (Pair::start(Like::default()), Pair::start(Like::default()));
+    let rig = Rig::new("slow", &exa, &granola);
+    assert_eq!(rig.sign_in("exa", &exa)["ok"], true);
+    assert_eq!(rig.sign_in("granola", &granola)["ok"], true);
+    exa.like.lock().unwrap().hangs = true;
+    // As after a new start of the daemon.
+    let next = derm_daemon::tools::State::default();
+    next.home(rig.root.join("home"));
+    let begun = Instant::now();
+    next.remotes(remotes(&rig.root, &exa, &granola));
+    let names = || {
+        let list = next.list(0, None).result.unwrap();
+        let tools = list["tools"].as_array().unwrap().iter();
+        let names = tools.map(|t| t["name"].as_str().unwrap().to_string());
+        names.collect::<Vec<_>>()
+    };
+    let its = ["granola__read_a", "granola__read_b", "granola__write_c"];
+    assert_eq!(names(), its);
+    // Well within what the relay waits, and only the first time.
+    assert!(
+        begun.elapsed() < Duration::from_secs(8),
+        "{:?}",
+        begun.elapsed()
+    );
+    let begun = Instant::now();
+    next.decided(
+        "c1",
+        &json!({"tool": "granola/read_a", "decision": "allow"}),
+    );
+    let done = next.call("c1", "pi", "granola__read_a", json!({}), None);
+    assert!(done.ok, "{done:?}");
+    assert_eq!(names(), its);
+    assert!(
+        begun.elapsed() < Duration::from_secs(2),
+        "{:?}",
+        begun.elapsed()
+    );
+}
+
+#[test]
+fn a_no_to_one_call_is_not_the_servers_trouble() {
+    let (exa, granola) = (Pair::start(Like::default()), Pair::start(Like::default()));
+    let rig = Rig::new("no", &exa, &granola);
+    let chat = rig.chat();
+    assert_eq!(rig.sign_in("exa", &exa)["ok"], true);
+    exa.like.lock().unwrap().refuses_calls = true;
+    let no = rig.call(&chat, "exa__read_a");
+    let why = no["error"].as_str().unwrap();
+    assert!(why.contains("-32602") && !why.contains("words"), "{why}");
+    assert_eq!(rig.state("exa"), "signed in");
+}
+
+#[test]
+fn a_tool_that_a_server_adds_is_there_without_a_new_sign_in() {
+    let (exa, granola) = (Pair::start(Like::default()), Pair::start(Like::default()));
+    let rig = Rig::new("adds", &exa, &granola);
+    let chat = rig.chat();
+    assert_eq!(rig.sign_in("exa", &exa)["ok"], true);
+    let version = || rig.ask(&chat, json!({"op": "tools.list"}))["result"]["version"].clone();
+    let (before, listed) = (version(), exa.asked("tools/list"));
+    // This call's answer says on the way that the tools changed.
+    exa.like.lock().unwrap().one_more = true;
+    assert_eq!(rig.call(&chat, "exa__write_c")["ok"], true);
+    for _ in 0..50 {
+        std::thread::sleep(Duration::from_millis(100));
+        if version() != before {
+            break;
+        }
+    }
+    assert!(exa.asked("tools/list") > listed);
+    assert!(rig.names(&chat).contains(&"exa__read_d".to_string()));
 }
