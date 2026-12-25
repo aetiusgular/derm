@@ -77,6 +77,10 @@ pub fn main(args: &[String]) -> u8 {
 }
 
 fn open(page: &str) -> bool {
+    // A test has a browser of its own (see `derm_core::runtime` for the variable).
+    if cfg!(debug_assertions) && std::env::var_os("DERM_TEST_HOME").is_some_and(|v| v == "env") {
+        return false;
+    }
     let mut open = std::process::Command::new(match cfg!(target_os = "macos") {
         true => "/usr/bin/open",
         false => "/usr/bin/xdg-open",

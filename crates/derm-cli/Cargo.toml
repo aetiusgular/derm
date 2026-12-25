@@ -146,6 +146,10 @@ name = "contracts_w6"
 # so the client is held to lane B's server, not to a fake. A path crate of
 # this workspace: no new third-party code.
 derm-daemon = { path = "../derm-daemon" }
+# A sign-in against derm-remote's stand-in servers (tests/without_docker.rs), which read
+# addresses with reqwest at its pin.
+derm-remote = { path = "../derm-remote" }
+reqwest = { version = "=0.13.5", default-features = false }
 # P fix 4, BT-13: the stand-in for Codex 0.167.2's `read_account` speaks real
 # TLS to a stand-in backend through the chat's sign-in tunnel (rules 9.12).
 # The same rustls, version and features as derm-egress (=0.23.46, already in

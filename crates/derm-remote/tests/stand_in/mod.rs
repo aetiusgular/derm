@@ -195,6 +195,11 @@ impl Pair {
         self.seen.lock().unwrap().access.clear();
     }
 
+    /// Counts the requests from here on.
+    pub fn forget(&self) {
+        self.seen.lock().unwrap().requests.clear();
+    }
+
     /// Allows the sign-in of `page`, and gives the address the browser is sent back to.
     pub fn allow(&self, page: &str) -> String {
         let at = format!("{}/authorize?", self.signin);
