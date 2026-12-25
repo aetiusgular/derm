@@ -3,10 +3,10 @@
 #
 # derm's own tests at one fixed commit, on the owner's own Mac. The owner starts it; nothing starts it by itself.
 # Everything of derm's that runs, runs inside a macOS sandbox (the profile below), which the system enforces:
-#   it can write only in ~/derm-tests; in the home folder it can read only that folder and the Rust toolchain;
-#   it cannot open the keychain, stop a program that it did not start, become root, or connect to another computer.
+#   it can write only in /Users/Shared/derm-tests, which only you can open; in your home folder it can read only the
+#   Rust toolchain; it cannot reach the keychain, open an app, stop a program that it did not start, become root, or connect to another computer.
 #   It can look up names, and connect to ports of this Mac, as derm's tests do.
-# At the end ~/derm-tests is gone, also after an error or Ctrl-C. The last line says PASS or FAIL.
+# At the end that folder is gone, also after an error or Ctrl-C. The last line says PASS or FAIL.
 # For bash 3.2. It reads nothing from the terminal.
 set -u
 export LC_ALL=C      # the same order, letters and numbers in every Terminal, whatever its language
@@ -47,18 +47,18 @@ LEFT_OUT=$(sed -n 's/^#skip //p' "$0"); NAMED=$(sed -n 's/^#why /  /p; s/^#skip 
 case $0 in mac-tests.sh|*/mac-tests.sh) ;; *) LEFT_OUT= ;; esac
 [ -n "$LEFT_OUT" ] || out "start it from its file, with the name mac-tests.sh"
 
-free() { df -g "$H" | awk 'NR == 2 { print $4 }'; }
+free() { df -g /Users/Shared | awk 'NR == 2 { print $4 }'; }
 [ "$(free)" -ge $NEED ] || out "$(free) GB are free, $NEED are needed. Nothing was started"
 
 # One at a time. A folder without this script's mark is somebody else's and stays.
-F=$H/derm-tests
+# Not in the home folder: derm looks for agents' settings in every folder above a project, and would meet yours.
+F=/Users/Shared/derm-tests
 if [ -e "$F" ] || [ -L "$F" ]; then
-  [ -d "$F" ] && [ ! -L "$F" ] && [ -f "$F/.derm-mac-tests" ] || out "$F is there and is not from this script"
+  [ -d "$F" ] && [ ! -L "$F" ] && [ -O "$F" ] && [ -f "$F/.derm-mac-tests" ] || out "$F is there and is not from this script"
   old=$(cat "$F/.derm-mac-tests"); case $old in ''|*[!0-9]*) old=0 ;; esac
   if [ "$old" -gt 1 ] && ps -p "$old" -o command= 2>/dev/null | grep -q 'mac-tests\.sh'; then out "another run is going on (process $old)"; fi
   chmod -R u+w "$F" 2>/dev/null; rm -rf "$F" || out "what an earlier run left in $F cannot be removed"
 fi
-[ ${#F} -le 27 ] || out "$F is too long a name: a socket in derm's tests has room for 103 letters"
 mkdir -m 700 "$F" || out "$F cannot be made"
 D=$F; echo $ME > "$D/.derm-mac-tests"
 
@@ -66,7 +66,7 @@ cargo=$(ls -d "$H/.rustup/toolchains/$RUST"-*-apple-darwin/bin/cargo 2>/dev/null
 [ -x "$cargo" ] || out "Rust $RUST is not in $H/.rustup/toolchains. T1 of a release brings it"
 bin=$(cd "${cargo%/cargo}" && pwd -P) || out "Rust $RUST cannot be read"
 
-# The last rule that fits counts.
+# The last rule that fits counts. Of the system's services only those named are open: none of them holds the keychain.
 cat > "$D/profile" <<P
 (version 1)
 (allow default)
@@ -75,12 +75,16 @@ cat > "$D/profile" <<P
 (allow file-write* (regex #"^/dev/(null|zero|random|urandom|tty|ptmx|ttys[0-9]+|dtracehelper|fd/[0-9]+)\$"))
 (deny file-write* (literal "$D/profile") (literal "$D/.derm-mac-tests"))
 (deny file-read-data (subpath "$H"))
-(allow file-read-data (subpath "$D") (subpath "${bin%/bin}"))
+(allow file-read-data (subpath "${bin%/bin}"))
 (deny file-read* (subpath "$H/.derm") (subpath "$H/Library/Keychains") (subpath "$H/.claude") (literal "$H/.claude.json") (subpath "$H/.cargo")
   (subpath "$H/.codex") (subpath "$H/.pi") (subpath "$H/.config") (subpath "$H/.ssh") (subpath "$H/.aws") (literal "$H/.netrc"))
 (deny user-preference-write)
-(deny mach-lookup (global-name "com.apple.SecurityServer") (global-name "com.apple.securityd") (global-name "com.apple.securityd.xpc") (global-name "com.apple.secd")
-  (global-name "com.apple.security.agent") (global-name "com.apple.security.authhost") (global-name "com.apple.coreservices.appleevents") (global-name "com.apple.pasteboard.1"))
+(deny mach-lookup)
+(allow mach-lookup (global-name "com.apple.system.logger") (global-name "com.apple.logd") (global-name "com.apple.system.notification_center")
+  (global-name "com.apple.system.opendirectoryd.libinfo") (global-name "com.apple.system.opendirectoryd.membership") (global-name "com.apple.bsd.dirhelper")
+  (global-name "com.apple.cfprefsd.daemon") (global-name "com.apple.cfprefsd.agent") (global-name "com.apple.lsd.mapdb") (global-name "com.apple.FSEvents")
+  (global-name "com.apple.SystemConfiguration.configd") (global-name "com.apple.dnssd.service") (global-name "com.apple.PowerManagement.control"))
+(deny lsopen)
 (deny appleevent-send)
 (deny signal)
 (allow signal (target same-sandbox))
@@ -91,14 +95,14 @@ cat > "$D/profile" <<P
 (allow network-outbound (remote unix-socket (subpath "$D")))
 (allow network-outbound (literal "/private/var/run/mDNSResponder"))
 P
-mkdir "$D/t" "$D/home" "$D/cargo"
+mkdir "$D/t" "$D/s" "$D/home" "$D/cargo"
 
 # Runs a command in a process group of its own, and looks at the disk and at the clock meanwhile.
 # It gets these variables and no others: text is UTF-8 as in your Terminal, and the order of names is fixed (LC_COLLATE). CI is not among them: with it, derm's tests try a wrong password for your account.
 start=$(date +%s)
 watched() { # <log> <command...>
   log=$1; shift
-  perl -e 'setpgrp(0, 0); exec @ARGV or exit 127' /usr/bin/env -i PATH="$bin:$PATH" HOME="$D/home" TMPDIR="$D/t/" DERM_TEST_TMP="$D/t" CARGO_HOME="$D/cargo" USER="$(id -un)" LOGNAME="$(id -un)" \
+  perl -e 'setpgrp(0, 0); exec @ARGV or exit 127' /usr/bin/env -i PATH="$bin:$PATH" HOME="$D/home" TMPDIR="$D/t/" DERM_TEST_TMP="$D/s" CARGO_HOME="$D/cargo" USER="$(id -un)" LOGNAME="$(id -un)" \
     LANG=en_US.UTF-8 LC_COLLATE=C GIT_CONFIG_NOSYSTEM=1 GIT_TERMINAL_PROMPT=0 CARGO_TERM_COLOR=never CARGO_INCREMENTAL=0 CARGO_PROFILE_DEV_DEBUG=0 CARGO_PROFILE_TEST_DEBUG=0 \
     "$@" > "$log" 2>&1 < /dev/null & group=$!
   why=
@@ -178,8 +182,9 @@ exit 0
 #why they need sudo without a password
 #skip contracts_acctb::b1_another_users_process_reads_alive_with_its_start_time_and_parent
 #skip contracts_acctb::b1_a_run_whose_pid_is_another_users_is_alive_and_kept_across_a_restart
-#why it needs Node
+#why they need Node
 #skip the_eval_runner_lists_the_e0_scenarios
+#skip doctor::tests::the_installed_claude_code_gate_denies_a_denied_call
 #why they pass without a test, since a wrong password would count as a failed sign-in of yours
 #skip watch::live_tests::a_yes_for_a_chat_that_runs_as_you_asks_for_the_password
 #skip daemon::approver::person::tests::mac_the_systems_pam_service_refuses_a_wrong_password

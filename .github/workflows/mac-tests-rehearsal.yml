@@ -1,4 +1,5 @@
 # Rehearses the script for the owner's own Mac on GitHub's free runners, with public code only.
+# It also watches the keychain folder: as long as the script runs, once before it with nothing of ours.
 name: mac-tests-rehearsal
 on:
   push:
@@ -12,26 +13,104 @@ jobs:
       matrix:
         image: [macos-26, xcode-27]
     runs-on: ${{ matrix.image }}
-    timeout-minutes: 75
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-      - name: the script, on the head of lane/test-tmp
+      - name: what is there before, and who writes in the keychain folder
         shell: bash
         run: |
           rustup toolchain install 1.97.0 --profile minimal
           mkdir -p ~/.derm ~/.claude ~/.codex ~/.pi ~/.cargo; date > ~/.derm/mark
-          # Every name in the home folder, and all of the folders that must not change, with sizes and times.
-          look() { (cd ~; stat -f '%N %z %m' .[!.]* *; find .derm .claude .codex .pi .cargo Library/Keychains Library/LaunchAgents -type f -exec stat -f '%N %z %m %c' {} + 2>/dev/null | LC_ALL=C sort); }
-          look > "$RUNNER_TEMP/before"
-          c=$(git ls-remote https://github.com/aetiusgular/derm refs/heads/lane/test-tmp | cut -f1)
+          cat > "$RUNNER_TEMP/lib.sh" <<'LIB'
+          cd "$RUNNER_TEMP"; K=$HOME/Library/Keychains
+          # Every name in the home folder, and the folders that must not change, with sizes and times.
+          look() { (cd ~; stat -f '%N %z %m' .[!.]* *; find .derm .claude .codex .pi .cargo Library/LaunchAgents -type f -exec stat -f '%N %z %m %c' {} + 2>/dev/null | LC_ALL=C sort; ls -A /Users/Shared); }
+          # The keychain's items by their names and dates, never a value. The second keychain shows only whose items they are.
+          names() {
+            security dump-keychain "$K/login.keychain-db" 2>/dev/null | awk '
+              /^keychain:/ { if (l) print l; l = "login" } /^class:/ { l = l " " $2 }
+              /0x00000007|"svce"|"acct"|"mdat"/ { sub(/^ +/, ""); gsub(/ +/, " "); l = l " | " $0 } END { if (l) print l }' | LC_ALL=C sort
+            for t in genp inet cert keys; do sqlite3 "file:$(ls "$K"/*/keychain-2.db | head -1)?mode=ro" "select 'second $t', agrp, count(*), max(mdat) from $t group by agrp" 2>&1; done; }
+          files() { stat -f '%N %z %m' "$K"/login.keychain-db "$K"/*/keychain-2.db*; }
+          LIB
+          . "$RUNNER_TEMP/lib.sh"
+          # Two witnesses, each as far as this image allows it: Apple's eslogger, and fs_usage.
+          nohup sudo -n eslogger close create rename unlink truncate 2> es.err < /dev/null | grep --line-buffered Keychains > es.log &
+          nohup sudo -n fs_usage -w -f filesys 2> fs.err < /dev/null | grep --line-buffered Library/Keychains > fs.log &
+          # Every change by its time, and which programs of ours ran then.
+          nohup bash -c '. "$RUNNER_TEMP/lib.sh"; a=$(files); while sleep 1; do b=$(files); [ "$a" = "$b" ] || { echo "== $(date -u +%FT%TZ)"; diff <(echo "$a") <(echo "$b"); echo "ours: $(ps -axo comm= | grep derm-tests | sort -u | tr "\n" " ")"; }; a=$b; done' > changes.log 2>&1 < /dev/null &
+          sleep 5; names > names1; wc -l names1
+      - name: control, 11 minutes with nothing of ours
+        shell: bash
+        run: |
+          . "$RUNNER_TEMP/lib.sh"; date -u +%FT%TZ > control.from; date '+%F %T' > control.local
+          sleep 660
+          date -u +%FT%TZ > control.to; names > names2
+          echo "the items, before and after:"; diff names1 names2 && echo "the same"
+          echo "the files:"; cat changes.log
+      - name: the script, on the head of lane/test-tmp
+        shell: bash
+        run: |
+          c=$(git ls-remote https://github.com/aetiusgular/derm refs/heads/lane/test-tmp | cut -f1); here=$PWD
+          . "$RUNNER_TEMP/lib.sh"; date -u +%FT%TZ > run.from; date '+%F %T' > run.local; look > look1
           # As in the owner's Terminal: LANG set and LC_ALL not. The line before the run shows how this runner sorts then ("_" first, as his does).
           printf 'a-b\na_b\n' | env -u LC_ALL LANG=en_US.UTF-8 sort | tr '\n' ' '; echo
-          r=0; env -u LC_ALL LANG=en_US.UTF-8 /bin/bash scripts/mac-tests.sh "$c" 2>&1 | tee "$RUNNER_TEMP/out.log" || r=$?
-          look > "$RUNNER_TEMP/after"
-          grep -E '^(FAIL|test .* FAILED|error)' "$RUNNER_TEMP/out.log" | head -40 | sed 's/^/::error::/' || true
-          tail -1 "$RUNNER_TEMP/out.log" | grep -Eq '^(PASS|FAIL): ' || { echo "::error::the last line does not say PASS or FAIL"; r=1; }
-          [ ! -e ~/derm-tests ] || { echo "::error::the folder is still there"; r=1; }
-          diff "$RUNNER_TEMP/before" "$RUNNER_TEMP/after" || { echo "::error::something in the home folder changed"; r=1; }
+          r=0; (cd "$here"; env -u LC_ALL LANG=en_US.UTF-8 /bin/bash scripts/mac-tests.sh "$c") 2>&1 | tee out.log || r=$?
+          date -u +%FT%TZ > run.to; look > look2; names > names3
+          grep -E '^(FAIL|test .* FAILED|error)' out.log | head -40 | sed 's/^/::error::/' || true
+          tail -1 out.log | grep -Eq '^(PASS|FAIL): ' || { echo "::error::the last line does not say PASS or FAIL"; r=1; }
+          [ ! -e /Users/Shared/derm-tests ] || { echo "::error::the folder is still there"; r=1; }
+          diff look1 look2 || { echo "::error::something in the home folder changed"; r=1; }
+          exit $r
+      - name: did anything of ours reach the keychain?
+        if: always()
+        shell: bash
+        run: |
+          . "$RUNNER_TEMP/lib.sh"; r=0
+          echo "== the items, before and after the run"; diff names2 names3 && echo "the same" || { echo "::error::the keychain's items changed during the run: see which, and by whom"; r=1; }
+          echo "== every change of the files (control $(cat control.from) to $(cat control.to), run $(cat run.from) to $(cat run.to))"; cat changes.log
+          echo "== eslogger: $(wc -l < es.log) lines. $(head -3 es.err)"
+          cat > who.py <<'PY'
+          import json, sys
+          T = {n: open(n).read().strip() for n in ("control.from", "control.to", "run.from", "run.to")}
+          who = {"control": {}, "run": {}}
+          for line in open("es.log", errors="replace"):
+              try: e = json.loads(line)
+              except ValueError: continue
+              kind = next(iter(e["event"])); body = e["event"][kind]
+              if kind == "close" and not body.get("modified"): continue
+              t = e["time"][:19] + "Z"
+              part = next((p for p in who if T[p + ".from"] <= t <= T[p + ".to"]), None)
+              if part:
+                  exe = e["process"]["executable"]["path"]
+                  who[part].setdefault((exe, kind), []).append(t)
+          bad = 0
+          for part, seen in who.items():
+              print("-- wrote in the keychain folder during the", part)
+              for (exe, kind), ts in sorted(seen.items()):
+                  print("  ", exe, kind, len(ts), "times, first", ts[0], "last", ts[-1])
+                  if part == "run" and exe not in ("/usr/libexec/secd", "/usr/sbin/securityd", "/usr/libexec/trustd") and not any(x == exe for x, _ in who["control"]):
+                      print("::error::" + exe + " wrote there during the run, and not in the control"); bad = 1
+          sys.exit(bad)
+          PY
+          python3 -I who.py || r=1
+          echo "== fs_usage: $(wc -l < fs.log) lines. $(head -3 fs.err). Programs that opened a file there to write, or wrote:"
+          grep -E '\(RW|\(_W|write|rename|unlink' fs.log | awk '{ print $NF }' | sed 's/\.[0-9]*$//' | sort | uniq -c | sort -rn | head -20 || true
+          echo "== what our sandbox refused, by service or file"
+          sudo -n log show --style compact --start "$(cat run.local)" --predicate 'sender == "Sandbox"' 2>/dev/null | grep -E 'deny.*(Keychains|secur|secd|trustd|Security)' | sed 's/.*Sandbox: //; s/([0-9]*)//' | sort | uniq -c | sort -rn | head -40 || true
+          echo "== who asked the keychain's services around each change of login.keychain-db during the run"
+          python3 -I - > near <<'PY'
+          import datetime as d
+          a, b = (open(n).read().strip() for n in ("run.from", "run.to")); t = None
+          for l in open("changes.log"):
+              if l.startswith("== "): t = l.split()[1]
+              elif "login.keychain-db" in l and l.startswith(">") and a <= t <= b:
+                  z = d.datetime.strptime(t, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=d.timezone.utc)
+                  f = lambda s: (z + d.timedelta(seconds=s)).astimezone().strftime("%Y-%m-%d_%H:%M:%S")
+                  print(f(-5), f(2))
+          PY
+          while read -r a b; do echo "-- $a to $b"; sudo -n log show --info --style compact --start "${a/_/ }" --end "${b/_/ }" --predicate 'process == "secd" OR process == "securityd" OR subsystem == "com.apple.securityd"' 2>/dev/null | cut -c1-260 | head -80 || true; done < near
+          sudo -n pkill eslogger || true; sudo -n pkill fs_usage || true
           exit $r
