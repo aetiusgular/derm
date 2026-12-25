@@ -207,8 +207,13 @@ impl State {
         let Some(remotes) = self.remotes.get() else {
             return error("derm keeps sign-ins to tools on a Mac only so far");
         };
-        let _ = (remotes, how);
-        error("not built yet")
+        let did = match how {
+            Manage::SignIn(name) => remotes.sign_in(&name),
+            Manage::Signed(name, id) => remotes.signed(&name, &id),
+            Manage::Added => Ok(remotes.added()),
+            Manage::Remove(name) => remotes.remove(&name),
+        };
+        did.map_or_else(error, done)
     }
 
     /// The home whose `.derm` holds the policies.
