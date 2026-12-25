@@ -1428,3 +1428,91 @@ fn continue_prints_a_list_item_with_secret_templates() {
         Path::new("/srv/cn/config.yaml")
     );
 }
+
+/// A home with a file named `derm` in it that stands for this derm.
+#[cfg(unix)]
+fn home_with_derm(name: &str) -> (PathBuf, String) {
+    use std::os::unix::fs::PermissionsExt;
+    let home = scratch(name).canonicalize().unwrap();
+    let derm = home.join("bin/derm");
+    fs::create_dir_all(derm.parent().unwrap()).unwrap();
+    for dir in [&home, &home.join("bin")] {
+        fs::set_permissions(dir, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    fs::write(&derm, "").unwrap();
+    fs::set_permissions(&derm, fs::Permissions::from_mode(0o755)).unwrap();
+    super::gate::TEST_SELF.with(|t| *t.borrow_mut() = Some(derm.clone()));
+    (home, derm.to_str().unwrap().to_string())
+}
+
+/// `--tools` writes one entry, derm's own, once, and `--remove derm` takes it out.
+#[cfg(unix)]
+#[test]
+fn derms_own_entry_is_written_once_and_taken_out() {
+    let (home, derm) = home_with_derm("tools");
+    let env = MapEnv(HashMap::new());
+    for (agent, file, before, entry) in [
+        (
+            "claude-code",
+            ".claude.json",
+            "{\n  \"a\": 1\n}",
+            format!("\"derm\": {{\n      \"type\": \"stdio\",\n      \"command\": \"{derm}\",\n      \"args\": [\n        \"mcp\"\n      ]\n    }}"),
+        ),
+        (
+            "codex",
+            ".codex/config.toml",
+            "model = \"m\"\n",
+            format!("[mcp_servers.derm]\ncommand = \"{derm}\"\nargs = [\"mcp\"]\n"),
+        ),
+        (
+            "pi",
+            ".pi/agent/mcp.json",
+            "{}\n",
+            format!("\"command\": \"{derm}\""),
+        ),
+    ] {
+        let path = home.join(file);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(&path, before).unwrap();
+        let dry = go(&home, &env, true, &[agent, "--tools"]);
+        assert_eq!(dry.code, 0, "{agent}: {}", dry.err);
+        assert!(dry.out.contains("holds no sign-in"), "{}", dry.out);
+        assert_eq!(fs::read_to_string(&path).unwrap(), before, "a dry run");
+        let wrote = go(&home, &env, true, &[agent, "--tools", "--write"]);
+        assert_eq!(wrote.code, 0, "{agent}: {}", wrote.err);
+        let after = fs::read_to_string(&path).unwrap();
+        assert!(after.contains(&entry), "{agent}: {after}");
+        assert_eq!(after.matches(&derm).count(), 1);
+        let again = go(&home, &env, true, &[agent, "--tools", "--write"]);
+        assert_eq!(fs::read_to_string(&path).unwrap(), after, "{}", again.out);
+        let out = go(&home, &env, true, &[agent, "--remove", "derm", "--write"]);
+        assert_eq!(out.code, 0, "{agent}: {}", out.err);
+        assert!(!fs::read_to_string(&path).unwrap().contains(&derm));
+    }
+    fs::remove_dir_all(&home).unwrap();
+}
+
+/// Another server gets neither derm's name nor its place, and an agent whose names the
+/// gate does not read gets no entry.
+#[cfg(unix)]
+#[test]
+fn nothing_else_takes_the_name_of_derms_entry() {
+    let (home, _) = home_with_derm("tools-name");
+    let env = MapEnv(HashMap::new());
+    let entry = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../contracts/fixtures/entry/server.json"
+    );
+    for args in [
+        &["claude-code", "--from", entry, "--name", "derm"][..],
+        &["pi", "--gateway", "docker", "--profile", "derm"],
+        &["opencode", "--tools"],
+        &["pi", "--tools", "--name", "x"],
+        &["pi", "--tools", "--from", entry],
+    ] {
+        let run = go(&home, &env, true, args);
+        assert_ne!(run.code, 0, "{args:?}: {}", run.out);
+        assert!(!run.out.contains("dry run"), "{args:?}: {}", run.out);
+    }
+    fs::remove_dir_all(&home).unwrap();
+}
