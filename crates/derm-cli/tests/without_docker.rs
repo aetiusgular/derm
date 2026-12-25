@@ -266,8 +266,11 @@ fn every_agents_tools_work_without_docker_and_none_of_it_is_used_where_it_is() {
     // The daemon runs in this process, so its PATH is this one's.
     std::env::set_var("PATH", place.path(false));
     std::env::remove_var("DOCKER_HOST");
+    // Where derm's own programs look for it on this system.
+    let mac = cfg!(target_os = "macos");
+    let socket = derm_core::runtime::socket_path_with(Some(&place.home()), mac);
     let paths = derm_daemon::daemon::Paths {
-        socket: place.home().join(".derm/run/derm/daemon.sock"),
+        socket: socket.unwrap(),
         data: place.root.join("data"),
     };
     let running = derm_daemon::service::start(paths, false).unwrap();
