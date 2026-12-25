@@ -1961,7 +1961,7 @@ pub fn evaluate(policy: &PolicyFile, call: &Call) -> Decision {
             .collect();
         heads.dedup();
         let heads: Vec<&str> = heads.iter().map(String::as_str).collect();
-        crate::command::head_commands(&folded, &heads)
+        crate::command::rule_commands(&folded, &heads)
     };
     let met = |r: &Rule| {
         cmds.iter()

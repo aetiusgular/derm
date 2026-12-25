@@ -95,15 +95,35 @@ pub fn command_base(word: &str) -> &str {
 /// (a rule's first word), its first word the bare program name. Read as
 /// written and with every backslash removed; backticks end a command.
 pub fn head_commands(folded: &str, heads: &[&str]) -> Vec<Vec<String>> {
-    let mut out = Vec::new();
+    all_commands(folded, heads, false)
+}
+
+/// The commands that rules on `heads` meet. A rule on a program that starts another
+/// (`bash foo`) takes nothing from the rules on that one.
+pub(crate) fn rule_commands(folded: &str, heads: &[&str]) -> Vec<Vec<String>> {
+    all_commands(folded, heads, true)
+}
+
+fn all_commands(folded: &str, heads: &[&str], inside: bool) -> Vec<Vec<String>> {
+    let mut out = Found {
+        commands: Vec::new(),
+        inside,
+    };
     let plain = folded.replace('\\', "");
     for text in [folded, plain.as_str()] {
         walk(&text.replace('`', "\n"), heads, 0, &mut out);
     }
-    out
+    out.commands
 }
 
-fn walk(text: &str, heads: &[&str], depth: usize, out: &mut Vec<Vec<String>>) {
+/// What [`walk`] found.
+struct Found {
+    commands: Vec<Vec<String>>,
+    /// One that starts another is read further ([`rule_commands`]).
+    inside: bool,
+}
+
+fn walk(text: &str, heads: &[&str], depth: usize, out: &mut Found) {
     if depth > MAX_DEPTH {
         return;
     }
@@ -117,7 +137,7 @@ fn is_head(word: &str, heads: &[&str]) -> bool {
     heads.contains(&b) || WRAPPERS.contains(&b) || SHELLS.contains(&b) || b == "eval"
 }
 
-fn read(input: &[String], heads: &[&str], depth: usize, out: &mut Vec<Vec<String>>) {
+fn read(input: &[String], heads: &[&str], depth: usize, out: &mut Found) {
     let mut words: Vec<String> = input.to_vec();
     for _ in 0..16 {
         // Assignments, and the reserved words a simple command may start
@@ -138,10 +158,12 @@ fn read(input: &[String], heads: &[&str], depth: usize, out: &mut Vec<Vec<String
         let head = command_base(first).to_string();
         let rest: Vec<String> = words[1..].to_vec();
         if heads.contains(&head.as_str()) {
-            let mut c = vec![head];
-            c.extend(rest);
-            out.push(c);
-            return;
+            let mut c = vec![head.clone()];
+            c.extend_from_slice(&rest);
+            out.commands.push(c);
+            if !out.inside {
+                return;
+            }
         }
         if head == "env" {
             if let Some(i) = rest.iter().position(|w| {
