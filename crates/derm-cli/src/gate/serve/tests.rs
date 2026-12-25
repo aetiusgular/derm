@@ -690,6 +690,59 @@ fn ask_1_an_accounts_unanswered_ask_never_goes_to_the_hosts_prompt() {
     }
 }
 
+/// The daemon lets a tool behind derm's own entry run only once it has the gate's answer,
+/// so for such a call the co-process posts it before Pi hears it, in every chat.
+#[cfg(unix)]
+#[test]
+fn pis_answer_on_a_tool_behind_derms_entry_is_with_the_daemon_first() {
+    use crate::gate::daemon::Posted;
+    let se = session(FIXTURE_POLICY, &[]);
+    // Asked about, since no rule names it, and then said yes to.
+    let ask = |tool: &str| {
+        let call = json!({"tool": tool, "input": {"q": "x"}, "toolUseId": "t1"});
+        let decide = json!({"id": 1, "op": "decide", "record": false, "call": call});
+        let answer = json!({"action": "ask", "normalizedTool": "none/x", "reason": "no rule"});
+        let approve = json!({"id": 2, "op": "approve", "record": false, "canAsk": true,
+            "call": call, "answer": answer});
+        let posted = RefCell::new(Vec::new());
+        let post = |e: &AdapterEvent| {
+            posted.borrow_mut().push(e.detail["decision"].clone());
+            Posted::Daemon
+        };
+        let ctx = Ctx {
+            agent: "pi".into(),
+            memory_state: None,
+            env: se.env.clone(),
+            cwd: se.cwd.clone(),
+            post: &post,
+            post_later: &|_| true,
+            approve: &|_| ApproveOutcome::Answer {
+                yes: true,
+                by: By::Approver,
+            },
+            daemon_up: &|| true,
+            decisions: Default::default(),
+            send_decision_id: false,
+        };
+        let mut out = Vec::new();
+        let text = format!("{}\n{decide}\n{approve}\n", hello("pi"));
+        run(&ctx, &mut Cursor::new(text.into_bytes()), &mut out);
+        let last = String::from_utf8(out).unwrap();
+        let reply: Value = serde_json::from_str(last.lines().last().unwrap()).unwrap();
+        (reply, posted.into_inner())
+    };
+    let (r, posted) = ask("mcp__derm__none__x");
+    assert_eq!(
+        (&r["kind"], &r["recorded"]),
+        (&json!("allow"), &json!(true))
+    );
+    assert_eq!(posted, ["allow"]);
+    // The plugin keeps its own record of any other.
+    let (r, posted) = ask("mcp__none__x");
+    assert_eq!((&r["kind"], r.get("recorded")), (&json!("allow"), None));
+    assert!(posted.is_empty(), "{posted:?}");
+}
+
 /// In an agent account's chat Pi's decisions are the gate's own records, as
 /// every other harness's are: the co-process posts them whatever the plugin
 /// says about records, says so, and refuses a call it has no room to record.
