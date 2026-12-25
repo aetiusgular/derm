@@ -87,8 +87,70 @@ fn open(page: &str) -> bool {
 }
 
 fn go(words: &[&str], world: World) -> Result<(), String> {
-    let _ = (words, world.ask, world.open, world.out, clean("", MOST), IN_THE_BROWSER, SOON);
-    Err("not built yet".into())
+    let World { ask, open, out } = world;
+    let mut say = |line: &str| {
+        let _ = writeln!(out, "{line}");
+    };
+    let text = |v: &Value| clean(v.as_str().unwrap_or("?"), MOST);
+    let list = |v: &Value| v.as_array().cloned().unwrap_or_default();
+    let name = words.get(1).copied().unwrap_or_default();
+    if matches!(words[0], "list" | "add") {
+        let all = ask(json!({"op": "tools.added"}), SOON)?;
+        let added = list(&all["tools"]);
+        if words[0] == "add" {
+            if let Some(its) = added.iter().find(|t| t["name"] == name) {
+                say(&format!(
+                    "{name} is there already: {}.",
+                    text(&its["state"])
+                ));
+                say(&format!("To sign in once more: derm tools signin {name}"));
+                return Ok(());
+            }
+        } else {
+            for t in &added {
+                let (name, server) = (text(&t["name"]), text(&t["server"]));
+                say(&format!("{name}  {server}  {}", text(&t["state"])));
+            }
+            let more = list(&all["known"]).into_iter();
+            let more = more.filter(|k| !added.iter().any(|t| t["name"] == *k));
+            let more: Vec<String> = more.map(|k| text(&k)).collect();
+            if !more.is_empty() {
+                say(&format!("derm tools add can add: {}", more.join(", ")));
+            }
+            return Ok(());
+        }
+    }
+    if words[0] == "remove" {
+        let gone = ask(json!({"op": "tools.remove", "name": name}), SOON)?;
+        if gone["was"] != true {
+            return Err(format!("there was no sign-in to {name}"));
+        }
+        say(&format!(
+            "{name} is removed, and derm's sign-in to it is deleted."
+        ));
+        say("In your account at its own site derm stays listed until you remove it there.");
+        return Ok(());
+    }
+    let begun = ask(json!({"op": "tools.signin", "name": name}), SOON)?;
+    let (Some(page), Some(id)) = (begun["page"].as_str(), begun["id"].as_str()) else {
+        return Err("the daemon gave no page to open".into());
+    };
+    if let Some(first) = begun["first"].as_str() {
+        say(&clean(first, 2 * MOST));
+    }
+    say(&format!(
+        "Your browser opens for {name}. Allow it there only because you started this."
+    ));
+    if !open(page) {
+        say("No browser opened. Open this page yourself:");
+        say(&clean(page, 8000));
+    }
+    let end = json!({"op": "tools.signed", "name": name, "id": id});
+    ask(end, IN_THE_BROWSER)?;
+    say(&format!(
+        "Signed in to {name}. Agents with derm's entry have its tools now."
+    ));
+    Ok(())
 }
 
 #[cfg(test)]
