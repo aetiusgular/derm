@@ -311,7 +311,9 @@ fn read_command(input: &[String], depth: usize, out: &mut Vec<Install>) {
             return;
         }
         if SHELLS.contains(&head.as_str()) {
-            if let Some(c) = shell_command_string(&rest) {
+            let texts = crate::shell_options::scripts(&head, &rest);
+            let next = shell_command_string(&rest).filter(|c| !texts.contains(c));
+            for c in texts.into_iter().chain(next) {
                 walk(&c, depth + 1, out);
             }
             return;

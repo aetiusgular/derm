@@ -19,6 +19,7 @@
 //! a host that is not one only asks more (taint only raises).
 
 use super::paths;
+use derm_core::shell_options::{given, scripts, Given};
 use derm_tap::results::hosts;
 
 /// One simple command: its words, as the shell would pass them.
@@ -611,14 +612,11 @@ fn expand(mut words: Vec<String>, depth: usize, acc: &mut Acc) {
             return;
         }
         if SHELLS.contains(&head.as_str()) {
-            if let Some(s) = command_string(&words[1..]) {
-                acc.out.push(Cmd {
-                    words: words.clone(),
-                });
-                expand_text(&s, depth + 1, acc);
-                return;
-            }
+            let texts = scripts(&head, &words[1..]);
             acc.out.push(Cmd { words });
+            for s in texts {
+                expand_text(&s, depth + 1, acc);
+            }
             return;
         }
         let Some(values) = wrapper_values(&head) else {
@@ -663,39 +661,6 @@ fn expand(mut words: Vec<String>, depth: usize, acc: &mut Acc) {
         }
         words = words[j..].to_vec();
     }
-}
-
-/// `-c <string>` of a shell, as `derm_core::command` reads it.
-fn command_string(words: &[String]) -> Option<String> {
-    let mut saw_c = false;
-    let mut i = 0;
-    while i < words.len() {
-        let w = words[i].as_str();
-        if w == "--" {
-            return if saw_c {
-                words.get(i + 1).cloned()
-            } else {
-                None
-            };
-        }
-        if !w.starts_with('-') && !w.starts_with('+') {
-            return if saw_c { Some(w.to_string()) } else { None };
-        }
-        if matches!(w, "-o" | "+o" | "--rcfile" | "--init-file") {
-            i += 2;
-            continue;
-        }
-        let letters = &w[1..];
-        if w.starts_with('-')
-            && !letters.is_empty()
-            && letters.bytes().all(|b| b.is_ascii_lowercase())
-            && letters.contains('c')
-        {
-            saw_c = true;
-        }
-        i += 1;
-    }
-    None
 }
 
 /// Interpreters: their inline-code flags, the options that take a value, and
@@ -780,6 +745,15 @@ fn interpreter(head: &str) -> Option<Interp> {
         },
         _ => return None,
     })
+}
+
+/// A shell's script or its text, by its own options: a name behind `-euo` is no file.
+fn shell_parts(shell: &str, words: &[String]) -> (Option<String>, Option<String>) {
+    match given(shell, &words[1..]) {
+        Given::File(at) => (words.get(1 + at).cloned(), None),
+        Given::Script(at) => (None, words.get(1 + at).cloned()),
+        Given::Input => (None, None),
+    }
 }
 
 /// A run's script and the inline code it was given, if any.
@@ -1112,10 +1086,15 @@ pub fn read(folded: &str) -> Shell {
             }
         } else if let Some(it) = interpreter(&head) {
             let (script, code) = interpreter_parts(w, &it);
-            if let Some(f) = script {
-                s.runs.push(f);
+            let (mut scripts, mut codes) = (Vec::from_iter(script), Vec::from_iter(code));
+            if SHELLS.contains(&head.as_str()) {
+                // Both readings count: more read only asks more.
+                let (script, code) = shell_parts(&head, w);
+                scripts.extend(script.filter(|f| !scripts.contains(f)));
+                codes.extend(code.filter(|c| !codes.contains(c)));
             }
-            if let Some(code) = code {
+            s.runs.extend(scripts);
+            for code in codes {
                 s.writes.extend(inline_writes(&code));
                 for h in hosts::url_hosts(&code) {
                     add_host(&mut s, h);
@@ -1285,6 +1264,9 @@ mod tests {
             ("python3 diag.py", "diag.py"),
             ("python3.12 -u -W ignore tools/x.py --flag", "tools/x.py"),
             ("bash run.sh", "run.sh"),
+            ("bash -euo pipefail run.sh", "run.sh"),
+            ("bash -euo pipefail -c 'sh run.sh'", "run.sh"),
+            ("bash -ceuo pipefail 'python3 y.py'", "y.py"),
             ("sh -e ./build.sh arg", "./build.sh"),
             ("node --require ./hook.js app.js", "app.js"),
             ("deno run -A main.ts", "main.ts"),
@@ -1306,6 +1288,21 @@ mod tests {
             "bash -s",
         ] {
             assert!(read(&fold(none)).runs.is_empty(), "{none}");
+        }
+    }
+
+    /// A file that a shell's text may name counts as run, behind each order of the options.
+    #[test]
+    fn a_name_behind_a_shells_options_counts_as_run() {
+        for (cmd, run) in [
+            ("bash -lc a.sh", "a.sh"),
+            ("sh -euc build", "build"),
+            ("bash -euo x.sh a.sh", "x.sh"),
+            ("bash -euo x.sh a.sh", "a.sh"),
+            ("bash --rcfile x.sh a.sh", "a.sh"),
+        ] {
+            let s = read(&fold(cmd));
+            assert!(s.runs.contains(&run.to_string()), "{cmd}, {run}: {s:?}");
         }
     }
 
@@ -1351,6 +1348,7 @@ mod tests {
             "git -C repo -c a=b push",
             "sudo git push",
             "bash -c 'cd x && git push --force'",
+            "bash -euo pipefail -c 'git push'",
             "eval git push",
         ] {
             assert!(read(&fold(cmd)).push, "{cmd}");

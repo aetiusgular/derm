@@ -12,6 +12,7 @@
 //! whose first words are the rule's, exactly.
 
 use crate::installs::parse::commands;
+use crate::shell_options::{first_behind_c, given, scripts, Given};
 
 /// At most this many words in a rule's `command`.
 pub const MAX_COMMAND_WORDS: usize = 8;
@@ -88,43 +89,6 @@ pub fn command_base(word: &str) -> &str {
     b.strip_suffix(".exe")
         .or_else(|| b.strip_suffix(".cmd"))
         .unwrap_or(b)
-}
-
-/// `-c <string>` (or a combined short flag holding `c`, as `-lc`).
-fn shell_command_string(words: &[String]) -> Option<String> {
-    // The first word that is not an option, once `-c` has been seen; options
-    // before or after `-c`, `+x` style too; `-o`, `+o`, `--rcfile` and
-    // `--init-file` take a value; `--` ends the options (integration w5's
-    // close, review W5-S3).
-    let mut saw_c = false;
-    let mut i = 0;
-    while i < words.len() {
-        let w = words[i].as_str();
-        if w == "--" {
-            return if saw_c {
-                words.get(i + 1).cloned()
-            } else {
-                None
-            };
-        }
-        if !w.starts_with('-') && !w.starts_with('+') {
-            return if saw_c { Some(w.to_string()) } else { None };
-        }
-        if matches!(w, "-o" | "+o" | "--rcfile" | "--init-file") {
-            i += 2;
-            continue;
-        }
-        let letters = &w[1..];
-        if w.starts_with('-')
-            && !letters.is_empty()
-            && letters.bytes().all(|b| b.is_ascii_lowercase())
-            && letters.contains('c')
-        {
-            saw_c = true;
-        }
-        i += 1;
-    }
-    None
 }
 
 /// Every simple command in folded shell text that starts with one of `heads`
@@ -223,7 +187,7 @@ fn read(input: &[String], heads: &[&str], depth: usize, out: &mut Vec<Vec<String
             }
         }
         if SHELLS.contains(&head.as_str()) {
-            if let Some(c) = shell_command_string(&rest) {
+            for c in scripts(&head, &rest) {
                 walk(&c, heads, depth + 1, out);
             }
             return;
@@ -1005,18 +969,21 @@ fn stdin_read(input: &[String], feed: Feed, depth: usize) -> Option<String> {
                 // W6C-S2); a fixed string only gets the input as arguments
                 // (W6C-R5).
                 if let Some(tokens) = &xargs {
-                    if has_c_flag(&rest) {
-                        match shell_command_string(&rest) {
-                            None => return Some(head),
-                            Some(c) if tokens.iter().any(|t| c.contains(t.as_str())) => {
-                                return Some(head)
-                            }
-                            Some(_) => {}
-                        }
+                    let texts = scripts(&head, &rest);
+                    if has_c_flag(&rest)
+                        && (first_behind_c(&rest).is_none() || given(&head, &rest) == Given::Input)
+                        || texts
+                            .iter()
+                            .any(|c| tokens.iter().any(|t| c.contains(t.as_str())))
+                    {
+                        return Some(head);
                     }
                 }
-                if let Some(c) = shell_command_string(&rest) {
-                    return stdin_walk(&c, depth + 1, feed);
+                let texts = scripts(&head, &rest);
+                let found = texts.iter().find_map(|c| stdin_walk(c, depth + 1, feed));
+                // A text behind an option's name does not take away the `-s` before it.
+                if found.is_some() || first_behind_c(&rest).is_some() {
+                    return found;
                 }
             }
             let shellish =
@@ -1026,7 +993,8 @@ fn stdin_read(input: &[String], feed: Feed, depth: usize) -> Option<String> {
                 || feed.process
                 || xargs.is_some()
                 || (feed.here_doc && !shellish);
-            return (fed && reads_its_input(&head, &rest)).then_some(head);
+            let input = shellish && given(&head, &rest) == Given::Input;
+            return (fed && (input || reads_its_input(&head, &rest))).then_some(head);
         }
         if head == "parallel" {
             // GNU parallel runs each input line as a command when its line
@@ -1069,7 +1037,7 @@ fn stdin_read(input: &[String], feed: Feed, depth: usize) -> Option<String> {
 
 /// Does a shell's argument list hold `-c` among its flags (`-c`, `-ec`)?
 /// The values of `-o`, `+o`, `--rcfile` and `--init-file` are skipped, as
-/// [`shell_command_string`] skips them (W6C-R3).
+/// `shell_options` skips them where they stand alone (W6C-R3).
 fn has_c_flag(args: &[String]) -> bool {
     let mut i = 0;
     while i < args.len() {
