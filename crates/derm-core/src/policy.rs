@@ -716,6 +716,15 @@ pub fn narrowing_names(raw: &str, servers: &[String], harness: &str) -> (Vec<Str
     if split_in_doubt(raw, &lowered, prefix, primary_server, primary_tool, harness) {
         ambiguous = true;
     }
+    // Whoever's server `derm` is, a deny or an ask for a server behind derm's own entry
+    // holds for the name that entry would give its tool.
+    if primary_server == ENTRY {
+        if let Some((server, tool)) = split_at_run(primary_tool) {
+            if !server.is_empty() && !tool.is_empty() {
+                splits.push((server.to_string(), tool.to_string()));
+            }
+        }
+    }
     if looks_like_anothers(raw, harness) {
         // Its server may end at any `_`, whether the policy lists it or not (step 3c).
         for (at, _) in lowered.match_indices('_') {
@@ -739,6 +748,63 @@ pub fn narrowing_names(raw: &str, servers: &[String], harness: &str) -> (Vec<Str
         }
     }
     (names, ambiguous)
+}
+
+/// The name of derm's own entry in an agent's list of MCP servers. The daemon behind it
+/// names every tool `<server>__<tool>`.
+pub const ENTRY: &str = "derm";
+
+/// What an agent writes before the name of a tool of that entry.
+const ENTRY_PREFIX: &str = "mcp__derm__";
+
+/// The name of the tool behind derm's own entry that `raw` is a call of, as an agent names
+/// a tool of a server it has itself: `mcp__exa__web_search` for
+/// `mcp__derm__exa__web_search`. `None` for any other name. Letter by letter, since
+/// another spelling is another server. Whether the entry is derm's is the caller's to know.
+pub fn behind_the_entry(raw: &str) -> Option<String> {
+    let rest = raw.strip_prefix(ENTRY_PREFIX)?;
+    let (server, tool) = rest.split_once("__")?;
+    let part = |c: char| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_';
+    let named = server.starts_with(|c: char| c.is_ascii_alphanumeric())
+        && !server.ends_with('_')
+        && server.chars().all(part)
+        && tool.starts_with(|c: char| c.is_ascii_alphanumeric());
+    named.then(|| format!("mcp__{rest}"))
+}
+
+impl PolicyFile {
+    /// This policy for a call of `raw`, a tool behind derm's own entry that is judged as
+    /// `named` ([`behind_the_entry`]). A rule that a person wrote for the entry's own name
+    /// (`derm/*`, `derm/exa__web_search`) holds for the call as before, at its own rank.
+    pub fn behind_the_entry(&self, raw: &str, named: &str, harness: &str) -> PolicyFile {
+        let new = normalize_tool_name_for(named, &self.servers, harness);
+        let old = normalize_tool_name_for(raw, &self.servers, harness);
+        let (others, _) = narrowing_names(raw, &self.servers, harness);
+        let server = new.split('/').next().unwrap_or_default();
+        let mut policy = self.clone();
+        for rule in &mut policy.rules {
+            if rule.tool == "*" || tool_rank(&rule.tool, &new).is_some() {
+                continue;
+            }
+            let narrows = rule.action != Action::Allow;
+            let names = as_written(&rule.tool, &self.servers);
+            let on = |name: &str| names.iter().find(|t| tool_rank(t, name).is_some());
+            let hit = match tool_rank(&rule.tool, &old) {
+                Some(_) => Some(&rule.tool),
+                None if narrows => on(&old).or_else(|| others.iter().find_map(|n| on(n))),
+                None => None,
+            };
+            if let Some(tool) = hit {
+                let all = tool.ends_with("/*");
+                rule.tool = if all {
+                    format!("{server}/*")
+                } else {
+                    new.clone()
+                };
+            }
+        }
+        policy
+    }
 }
 
 /// The name of an MCP tool, read as one that an agent shows.

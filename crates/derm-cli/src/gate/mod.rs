@@ -33,6 +33,7 @@ pub mod given;
 pub mod limit;
 pub mod link_paths;
 pub mod locallog;
+pub mod own_entry;
 pub mod patch_paths;
 pub mod policy;
 pub mod real;
