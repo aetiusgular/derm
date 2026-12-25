@@ -1,0 +1,35 @@
+# Rehearses the script for the owner's own Mac on GitHub's free runners, with public code only.
+name: mac-tests-rehearsal
+on:
+  push:
+    branches: [probe/mac-own-tests]
+permissions:
+  contents: read
+jobs:
+  rehearse:
+    strategy:
+      fail-fast: false
+      matrix:
+        image: [macos-26, xcode-27]
+    runs-on: ${{ matrix.image }}
+    timeout-minutes: 75
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: the script, on the head of lane/l1-next
+        shell: bash
+        run: |
+          rustup toolchain install 1.97.0 --profile minimal
+          mkdir -p ~/.derm ~/.claude ~/.codex ~/.pi ~/.cargo; date > ~/.derm/mark
+          # Every name in the home folder, and all of the folders that must not change, with sizes and times.
+          look() { (cd ~; stat -f '%N %z %m' .[!.]* *; find .derm .claude .codex .pi .cargo Library/Keychains Library/LaunchAgents -type f -exec stat -f '%N %z %m %c' {} + 2>/dev/null | sort); }
+          look > "$RUNNER_TEMP/before"
+          c=$(git ls-remote https://github.com/aetiusgular/derm refs/heads/lane/l1-next | cut -f1)
+          r=0; env -u LC_ALL LANG=en_US.UTF-8 /bin/bash scripts/mac-tests.sh "$c" 2>&1 | tee "$RUNNER_TEMP/out.log" || r=$?
+          look > "$RUNNER_TEMP/after"
+          grep -E '^(FAIL|test .* FAILED|error)' "$RUNNER_TEMP/out.log" | head -40 | sed 's/^/::error::/' || true
+          tail -1 "$RUNNER_TEMP/out.log" | grep -Eq '^(PASS|FAIL): ' || { echo "::error::the last line does not say PASS or FAIL"; r=1; }
+          [ ! -e ~/derm-mac-tests ] || { echo "::error::the folder is still there"; r=1; }
+          diff "$RUNNER_TEMP/before" "$RUNNER_TEMP/after" || { echo "::error::something in the home folder changed"; r=1; }
+          exit $r
