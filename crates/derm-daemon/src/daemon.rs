@@ -846,6 +846,8 @@ pub struct Daemon {
     token_hash: String,
     /// Step P's state (lane PE's `crate::project`).
     project: crate::project::State,
+    /// The tools behind `derm mcp`.
+    pub tools: crate::tools::State,
     log: &'static ActivityLog,
     log_dir: PathBuf,
     data_dir: String,
@@ -1234,6 +1236,7 @@ impl Daemon {
             os_unwatched_past: Mutex::new(VecDeque::new()),
             counters: Counters::default(),
             project: crate::project::State::default(),
+            tools: crate::tools::State::default(),
         });
         if let Ok(mut c) = cell.lock() {
             *c = Some(Arc::downgrade(&daemon));
@@ -1723,6 +1726,7 @@ impl Daemon {
             if let Ok(mut decided) = self.decided.lock() {
                 decided.forget(&event.chat_id);
             }
+            self.tools.forget_chat(&event.chat_id);
         }
         if store::is_gate_decision(&event) {
             if let (Some(call), Ok(mut decided)) = (
@@ -1730,6 +1734,9 @@ impl Daemon {
                 self.decided.lock(),
             ) {
                 decided.note(&event.chat_id, call);
+            }
+            if event.source == Source::Adapter {
+                self.tools.decided(&event.chat_id, &event.detail);
             }
         }
         ring.push_back(event.clone());
@@ -1945,6 +1952,25 @@ impl Daemon {
             }
             Request::Taint { chat, hosts, add } => {
                 out.send(&self.op_taint(who, chat, hosts, add));
+            }
+            Request::ToolsList { from, since } => {
+                out.send(&match who {
+                    Who::Chat { .. } => self.tools.list(from, since.as_deref()),
+                    Who::Daemon => error("tools.list needs a chat token"),
+                });
+            }
+            Request::ToolsCall {
+                name,
+                arguments,
+                call,
+            } => {
+                out.send(&match who {
+                    Who::Chat { chat, harness } => {
+                        self.tools
+                            .call(chat, harness, &name, arguments, call.as_deref())
+                    }
+                    Who::Daemon => error("tools.call needs a chat token"),
+                });
             }
             Request::Cu { action, chat, app } => {
                 out.send(&op_cu(who, action, chat.as_deref(), app.as_deref()));
