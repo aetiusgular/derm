@@ -16,6 +16,7 @@ pub mod audit_chain;
 pub mod command;
 pub mod destructive;
 pub mod event;
+pub mod gate_off;
 pub mod harness;
 // Wave 5 lane X's seam (the wave 5 base): `policy::evaluate` calls it.
 pub mod installs;

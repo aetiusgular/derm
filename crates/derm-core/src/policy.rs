@@ -341,6 +341,9 @@ pub enum Step<'a> {
     SecretPath,
     RunsLaterPath,
     MetadataAddress,
+    /// Step 7a, continued: a command of Codex's own that switches derm's gate off
+    /// (`gate_off`).
+    GateOff,
     /// Step 7d, continued: a program read from input.
     ProgramFromInput,
     /// Step 7e: a destructive command.
@@ -403,6 +406,7 @@ pub const DERM_CONTROL_PATHS: &[&str] = &[
 /// | program read from input | running downloaded code | `command::stdin_program`'s doc |
 /// | destructive command | none | `docs/permissions.md`: asks "in every setup", outside the eight |
 /// | gate: secret-like value | secrets | the redactor finds secret values (inferred: the page's row names paths) |
+/// | command switches derm's gate off in Codex | derm itself | `gate_off` |
 /// | gate: stops derm's daemon | derm itself | `gate/daemon_stop.rs` |
 /// | gate: taint `protected-write` | files that run later | `gate/taint/`'s doc for `paths::protected` |
 /// | gate: taint `install` | running downloaded code | as a package install |
@@ -429,7 +433,7 @@ pub fn permission_of(step: Step<'_>) -> Option<Permission> {
         Step::SecretPath | Step::SecretLikeValue => Some(Secrets),
         Step::RunsLaterPath => Some(FilesThatRunLater),
         Step::MetadataAddress => Some(Network),
-        Step::StopsDerm => Some(DermItself),
+        Step::StopsDerm | Step::GateOff => Some(DermItself),
         Step::Taint("protected-write") => Some(FilesThatRunLater),
         Step::Taint("install") => Some(RunningDownloadedCode),
         Step::Taint("push") => Some(ProjectFolder),
@@ -2250,6 +2254,14 @@ fn allow_steps(
         }
     }
     if SHELL_TOOLS.contains(&normalized) {
+        // A command that writes one of the control files without naming it.
+        if let Some(command) = crate::gate_off::gate_off(folded) {
+            return decide(
+                Action::Ask,
+                Step::GateOff,
+                format!("command switches derm's gate off in Codex: `{command}`"),
+            );
+        }
         if let Some(program) = crate::command::stdin_program(folded) {
             return decide(
                 Action::Ask,
@@ -2933,6 +2945,7 @@ mod tests {
             (Step::InputTooDeep, None),
             (Step::SecretLikeValue, Some(Secrets)),
             (Step::StopsDerm, Some(DermItself)),
+            (Step::GateOff, Some(DermItself)),
             (Step::Taint("protected-write"), Some(FilesThatRunLater)),
             (Step::Taint("install"), Some(RunningDownloadedCode)),
             (Step::Taint("push"), Some(ProjectFolder)),

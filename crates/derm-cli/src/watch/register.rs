@@ -704,6 +704,18 @@ fn codex(env: &Env, home: &Path) -> Registered {
             return Registered::Unknown(format!("{} does not parse as TOML", config.display()))
         }
     };
+    // `codex features disable hooks` writes it, and Codex runs no hook then.
+    let features = doc.get("features").and_then(|f| f.as_table_like());
+    let off = |name: &&str| {
+        let value = features.and_then(|f| f.get(name));
+        value.and_then(|v| v.as_bool()) == Some(false)
+    };
+    if let Some(name) = ["hooks", "codex_hooks"].iter().find(|n| off(n)) {
+        return Registered::No(format!(
+            "all of Codex's hooks are switched off in {} (features.{name} = false), derm's gate with them: codex features enable {name} switches them on",
+            config.display()
+        ));
+    }
     // Fix pass 7: derm's gate in Codex's own hooks.json (the Windows row),
     // which Codex runs whatever the plugin is, once trusted.
     let hooks_file = codex_home.join("hooks.json");
@@ -1132,6 +1144,18 @@ mod tests {
             &format!("[hooks.state.'{key}']\ntrusted_hash = \"sha256:aa\"\n"),
         );
         assert!(matches!(check("codex", &env), Registered::Yes(_)));
+        // All of its hooks switched off, by either name: no.
+        for name in ["hooks", "codex_hooks"] {
+            for (value, is_off) in [("false", true), ("true", false)] {
+                let text = format!(
+                    "[features]\n{name} = {value}\n[hooks.state.'{key}']\ntrusted_hash = \"sha256:aa\"\n"
+                );
+                put(&h.0.join(".codex/config.toml"), &text);
+                let said = check("codex", &env);
+                let no = matches!(&said, Registered::No(n) if n.contains("features enable"));
+                assert_eq!(no, is_off, "{name} = {value}: {:?}", said.detail());
+            }
+        }
         // Turned off in /hooks: no.
         put(
             &h.0.join(".codex/config.toml"),
