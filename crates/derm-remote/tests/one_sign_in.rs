@@ -148,6 +148,35 @@ fn derm_is_known_by_its_document_where_a_server_takes_one() {
     assert_eq!(e.step, "registering derm with the sign-in server");
 }
 
+/// The public document (`tests/derm.json` is a copy of what is served) names itself by the
+/// address that derm gives, and only what derm does.
+#[test]
+fn derms_document_is_the_one_it_names() {
+    let at = derm_remote::identity::DOCUMENT.expect("derm has a document");
+    let url = reqwest::Url::parse(at).unwrap();
+    assert!(url.scheme() == "https" && url.path().len() > 1 && url.fragment().is_none());
+    let text = include_str!("derm.json");
+    let document: Value = serde_json::from_str(text).unwrap();
+    assert_eq!(document["client_id"], at);
+    assert_eq!(document["client_name"], derm_remote::identity::NAME);
+    assert_eq!(
+        document["redirect_uris"],
+        json!(["http://127.0.0.1/callback"])
+    );
+    assert_eq!(document["token_endpoint_auth_method"], "none");
+    let (pair, keep) = (Pair::start(Like::default()), Arc::new(Mem::default()));
+    let open = |page: &str| {
+        let back = pair.allow(page);
+        let mut back = reqwest::Url::parse(&back).unwrap();
+        // A server leaves the port of this machine's own address out (RFC 8252, 7.3).
+        back.set_port(None).unwrap();
+        back.set_query(None);
+        assert_eq!(document["redirect_uris"][0], back.as_str());
+        Err("enough".to_string())
+    };
+    let _ = run(sign_in(&there(&pair), keep, None, open, LIMIT));
+}
+
 #[test]
 fn a_renewal_keeps_the_new_pair_and_uses_it() {
     for rotates in [true, false] {
@@ -533,7 +562,7 @@ fn the_program_for_a_try_says_how_it_went_and_shows_nothing() {
             .env("SIGNIN_TRY_TOOL", tool);
         run.env("SIGNIN_TRY_BROWSER", &browser);
         let mut run = run.stdout(std::process::Stdio::piped()).spawn().unwrap();
-        while verb == "add" && run.try_wait().unwrap().is_none() {
+        while verb != "check" && verb != "remove" && run.try_wait().unwrap().is_none() {
             let there = std::fs::read_to_string(&page).unwrap_or_default();
             if there.contains("&state=") || there.contains("?") && there.contains("state=") {
                 std::fs::remove_file(&page).unwrap();
@@ -603,6 +632,20 @@ fn the_program_for_a_try_says_how_it_went_and_shows_nothing() {
         ends(&out, "SIGN-IN TRY PASS: remove exa");
         assert!(out.contains(said), "{out}");
     }
+    // As whom it asks is said before the browser opens.
+    let like = Like {
+        document: true,
+        ..Like::default()
+    };
+    let pair = Pair::start(like);
+    for (verb, who) in [("add", "its document"), ("register", "a registration")] {
+        let out = try_it(&pair, verb, "");
+        ends(&out, &format!("SIGN-IN TRY PASS: {verb} exa"));
+        let said = out.find(&format!("derm is known there by {who}"));
+        assert!(said < out.find("Signed in by") && said.is_some(), "{out}");
+    }
+    assert_eq!(pair.asked("/register"), 1);
+    try_it(&pair, "remove", "");
     std::fs::remove_dir(top.join("kept")).unwrap();
     std::fs::remove_file(&browser).unwrap();
     std::fs::remove_dir(&top).unwrap();
