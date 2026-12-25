@@ -53,6 +53,7 @@ mod test_exec;
 // signin`, and the mode rules `derm run` and `derm agents` share.
 mod signin;
 // `derm kit register`, run by derm's sbx kit inside its VM (19 Nov 2026).
+mod tools;
 mod vmkit;
 mod watch;
 
@@ -211,6 +212,8 @@ fn dispatch(args: &[String]) -> u8 {
         Some("init") => init::main(&args[1..]),
         Some("audit") => audit::main(&args[1..]),
         Some("secret") => secret::main(&args[1..]),
+        // The tools behind that entry, as the person adds and removes them.
+        Some("tools") => tools::main(&args[1..]),
         Some("agents") => agents::main(&args[1..]),
         // Step P (the base's stub): lane PA's `derm project`.
         Some("project") => project::main(&args[1..]),
@@ -233,7 +236,7 @@ fn dispatch(args: &[String]) -> u8 {
             0
         }
         _ => {
-            eprintln!("usage: derm <connect|run|watch|status|cu|acp|doctor|setup|hook|gate|enter|kit|init|audit|secret|agents|project|signin|mcp|landlock|--version> ...");
+            eprintln!("usage: derm <connect|run|watch|status|cu|acp|doctor|setup|hook|gate|enter|kit|init|audit|secret|agents|project|signin|mcp|tools|landlock|--version> ...");
             2
         }
     }
@@ -267,7 +270,7 @@ mod tests {
         // integration w2). `watch::status` has its own tests on fixtures.
         for cmd in [
             "connect", "run", "watch", "cu", "acp", "doctor", "setup", "hook", "gate", "enter",
-            "kit", "init", "audit", "secret", "agents", "signin",
+            "kit", "init", "audit", "secret", "agents", "signin", "tools",
         ] {
             assert_eq!(dispatch(&s(&[cmd])), 2, "{cmd}");
         }

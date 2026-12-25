@@ -14,7 +14,7 @@
 //! subcommand word still first.
 
 mod approve;
-mod conn;
+pub(crate) mod conn;
 pub mod cu;
 mod peer;
 pub(crate) mod register;

@@ -208,7 +208,12 @@ impl State {
             return error("derm keeps sign-ins to tools on a Mac only so far");
         };
         let did = match how {
-            Manage::SignIn(name) => remotes.sign_in(&name),
+            Manage::SignIn(name) => remotes.sign_in(&name).map(|mut begun| {
+                if cfg!(target_os = "macos") {
+                    begun["first"] = Value::from(derm_remote::NEVER_ALLOW);
+                }
+                begun
+            }),
             Manage::Signed(name, id) => remotes.signed(&name, &id),
             Manage::Added => Ok(remotes.added()),
             Manage::Remove(name) => remotes.remove(&name),
