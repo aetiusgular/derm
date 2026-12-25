@@ -227,6 +227,16 @@ pub fn spent() -> bool {
     LEFT.get() == 0
 }
 
+/// Whether a reading may be given `words` more words. If not, it ends there.
+pub fn room(words: usize) -> bool {
+    let left = LEFT.get();
+    LEFT.set(left.saturating_sub(words));
+    if words > left {
+        stop();
+    }
+    words <= left
+}
+
 /// Notes that a reader leaves out a part of the text.
 pub fn stop() {
     STOPPED.set(true);
@@ -248,13 +258,9 @@ pub fn started(head: &str, rest: &[String]) -> Vec<Vec<String>> {
     let mut out: Vec<Vec<String>> = Vec::new();
     // `first`, if any, and the words behind it: copied only where there is room.
     let mut add = |first: Option<&str>, behind: &[String]| {
-        let (len, left) = (behind.len() + 1, LEFT.get());
-        LEFT.set(left.saturating_sub(len));
-        if len <= left {
+        if room(behind.len() + 1) {
             let first = first.map(String::from).into_iter();
             out.push(first.chain(behind.iter().cloned()).collect());
-        } else {
-            stop();
         }
     };
     for s in STARTERS.iter().filter(|s| s.names.contains(&head)) {

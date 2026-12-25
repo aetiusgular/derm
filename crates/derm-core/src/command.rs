@@ -92,6 +92,91 @@ pub fn command_base(word: &str) -> &str {
         .unwrap_or(b)
 }
 
+/// What `env` runs, by its own options.
+pub enum Env<'a> {
+    /// The words after them: its assignments, and its command.
+    Words(&'a [String]),
+    /// The line it reads in their place for a `-S`, as shell text: the string
+    /// and the words after it, behind an `env` again where options go on.
+    Line(String),
+}
+
+/// Reads the options of an `env` off `args`, the words after it, as getopt
+/// does: short clusters (`-iC dir`, `-Cdir`), `-u`, `-a` and BSD's `-P`, `-L`
+/// and `-U` with their value, a long option by any prefix. They end at the
+/// first operand (G6R11-b1, G6R12-b1), so a `-s` of the command is not
+/// `env`'s. The fold keeps no capitals, so a letter counts in either case.
+pub fn env_options<'a>(args: &'a [String]) -> Env<'a> {
+    let mut i = 0;
+    while let Some(a) = args.get(i) {
+        i += 1;
+        if a == "--" {
+            break;
+        }
+        let (option, value) = if let Some(long) = a.strip_prefix("--") {
+            let (name, value) = match long.split_once('=') {
+                Some((n, v)) => (n, Some(v)),
+                None => (long, None),
+            };
+            let named = |full: &&str| !name.is_empty() && full.starts_with(name);
+            let Some(full) = ["chdir", "split-string", "unset", "argv0"]
+                .into_iter()
+                .find(|f| named(f))
+            else {
+                continue;
+            };
+            (full.chars().next(), value)
+        } else if let Some(letters) = a.strip_prefix('-').filter(|l| !l.is_empty()) {
+            let takes = |l: char| "csuapl".contains(l.to_ascii_lowercase());
+            let Some((k, letter)) = letters.char_indices().find(|(_, l)| takes(*l)) else {
+                continue;
+            };
+            let rest = &letters[k + 1..];
+            let value = (!rest.is_empty()).then_some(rest);
+            (Some(letter.to_ascii_lowercase()), value)
+        } else {
+            i -= 1;
+            break;
+        };
+        let value = value.or_else(|| {
+            i += 1;
+            args.get(i - 1).map(String::as_str)
+        });
+        if let (Some('s'), Some(v)) = (option, value) {
+            // Its options may go on in the string.
+            let program = v.starts_with(|c: char| c.is_ascii_alphanumeric() || "/._".contains(c));
+            let mut line = format!("{}{v}", if program { "" } else { "env " });
+            for w in args.get(i..).unwrap_or_default() {
+                line.push_str(" '");
+                line.push_str(&w.replace('\'', "'\\''"));
+                line.push('\'');
+            }
+            return Env::Line(line);
+        }
+    }
+    Env::Words(args.get(i..).unwrap_or_default())
+}
+
+/// What `env` runs by its own options, where that is not what a reader finds without them:
+/// `args` are the words after it, and `other` says whether that reader goes on elsewhere than
+/// at the word there. It is read beside that.
+pub fn env_beside<'a>(args: &'a [String], other: impl Fn(usize) -> bool) -> Option<Env<'a>> {
+    const LONG: &str = "--split-string";
+    let found = env_options(args);
+    let words = match found {
+        Env::Line(ref line) => return starters::room(line.len() / 2).then_some(found),
+        Env::Words(words) => words,
+    };
+    let assigned = words.iter().take_while(|w| is_assignment(w)).count();
+    let at = args.len() - words.len() + assigned;
+    // A `-s` anywhere ends that reader's search.
+    let own = |w: &String| w == "-s" || w.split('=').next() == Some(LONG);
+    let differs = args.iter().any(own) || other(at);
+    let words = &words[assigned..];
+    let read = differs && !words.is_empty() && starters::room(words.len());
+    read.then_some(Env::Words(words))
+}
+
 /// Every simple command in folded shell text that starts with one of `heads`
 /// (a rule's first word), its first word the bare program name. Read as
 /// written and with every backslash removed; backticks end a command.
@@ -186,6 +271,14 @@ fn read(input: &[String], heads: &[&str], depth: usize, out: &mut Found) {
             }
         }
         if head == "env" {
+            let next = rest
+                .iter()
+                .position(|w| !is_assignment(w) && is_head(w, heads));
+            match env_beside(&rest, |at| next.is_some_and(|n| n < at)) {
+                Some(Env::Words(words)) => read(words, heads, depth + 1, out),
+                Some(Env::Line(line)) => walk(&line, heads, depth + 1, out),
+                None => {}
+            }
             if let Some(i) = rest.iter().position(|w| {
                 w == "-s" || w == "--split-string" || w.starts_with("--split-string=")
             }) {
@@ -989,6 +1082,16 @@ fn stdin_managers(all: &[String], end: usize, feed: Feed, depth: usize) -> Optio
         })
 }
 
+/// Whether [`stdin_read`] goes on at `word` behind a wrapper.
+fn goes_on(word: &str) -> bool {
+    let b = command_base(word);
+    !is_assignment(word)
+        && (WRAPPERS.contains(&b)
+            || SHELLS.contains(&b)
+            || interpreter(b)
+            || matches!(b, "source" | "." | "eval"))
+}
+
 fn stdin_read(input: &[String], feed: Feed, depth: usize) -> Option<String> {
     if depth > MAX_DEPTH {
         starters::stop();
@@ -1008,7 +1111,16 @@ fn stdin_read(input: &[String], feed: Feed, depth: usize) -> Option<String> {
         let first = words.first()?;
         let head = command_base(first).to_string();
         let rest: Vec<String> = words[1..].to_vec();
+        let next = rest.iter().position(|w| goes_on(w));
         if head == "env" {
+            let found = match env_beside(&rest, |at| next.is_some_and(|n| n < at)) {
+                Some(Env::Words(words)) => stdin_read(words, feed, depth + 1),
+                Some(Env::Line(line)) => stdin_walk(&line, depth + 1, feed),
+                None => None,
+            };
+            if found.is_some() {
+                return found;
+            }
             if let Some(i) = rest.iter().position(|w| {
                 w == "-s" || w == "--split-string" || w.starts_with("--split-string=")
             }) {
@@ -1094,14 +1206,6 @@ fn stdin_read(input: &[String], feed: Feed, depth: usize) -> Option<String> {
         } else if head == "parallel" {
             xargs = Some(vec!["{".to_string()]);
         }
-        let next = rest.iter().position(|w| {
-            let b = command_base(w);
-            !is_assignment(w)
-                && (WRAPPERS.contains(&b)
-                    || SHELLS.contains(&b)
-                    || interpreter(b)
-                    || matches!(b, "source" | "." | "eval"))
-        });
         let handed = Feed {
             piped: feed.piped || xargs.is_some(),
             ..feed

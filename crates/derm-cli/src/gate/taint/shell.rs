@@ -19,6 +19,7 @@
 //! a host that is not one only asks more (taint only raises).
 
 use super::paths;
+use derm_core::command::{env_beside, Env};
 use derm_core::shell_options::{given, scripts, Given};
 use derm_core::starters;
 use derm_tap::results::hosts;
@@ -585,6 +586,32 @@ fn expand_text(text: &str, depth: usize, acc: &mut Acc) {
     }
 }
 
+/// Where the command of the wrapper `head` starts in `words`: past its own options (and
+/// their values), then for `timeout` its duration.
+fn past_options(head: &str, words: &[String], values: &[&str]) -> usize {
+    let mut j = 1;
+    while j < words.len() {
+        let w = words[j].as_str();
+        if w == "--" {
+            j += 1;
+            break;
+        }
+        if is_assignment(w) && head == "env" {
+            j += 1;
+            continue;
+        }
+        if !w.starts_with('-') {
+            break;
+        }
+        let takes = values.contains(&w);
+        j += if takes { 2 } else { 1 };
+    }
+    if head == "timeout" && j < words.len() {
+        j += 1;
+    }
+    j
+}
+
 fn expand(mut words: Vec<String>, depth: usize, acc: &mut Acc) {
     if depth > MAX_DEPTH {
         return starters::stop();
@@ -634,6 +661,13 @@ fn expand(mut words: Vec<String>, depth: usize, acc: &mut Acc) {
             return;
         };
         if head == "env" {
+            // By its own options, beside the reading that follows.
+            let from = past_options(&head, &words, values);
+            match env_beside(&words[1..], |at| at + 1 != from) {
+                Some(Env::Words(words)) => expand(words.to_vec(), depth + 1, acc),
+                Some(Env::Line(line)) => expand_text(&line, depth + 1, acc),
+                None => {}
+            }
             if let Some(i) = words[1..]
                 .iter()
                 .position(|w| w == "-s" || w == "--split-string")
@@ -644,28 +678,7 @@ fn expand(mut words: Vec<String>, depth: usize, acc: &mut Acc) {
                 return;
             }
         }
-        // The wrapper's own options (and their values), then for `timeout`
-        // its duration; what is left is the command.
-        let mut j = 1;
-        while j < words.len() {
-            let w = words[j].as_str();
-            if w == "--" {
-                j += 1;
-                break;
-            }
-            if is_assignment(w) && head == "env" {
-                j += 1;
-                continue;
-            }
-            if !w.starts_with('-') {
-                break;
-            }
-            let takes = values.contains(&w);
-            j += if takes { 2 } else { 1 };
-        }
-        if head == "timeout" && j < words.len() {
-            j += 1;
-        }
+        let j = past_options(&head, &words, values);
         if j >= words.len() {
             return;
         }
@@ -1299,6 +1312,37 @@ mod tests {
             "bash -s",
         ] {
             assert!(read(&fold(none)).runs.is_empty(), "{none}");
+        }
+    }
+
+    /// `env` was read for a `-s` anywhere on the line: the command
+    /// behind it counted for nothing.
+    #[test]
+    fn a_command_behind_env_is_read() {
+        let runs =
+            |t: &str| -> Vec<Vec<String>> { effective(t).0.into_iter().map(|c| c.words).collect() };
+        let cat = |w: &[&str]| -> Vec<String> { w.iter().map(|x| (*x).to_string()).collect() };
+        for t in [
+            "env cat key -s x",
+            "env -i A=1 cat key -s x",
+            "nice env -u B cat key -s x",
+        ] {
+            // The word behind that `-s` is read too, as it was.
+            for one in [cat(&["x"]), cat(&["cat", "key", "-s", "x"])] {
+                assert!(runs(t).contains(&one), "{t}: {:?}", runs(t));
+            }
+        }
+        for t in [
+            "env -S 'cat key'",
+            "env -S'cat key'",
+            "env -vS cat key",
+            "env --split-string='cat key'",
+        ] {
+            assert!(
+                runs(t).contains(&cat(&["cat", "key"])),
+                "{t}: {:?}",
+                runs(t)
+            );
         }
     }
 

@@ -11,6 +11,7 @@
 
 use serde::Serialize;
 
+use crate::command::{env_beside, Env};
 use crate::starters;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
@@ -320,6 +321,16 @@ fn read_past_wrappers(
         }
         turns += 1;
         if head == "env" {
+            let next = rest.iter().position(|w| !is_assignment(w) && is_head(w));
+            let before = beside.len();
+            match env_beside(&rest, |at| next.is_some_and(|n| n < at)) {
+                Some(Env::Words(words)) => read_command(words, depth + 1, beside),
+                Some(Env::Line(line)) => walk(&line, depth + 1, beside),
+                None => {}
+            }
+            if from_stdin {
+                mark_stdin(&mut beside[before..]);
+            }
             if let Some(split) = rest.iter().position(|w| {
                 w == "-s" || w == "--split-string" || w.starts_with("--split-string=")
             }) {
