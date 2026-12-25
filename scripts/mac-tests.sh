@@ -3,9 +3,14 @@
 #
 # derm's own tests at one fixed commit, on the owner's own Mac. The owner starts it; nothing starts it by itself.
 # Everything of derm's that runs, runs inside a macOS sandbox (the profile below), which the system enforces:
-#   it can write only in /Users/Shared/derm-tests, which only you can open; in your home folder it can read only the
-#   Rust toolchain; it cannot reach the keychain, open an app, stop a program that it did not start, become root, or connect to another computer.
+#   It can write only in /Users/Shared/derm-tests, which only you can open, and to terminals, your other windows too.
+#   In your home folder it can read the Rust toolchain and no other file. It can learn that a file changed there, and the
+#   size and date of one whose name it knows (not in the folders of derm, your agents, keys and keychains that the profile names).
+#   It can read preferences, through the system's service for them.
+#   Outside your home folder it can read what you can.
+#   It cannot reach the keychain, open an app, stop a program that it did not start, become root, or connect to another computer.
 #   It can look up names, and connect to ports of this Mac, as derm's tests do.
+# Outside the sandbox run git and cargo, to load; gh with your sign-in, for a bundle; and a program of three lines that asks for one service.
 # At the end that folder is gone, also after an error or Ctrl-C. The last line says PASS or FAIL.
 # For bash 3.2. It reads nothing from the terminal.
 set -u
@@ -28,7 +33,7 @@ end() {
   rc=$?; trap '' INT TERM HUP
   if [ -n "$D" ]; then
     cd /; stop_all; chmod -R u+w "$D" 2>/dev/null; rm -rf "$D"
-    [ ! -e "$D" ] || echo "== $D could not be removed. It can be deleted by hand."
+    [ ! -e "$D" ] || { rc=1; LAST="FAIL: $D could not be removed, delete it by hand. Before that: $LAST"; }
   fi
   echo; echo "$LAST"; exit $rc; }
 trap end EXIT; trap 'exit 130' INT TERM HUP
@@ -50,6 +55,12 @@ case $0 in mac-tests.sh|*/mac-tests.sh) ;; *) LEFT_OUT= ;; esac
 free() { df -g /Users/Shared | awk 'NR == 2 { print $4 }'; }
 [ "$(free)" -ge $NEED ] || out "$(free) GB are free, $NEED are needed. Nothing was started"
 
+# derm and cargo take settings from the folders above, where another user of this Mac can put some.
+above() { for d in /Users/Shared /Users; do
+  for n in .cargo .git .derm .config .mcp.json .agents .claude .codex .pi .gemini .cursor .copilot .qwen .factory .openclaude .omp .crush .crush.json .crushrc .vibe .commandcode .kimi .kiro .augment .grok .hermes .goose .opencode; do
+    [ ! -e "$d/$n" ] && [ ! -L "$d/$n" ] || out "$d/$n is there, and the tests would take settings from it"; done; done; }
+above
+
 # One at a time. A folder without this script's mark is somebody else's and stays.
 # Not in the home folder: derm looks for agents' settings in every folder above a project, and would meet yours.
 F=/Users/Shared/derm-tests
@@ -57,7 +68,8 @@ if [ -e "$F" ] || [ -L "$F" ]; then
   [ -d "$F" ] && [ ! -L "$F" ] && [ -O "$F" ] && [ -f "$F/.derm-mac-tests" ] || out "$F is there and is not from this script"
   old=$(cat "$F/.derm-mac-tests"); case $old in ''|*[!0-9]*) old=0 ;; esac
   if [ "$old" -gt 1 ] && ps -p "$old" -o command= 2>/dev/null | grep -q 'mac-tests\.sh'; then out "another run is going on (process $old)"; fi
-  chmod -R u+w "$F" 2>/dev/null; rm -rf "$F" || out "what an earlier run left in $F cannot be removed"
+  D=$F; stop_all; chmod -R u+w "$F" 2>/dev/null; rm -rf "$F" || out "what an earlier run left in $F cannot be removed"
+  D=
 fi
 mkdir -m 700 "$F" || out "$F cannot be made"
 D=$F; echo $ME > "$D/.derm-mac-tests"
@@ -84,6 +96,7 @@ cat > "$D/profile" <<P
   (global-name "com.apple.system.opendirectoryd.libinfo") (global-name "com.apple.system.opendirectoryd.membership") (global-name "com.apple.bsd.dirhelper")
   (global-name "com.apple.cfprefsd.daemon") (global-name "com.apple.cfprefsd.agent") (global-name "com.apple.lsd.mapdb") (global-name "com.apple.FSEvents")
   (global-name "com.apple.SystemConfiguration.configd") (global-name "com.apple.dnssd.service") (global-name "com.apple.PowerManagement.control"))
+(deny job-creation)
 (deny lsopen)
 (deny appleevent-send)
 (deny signal)
@@ -114,7 +127,7 @@ watched() { # <log> <command...>
   [ -z "$why" ] || out "$why, so it was stopped"
   wait $group; r=$?; stop_all; group=; return $r; }
 inside() { log=$1; shift; watched "$log" /usr/bin/sandbox-exec -f "$D/profile" "$@"; }
-# Outside the sandbox: only git and cargo, to load. No hook, no sign-in helper, and no setting of derm's.
+# Outside the sandbox: git and cargo, to load. No hook, no sign-in helper, and no setting of derm's.
 load() { watched "$D/load.log" "$@" || { tail -5 "$D/load.log"; return 1; }; }
 git_() { load git -c credential.helper= -c core.hooksPath=/dev/null "$@"; }
 
@@ -144,27 +157,43 @@ if probe /usr/bin/touch "$mark" || [ -e "$mark" ]; then rm -f "$mark"; out "the 
 ! probe /bin/ls "$H" || out "the sandbox lets a program look into the home folder"
 ! probe /bin/ls "$H/Library/Keychains" || out "the sandbox lets a program look into the keychain folder"
 ! probe /bin/kill -0 $ME || out "the sandbox lets a program signal another one"
-! probe /usr/bin/sudo -n true || out "the sandbox lets sudo start"
-! probe /usr/bin/curl -s -m 5 -o /dev/null https://github.com || out "the sandbox lets a program reach another computer"
+for tool in /usr/bin/sudo /usr/bin/security /usr/bin/open /bin/launchctl; do    # the sandbox has to be what refuses, not the program
+  ! probe $tool -n help && grep -q '^sandbox-exec: .*Operation not permitted' "$D/probe.log" || out "the sandbox does not keep $tool from starting: $(tail -1 "$D/probe.log")"; done
+web="/usr/bin/curl -sS -m 20 -o /dev/null https://github.com"
+watched "$D/probe.log" $web || out "GitHub does not answer outside the sandbox either, so that control would show nothing"
+! probe $web || out "the sandbox lets a program reach another computer"
+# Is the keychain's service closed? A program asks for it by name: there outside, refused inside, where another service is open.
+cat > "$D/t/has.c" <<'C'
+#include <mach/mach.h>
+#include <servers/bootstrap.h>
+int main(int n, char **a) { mach_port_t p; return n == 2 && bootstrap_look_up(bootstrap_port, a[1], &p) == KERN_SUCCESS ? 0 : 3; }
+C
+probe /usr/bin/cc -w -o "$D/t/has" "$D/t/has.c" || out "the control program cannot be built: $(tail -1 "$D/probe.log")"
+watched "$D/probe.log" "$D/t/has" com.apple.SecurityServer || out "the keychain's service is not found outside the sandbox either, so that control would show nothing"
+probe "$D/t/has" com.apple.system.logger || out "the sandbox closes a service that has to be open"
+probe "$D/t/has" com.apple.SecurityServer; [ $? = 3 ] || out "the sandbox lets a program reach the keychain's service"
 
 say "4 of 4: the tests, about 10 to 20 minutes the first time (a guess)"
 skips=(); n=0; for t in $LEFT_OUT; do skips=(${skips[@]+"${skips[@]}"} --skip "$t"); n=$((n + 1)); done
-bad=; total=0; away=0
+bad=; total=0; away=0; ign=0; : > "$D/ignored"
 count() { awk -v k="$1" '/^test result:/ { n += $k } END { print n + 0 }' "$L"; }
 for m in Cargo.toml macos/activity-collector/Cargo.toml macos/computer-use-helper/Cargo.toml; do
   L="$D/test.log"; inside "$L" "$cargo" test --locked --offline --no-fail-fast --workspace --manifest-path "$m" -- --exact ${skips[@]+"${skips[@]}"}; r=$?
-  p=$(count 4); f=$(count 6); total=$((total + p)); away=$((away + $(count 12)))
+  p=$(count 4); f=$(count 6); total=$((total + p)); away=$((away + $(count 12))); ign=$((ign + $(count 8)))
+  grep -oE 'test [^ ]+ .*\.\.\. ignored.*' "$L" | sed -E 's/^test (.*) \.\.\. ignored,? ?(.*)$/     \1: \2/' >> "$D/ignored"
   say "$m: $p passed, $f failed"
   if [ $r != 0 ] || [ "$f" != 0 ] || [ "$p" = 0 ]; then bad=1
     grep -E '^test .* FAILED$|^error' "$L" | sort -u | head -60; grep -A3 'panicked at' "$L" | cut -c1-300 | head -120; [ "$f" != 0 ] || tail -15 "$L" | cut -c1-300; fi
 done
 echo; say "left out on this Mac, $away tests, since"
 echo "$NAMED"
-echo "  they need root or an agent account: the tests that derm marks \"ignored\""
+echo "  derm marks them \"ignored\", $ign tests, each with its reason:"; LC_ALL=C sort "$D/ignored"
 echo "  it needs Node and a download: the check of chat names under srt"
+[ "$(wc -l < "$D/ignored")" -ge $ign ] || out "$ign tests are marked ignored, and not all of them could be named"
 [ $away -le $n ] || out "$away tests were left out, and only $n are named"
 [ -z "$bad" ] || out "$COMMIT on macOS $(sw_vers -productVersion), $total tests passed, the failed ones are named above"
-LAST="PASS: $COMMIT on macOS $(sw_vers -productVersion), $total tests passed, 0 failed, $away left out and named above"
+above
+LAST="PASS: $COMMIT on macOS $(sw_vers -productVersion), $total tests passed, 0 failed, $away left out and $ign marked ignored, named above"
 exit 0
 # The tests that are left out: why, and one line for each by its whole name (as they are in branch lane/test-tmp).
 #why they start /bin/ps, which macOS does not start inside a sandbox

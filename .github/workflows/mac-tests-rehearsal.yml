@@ -21,6 +21,7 @@ jobs:
       - name: what is there before, and who writes in the keychain folder
         shell: bash
         run: |
+          /usr/bin/sandbox-exec -p '(version 1)(allow default)(deny job-creation)(deny lsopen)' /usr/bin/true || { echo "::error::this macOS does not take a word of the profile"; exit 1; }
           rustup toolchain install 1.97.0 --profile minimal
           mkdir -p ~/.derm ~/.claude ~/.codex ~/.pi ~/.cargo; date > ~/.derm/mark
           cat > "$RUNNER_TEMP/lib.sh" <<'LIB'
@@ -34,14 +35,22 @@ jobs:
               /0x00000007|"svce"|"acct"|"mdat"/ { sub(/^ +/, ""); gsub(/ +/, " "); l = l " | " $0 } END { if (l) print l }' | LC_ALL=C sort
             for t in genp inet cert keys; do sqlite3 "file:$(ls "$K"/*/keychain-2.db | head -1)?mode=ro" "select 'second $t', agrp, count(*), max(mdat) from $t group by agrp" 2>&1; done; }
           files() { stat -f '%N %z %m' "$K"/login.keychain-db "$K"/*/keychain-2.db*; }
+          # A write that we know of. A witness counts only if it saw both, the one before the control and the one after the run.
+          saw() { grep -q "derm-mark-$1" "$2"; }
+          mark() {
+            touch "$K/derm-mark-$1"; sleep 1; rm "$K/derm-mark-$1"
+            for _ in $(seq 60); do saw $1 es.log && saw $1 fs.log && break; sleep 1; done
+            for w in es fs; do saw $1 $w.log && echo "$w saw mark $1" || echo "::warning::$w did not see mark $1: $(head -3 $w.err)"; done; }
           LIB
           . "$RUNNER_TEMP/lib.sh"
           # Two witnesses, each as far as this image allows it: Apple's eslogger, and fs_usage.
           nohup sudo -n eslogger close create rename unlink truncate 2> es.err < /dev/null | grep --line-buffered Keychains > es.log &
-          nohup sudo -n fs_usage -w -f filesys 2> fs.err < /dev/null | grep --line-buffered Library/Keychains > fs.log &
+          nohup sudo -n env TZ=UTC fs_usage -w -f filesys 2> fs.err < /dev/null | grep --line-buffered Library/Keychains > fs.log &
           # Every change by its time, and which programs of ours ran then.
           nohup bash -c '. "$RUNNER_TEMP/lib.sh"; a=$(files); while sleep 1; do b=$(files); [ "$a" = "$b" ] || { echo "== $(date -u +%FT%TZ)"; diff <(echo "$a") <(echo "$b"); echo "ours: $(ps -axo comm= | grep derm-tests | sort -u | tr "\n" " ")"; }; a=$b; done' > changes.log 2>&1 < /dev/null &
-          sleep 5; names > names1; wc -l names1
+          sleep 5; names > names1; wc -l names1; grep -q '^login' names1
+          mark 1; saw 1 es.log || saw 1 fs.log || { echo "::error::nobody sees who writes in the keychain folder"; exit 1; }
+          sleep 3
       - name: control, 11 minutes with nothing of ours
         shell: bash
         run: |
@@ -54,11 +63,11 @@ jobs:
         shell: bash
         run: |
           c=$(git ls-remote https://github.com/aetiusgular/derm refs/heads/lane/test-tmp | cut -f1); here=$PWD
-          . "$RUNNER_TEMP/lib.sh"; date -u +%FT%TZ > run.from; date '+%F %T' > run.local; look > look1
+          . "$RUNNER_TEMP/lib.sh"; date -u +%FT%TZ > run.from; date '+%F %T' > run.local; look > look1; files > files1
           # As in the owner's Terminal: LANG set and LC_ALL not. The line before the run shows how this runner sorts then ("_" first, as his does).
           printf 'a-b\na_b\n' | env -u LC_ALL LANG=en_US.UTF-8 sort | tr '\n' ' '; echo
           r=0; (cd "$here"; env -u LC_ALL LANG=en_US.UTF-8 /bin/bash scripts/mac-tests.sh "$c") 2>&1 | tee out.log || r=$?
-          date -u +%FT%TZ > run.to; look > look2; names > names3
+          sleep 3; date -u +%FT%TZ > run.to; look > look2; files > files2; names > names3
           grep -E '^(FAIL|test .* FAILED|error)' out.log | head -40 | sed 's/^/::error::/' || true
           tail -1 out.log | grep -Eq '^(PASS|FAIL): ' || { echo "::error::the last line does not say PASS or FAIL"; r=1; }
           [ ! -e /Users/Shared/derm-tests ] || { echo "::error::the folder is still there"; r=1; }
@@ -69,35 +78,63 @@ jobs:
         shell: bash
         run: |
           . "$RUNNER_TEMP/lib.sh"; r=0
+          sleep 2; mark 2; sudo -n pkill eslogger || true; sudo -n pkill fs_usage || true; sleep 5    # first stopped, then read
           echo "== the items, before and after the run"; diff names2 names3 && echo "the same" || { echo "::error::the keychain's items changed during the run: see which, and by whom"; r=1; }
           echo "== every change of the files (control $(cat control.from) to $(cat control.to), run $(cat run.from) to $(cat run.to))"; cat changes.log
-          echo "== eslogger: $(wc -l < es.log) lines. $(head -3 es.err)"
           cat > who.py <<'PY'
-          import json, sys
-          T = {n: open(n).read().strip() for n in ("control.from", "control.to", "run.from", "run.to")}
-          who = {"control": {}, "run": {}}
-          for line in open("es.log", errors="replace"):
-              try: e = json.loads(line)
-              except ValueError: continue
-              kind = next(iter(e["event"])); body = e["event"][kind]
-              if kind == "close" and not body.get("modified"): continue
-              t = e["time"][:19] + "Z"
-              part = next((p for p in who if T[p + ".from"] <= t <= T[p + ".to"]), None)
-              if part:
-                  exe = e["process"]["executable"]["path"]
-                  who[part].setdefault((exe, kind), []).append(t)
-          bad = 0
-          for part, seen in who.items():
-              print("-- wrote in the keychain folder during the", part)
-              for (exe, kind), ts in sorted(seen.items()):
-                  print("  ", exe, kind, len(ts), "times, first", ts[0], "last", ts[-1])
-                  if part == "run" and exe not in ("/usr/libexec/secd", "/usr/sbin/securityd", "/usr/libexec/trustd") and not any(x == exe for x, _ in who["control"]):
-                      print("::error::" + exe + " wrote there during the run, and not in the control"); bad = 1
+          import datetime as d, json, re, sys
+          read = lambda n: open(n, errors="replace").read()
+          T = {n: read(n).strip() for n in ("control.from", "control.to", "run.from", "run.to")}
+          OWN = {"secd", "securityd", "trustd"}  # the keychain's own services: what was asked of them is in the comparison of the items
+          bad = 0; writes = []  # (witness, program, kind, time, line)
+          def error(text):
+              global bad
+              bad = 1; print("::error::" + text)
+          def es():
+              for line in read("es.log").splitlines():
+                  try: e = json.loads(line)
+                  except ValueError: continue
+                  kind = next(iter(e["event"]))
+                  if kind != "close" or e["event"][kind].get("modified"):
+                      yield "eslogger", e["process"]["executable"]["path"], kind, e["time"][:19] + "Z", line
+          def fs():
+              for line in read("fs.log").splitlines():
+                  m = re.match(r"(\d\d:\d\d:\d\d)\S*\s+(\S+).*\s(\S.*?)\.\d+\s*$", line)
+                  if not m or not re.search(r"\(RW|\(_W|^\S+\s+(write|WrData|rename|unlink|truncate)", line): continue
+                  t = T["control.from"][:11] + m[1] + "Z"
+                  if t < T["control.from"]:  # after midnight
+                      t = (d.date.fromisoformat(t[:10]) + d.timedelta(1)).isoformat() + t[10:]
+                  yield "fs_usage", m[3].split()[-1], m[2], t, line
+          for name, log, reader in (("eslogger", "es.log", es), ("fs_usage", "fs.log", fs)):
+              good = all("derm-mark-%d" % n in read(log) for n in (1, 2))
+              print("==", name, "saw both of our marks and counts" if good else "did not see both of our marks and does not count")
+              if good: writes += reader()
+          if not writes: error("nobody saw who writes in the keychain folder, so this run shows nothing about it")
+          part = lambda t: next((p for p in ("control", "run") if T[p + ".from"] <= t <= T[p + ".to"]), None)
+          seen = {}
+          for w, exe, kind, t, _ in writes: seen.setdefault((part(t), w, exe, kind), []).append(t)
+          for p in ("control", "run"):
+              print("-- wrote in the keychain folder during the", p)
+              for (q, w, exe, kind), ts in sorted((k, v) for k, v in seen.items() if k[0] == p):
+                  print("  ", w, exe, kind, len(ts), "times, first", ts[0], "last", ts[-1])
+          for w, exe in sorted({k[1:3] for k in seen if k[0] == "run"} - {k[1:3] for k in seen if k[0] == "control"}):
+              if exe.split("/")[-1] not in OWN or exe.startswith("/Users"): error(exe + " wrote there during the run, and not in the control")
+          login = lambda n: [l for l in read(n).splitlines() if "login.keychain-db" in l]
+          stamp = lambda t, s: (d.datetime.strptime(t, "%Y-%m-%dT%H:%M:%SZ") + d.timedelta(seconds=s)).strftime("%Y-%m-%dT%H:%M:%SZ")
+          changes = []; t = ""
+          for l in read("changes.log").splitlines():
+              if l.startswith("== "): t = l.split()[1]
+              elif l.startswith(">") and "login.keychain-db" in l and T["run.from"] <= t <= T["run.to"]: changes.append(t)
+          print("-- login.keychain-db changed during the run:", ", ".join(changes) or "no")
+          for t in changes:
+              by = sorted({x[1] for x in writes if "login.keychain" in x[4] and stamp(t, -15) <= x[3] <= stamp(t, 1)})
+              if by: print("  ", t, "by", ", ".join(by))
+              else: error("login.keychain-db changed at " + t + ", and no witness names who wrote it")
+          if not login("files1") or not login("files2"): error("login.keychain-db was not looked at")
+          elif login("files1") != login("files2") and not changes: error("login.keychain-db changed during the run, and nobody saw when")
           sys.exit(bad)
           PY
           python3 -I who.py || r=1
-          echo "== fs_usage: $(wc -l < fs.log) lines. $(head -3 fs.err). Programs that opened a file there to write, or wrote:"
-          grep -E '\(RW|\(_W|write|rename|unlink' fs.log | awk '{ print $NF }' | sed 's/\.[0-9]*$//' | sort | uniq -c | sort -rn | head -20 || true
           echo "== what our sandbox refused, by service or file"
           sudo -n log show --style compact --start "$(cat run.local)" --predicate 'sender == "Sandbox"' 2>/dev/null | grep -E 'deny.*(Keychains|secur|secd|trustd|Security)' | sed 's/.*Sandbox: //; s/([0-9]*)//' | sort | uniq -c | sort -rn | head -40 || true
           echo "== who asked the keychain's services around each change of login.keychain-db during the run"
@@ -112,5 +149,4 @@ jobs:
                   print(f(-5), f(2))
           PY
           while read -r a b; do echo "-- $a to $b"; sudo -n log show --info --style compact --start "${a/_/ }" --end "${b/_/ }" --predicate 'process == "secd" OR process == "securityd" OR subsystem == "com.apple.securityd"' 2>/dev/null | cut -c1-260 | head -80 || true; done < near
-          sudo -n pkill eslogger || true; sudo -n pkill fs_usage || true
           exit $r
