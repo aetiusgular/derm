@@ -4,7 +4,9 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use reqwest::Url;
-use rmcp::transport::auth::{AuthorizationManager, AuthorizationRequest, AuthorizationSession};
+use rmcp::transport::auth::{
+    AuthorizationManager, AuthorizationMetadata, AuthorizationRequest, AuthorizationSession,
+};
 
 use crate::browser::Waiting;
 use crate::fault::Fault;
@@ -47,21 +49,8 @@ pub async fn sign_in(
     if !found.source.is_discovered() {
         return Err(Fault::new(find, "the server says nothing of a sign-in"));
     }
-    let its = &found.metadata;
-    let places = [&its.authorization_endpoint, &its.token_endpoint];
-    let places = places.into_iter().chain(&its.registration_endpoint);
-    // On this machine's own address only for a server that is there itself.
-    let own = server.url().scheme() == "http";
-    let good = |u: &Url| safe(u) && (own || u.scheme() == "https");
-    for place in places {
-        if !Url::parse(place).is_ok_and(|u| good(&u)) {
-            return Err(Fault::new(
-                find,
-                "the sign-in server's address is not https",
-            ));
-        }
-    }
-    let Some(from) = its.issuer.clone() else {
+    all_safe(server, &found.metadata).map_err(|e| Fault::new(find, e))?;
+    let Some(from) = found.metadata.issuer.clone() else {
         return Err(Fault::new(
             find,
             "the sign-in server does not say who it is",
@@ -104,6 +93,19 @@ pub async fn sign_in(
         renews: renewal(&kept.signed).is_some(),
         lasts: lasts(&kept.signed),
     })
+}
+
+/// Whether nobody on the way can read what goes to a sign-in server of `server`'s.
+pub(crate) fn all_safe(server: &Server, its: &AuthorizationMetadata) -> Result<(), &'static str> {
+    let places = [&its.authorization_endpoint, &its.token_endpoint];
+    let mut places = places.into_iter().chain(&its.registration_endpoint);
+    // On this machine's own address only for a server that is there itself.
+    let own = server.url().scheme() == "http";
+    let good = |u: &Url| safe(u) && (own || u.scheme() == "https");
+    match places.all(|place| Url::parse(place).is_ok_and(|u| good(&u))) {
+        true => Ok(()),
+        false => Err("the sign-in server's address is not https"),
+    }
 }
 
 fn lasts(signed: &rmcp::transport::auth::StoredCredentials) -> Option<Duration> {

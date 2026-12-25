@@ -15,6 +15,7 @@ use serde_json::Value;
 use crate::fault::Fault;
 use crate::keep::{renewal, Keep, Store};
 use crate::server::Server;
+use crate::sign_in::all_safe;
 use crate::{identity, tls};
 
 /// How long a connection, a list or a renewal may take.
@@ -69,6 +70,9 @@ impl Remote {
             manager.set_credential_store(store.clone());
             // Only with the server that gave it.
             manager.set_expected_issuer(issuer).map_err(told)?;
+            let found = manager.resolve_metadata().await.map_err(told)?;
+            all_safe(server, &found.metadata).map_err(|e| Fault::new(find, e))?;
+            manager.set_metadata(found.metadata);
             match manager.initialize_from_store().await {
                 Ok(true) => Ok(manager),
                 Ok(false) => Err(Fault::again(find, "a new sign-in is needed")),

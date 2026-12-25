@@ -87,19 +87,24 @@ mod mac {
 
         fn save(&self, name: &str, what: &[u8]) -> Result<(), String> {
             let _quiet = quiet()?;
-            match delete_generic_password(self.service, name) {
-                Err(e) if e.code() != NOT_THERE => return Err(said(&e)),
-                _ => {}
-            }
-            let (class, data) = (ItemClass::generic_password(), CFData::from_buffer(what));
-            let mut new = ItemAddOptions::new(ItemAddValue::Data { class, data });
-            // An error, and no write, where another one is there again by now.
-            let new = new.set_service(self.service).set_account_name(name);
-            new.add().map_err(|e| said(&e))
+            let add = || {
+                let (class, data) = (ItemClass::generic_password(), CFData::from_buffer(what));
+                let mut new = ItemAddOptions::new(ItemAddValue::Data { class, data });
+                // An error, and no write, where another one is there again by now.
+                let new = new.set_service(self.service).set_account_name(name);
+                new.add().map_err(|e| said(&e))
+            };
+            super::anew(|| self.delete(name), add)
         }
 
         fn remove(&self, name: &str) -> Result<bool, String> {
             let _quiet = quiet()?;
+            self.delete(name)
+        }
+    }
+
+    impl Keychain {
+        fn delete(&self, name: &str) -> Result<bool, String> {
             match delete_generic_password(self.service, name) {
                 Ok(()) => Ok(true),
                 Err(e) if e.code() == NOT_THERE => Ok(false),
@@ -115,7 +120,7 @@ fn anew(
     delete: impl FnOnce() -> Result<bool, String>,
     add: impl FnOnce() -> Result<(), String>,
 ) -> Result<(), String> {
-    let _ = delete;
+    delete()?;
     add()
 }
 

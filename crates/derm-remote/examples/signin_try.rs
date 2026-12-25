@@ -105,10 +105,14 @@ fn plain(name: &str) -> String {
 
 async fn add(server: &Server, keep: Arc<dyn Keep>) -> Result<(), End> {
     let host = server.url().host_str().unwrap_or("?");
+    println!("{}", derm_remote::NEVER_ALLOW);
     println!("Your browser opens for {} ({host}).", server.name());
     println!("Allow it there only because you started this. derm waits 5 minutes.");
     let done = sign_in(server, keep, identity::DOCUMENT, open, WAIT).await?;
-    println!("Signed in by {}.", done.from);
+    // Its host only: the rest is the server's own text.
+    let from = reqwest::Url::parse(&done.from).ok();
+    let from = from.as_ref().and_then(|u| u.host_str()).unwrap_or("?");
+    println!("Signed in by {from}.");
     let how = match done.by_document {
         true => "its document",
         false => "a registration made just now",
@@ -163,6 +167,10 @@ async fn check(server: &Server, keep: Arc<dyn Keep>) -> Result<(), End> {
         return Err(End::Fail(format!(
             "calling {tool}: the tool said that it failed"
         )));
+    }
+    let parts = called.result["content"].as_array().map_or(0, Vec::len);
+    if parts == 0 {
+        return Err(End::Fail(format!("calling {tool}: it answered nothing")));
     }
     let size = called.result["content"].to_string().len();
     println!("{tool} answered, {size} characters, not shown.");
