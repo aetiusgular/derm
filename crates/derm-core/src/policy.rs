@@ -1875,6 +1875,7 @@ fn safe_label(text: &str) -> String {
 /// `bash` ask of no higher rank gave. The reason never holds the input text.
 /// `Ask` times out to `Deny` in the caller.
 pub fn evaluate(policy: &PolicyFile, call: &Call) -> Decision {
+    crate::starters::clear();
     let normalized = normalize_tool_name_for(&call.tool, &policy.servers, &call.harness);
     let decide =
         |action: Action, step: Step<'_>, why: String| decision(&normalized, action, step, why);
@@ -1887,6 +1888,7 @@ pub fn evaluate(policy: &PolicyFile, call: &Call) -> Decision {
     let escaped = decoded != call.input_text;
     let plain = decoded.is_ascii() && !escaped;
     let folded = fold_text(&decoded);
+    let _folded = crate::starters::Folded::of(&decoded);
     if let Some(key) = reject_hit(&folded) {
         return decide(
             Action::Deny,
@@ -2259,6 +2261,13 @@ fn allow_steps(
         // folder, a disk or a parent folder, or signals every process.
         if let Some(why) = crate::destructive::destructive(folded) {
             return decide(Action::Ask, Step::Destructive, why);
+        }
+        if crate::starters::stopped() {
+            return decide(
+                Action::Ask,
+                Step::ShellToken("too long"),
+                "shell text the matcher cannot read to its end".to_string(),
+            );
         }
     }
     decide(Action::Allow, Step::ToolRule, reason)

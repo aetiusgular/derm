@@ -20,6 +20,7 @@
 
 use super::paths;
 use derm_core::shell_options::{given, scripts, Given};
+use derm_core::starters;
 use derm_tap::results::hosts;
 
 /// One simple command: its words, as the shell would pass them.
@@ -547,6 +548,7 @@ fn cmd_command(words: &[String]) -> Option<String> {
 /// The commands a simple command runs, read through wrappers, shells' `-c`
 /// and `eval`, and PowerShell's and cmd's command strings (WW6R4-1).
 pub fn effective(text: &str) -> (Vec<Cmd>, Vec<String>) {
+    starters::start(text.len());
     let mut acc = Acc::default();
     expand_text(text, 0, &mut acc);
     (acc.out, acc.outs)
@@ -557,6 +559,7 @@ pub fn effective(text: &str) -> (Vec<Cmd>, Vec<String>) {
 /// case only there, so a caller that folds the text (taint, `facts.rs`)
 /// reads each payload from here and folds it on its own.
 pub fn encoded_commands(text: &str) -> Vec<String> {
+    starters::start(text.len());
     let mut acc = Acc::default();
     expand_text(text, 0, &mut acc);
     acc.enc
@@ -573,7 +576,7 @@ struct Acc {
 
 fn expand_text(text: &str, depth: usize, acc: &mut Acc) {
     if depth > MAX_DEPTH {
-        return;
+        return starters::stop();
     }
     let (cmds, o) = split(text);
     acc.outs.extend(o);
@@ -583,6 +586,9 @@ fn expand_text(text: &str, depth: usize, acc: &mut Acc) {
 }
 
 fn expand(mut words: Vec<String>, depth: usize, acc: &mut Acc) {
+    if depth > MAX_DEPTH {
+        return starters::stop();
+    }
     for _ in 0..16 {
         while words.first().is_some_and(|w| is_assignment(w)) {
             words.remove(0);
@@ -620,7 +626,11 @@ fn expand(mut words: Vec<String>, depth: usize, acc: &mut Acc) {
             return;
         }
         let Some(values) = wrapper_values(&head) else {
+            let started = starters::started(&head, &words[1..]);
             acc.out.push(Cmd { words });
+            for command in started {
+                expand(command, depth + 1, acc);
+            }
             return;
         };
         if head == "env" {
@@ -661,6 +671,7 @@ fn expand(mut words: Vec<String>, depth: usize, acc: &mut Acc) {
         }
         words = words[j..].to_vec();
     }
+    starters::stop();
 }
 
 /// Interpreters: their inline-code flags, the options that take a value, and
@@ -1349,6 +1360,8 @@ mod tests {
             "sudo git push",
             "bash -c 'cd x && git push --force'",
             "bash -euo pipefail -c 'git push'",
+            "pnpm exec git push",
+            "yarn workspace web git push origin",
             "eval git push",
         ] {
             assert!(read(&fold(cmd)).push, "{cmd}");

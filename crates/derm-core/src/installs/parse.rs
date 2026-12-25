@@ -11,6 +11,8 @@
 
 use serde::Serialize;
 
+use crate::starters;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Manager {
@@ -93,12 +95,14 @@ pub struct Install {
 }
 
 const MAX_DEPTH: usize = 4;
+const MAX_YARN: usize = 16;
 
 /// Stands for the words `xargs` reads from its input. No argv holds a NUL.
 pub const STDIN_WORD: &str = "\u{0}stdin\u{0}";
 
 /// Every install in the text, in order. Empty when there is none.
 pub fn parse_installs(text: &str) -> Vec<Install> {
+    starters::start(text.len());
     let mut out = Vec::new();
     walk(text, 0, &mut out);
     out
@@ -106,7 +110,7 @@ pub fn parse_installs(text: &str) -> Vec<Install> {
 
 fn walk(text: &str, depth: usize, out: &mut Vec<Install>) {
     if depth > MAX_DEPTH {
-        return;
+        return starters::stop();
     }
     for words in commands(text) {
         read_command(&words, depth, out);
@@ -280,9 +284,28 @@ fn is_head(word: &str) -> bool {
 }
 
 fn read_command(input: &[String], depth: usize, out: &mut Vec<Install>) {
+    if depth > MAX_DEPTH {
+        return starters::stop();
+    }
+    let before = out.len();
+    let mut beside = Vec::new();
+    read_past_wrappers(input, depth, out, &mut beside);
+    // The first reading may have it.
+    beside.retain(|i| !out[before..].contains(i));
+    out.extend(beside);
+}
+
+/// Reads one command into `out`, and what package managers start in it into `beside`.
+fn read_past_wrappers(
+    input: &[String],
+    depth: usize,
+    out: &mut Vec<Install>,
+    beside: &mut Vec<Install>,
+) {
     let mut words: Vec<String> = input.to_vec();
     let mut from_stdin = false;
-    for _ in 0..16 {
+    let mut turns = 0;
+    loop {
         while words.first().is_some_and(|w| is_assignment(w)) {
             words.remove(0);
         }
@@ -290,7 +313,12 @@ fn read_command(input: &[String], depth: usize, out: &mut Vec<Install>) {
             return;
         };
         let head = base(first).to_string();
-        let rest: Vec<String> = words[1..].to_vec();
+        let mut rest: Vec<String> = words[1..].to_vec();
+        if turns == 16 {
+            starters::stop();
+            break;
+        }
+        turns += 1;
         if head == "env" {
             if let Some(split) = rest.iter().position(|w| {
                 w == "-s" || w == "--split-string" || w.starts_with("--split-string=")
@@ -323,25 +351,40 @@ fn read_command(input: &[String], depth: usize, out: &mut Vec<Install>) {
         }
         if head == "xargs" {
             from_stdin = true;
+            rest.push(STDIN_WORD.to_string());
         }
-        let Some(next) = rest.iter().position(|w| !is_assignment(w) && is_head(w)) else {
+        let next = rest.iter().position(|w| !is_assignment(w) && is_head(w));
+        for i in (0..next.unwrap_or(rest.len())).take_while(|_| !starters::spent()) {
+            read_started(&rest[i..], from_stdin, depth, beside);
+        }
+        let Some(next) = next else {
             return;
         };
         words = rest[next..].to_vec();
-        if head == "xargs" {
-            words.push(STDIN_WORD.to_string());
-        }
-    }
-    if words.is_empty() {
-        return;
     }
     let before = out.len();
     read_manager(&words, depth, out);
     if from_stdin {
-        for inst in &mut out[before..] {
-            if !inst.unseen.contains(&Unseen::Stdin) {
-                inst.unseen.push(Unseen::Stdin);
-            }
+        mark_stdin(&mut out[before..]);
+    }
+    read_started(&words, from_stdin, depth, beside);
+}
+
+/// What the package manager that `words` begin with starts.
+fn read_started(words: &[String], from_stdin: bool, depth: usize, out: &mut Vec<Install>) {
+    let before = out.len();
+    for command in starters::started(base(&words[0]), &words[1..]) {
+        read_command(&command, depth + 1, out);
+    }
+    if from_stdin {
+        mark_stdin(&mut out[before..]);
+    }
+}
+
+fn mark_stdin(found: &mut [Install]) {
+    for inst in found {
+        if !inst.unseen.contains(&Unseen::Stdin) {
+            inst.unseen.push(Unseen::Stdin);
         }
     }
 }
@@ -354,7 +397,7 @@ fn read_manager(words: &[String], depth: usize, out: &mut Vec<Install>) {
         "npx" => npx(rest, Manager::Npm, out, depth),
         "pnpm" | "pn" => pnpm(rest, out),
         "pnpx" | "pnx" => dlx(rest, Manager::Pnpm, out),
-        "yarn" | "yarnpkg" => yarn(rest, out, false),
+        "yarn" | "yarnpkg" => yarn(rest, out, false, 0),
         "bun" => bun(rest, out),
         "bunx" => bunx(rest, out),
         "uv" => uv(rest, out),
@@ -1371,7 +1414,12 @@ const YARN_VALUED: &[&str] = &[
     "--link-folder",
 ];
 
-fn yarn(words: &[String], out: &mut Vec<Install>, global: bool) {
+/// `depth`: how many `workspace` and `global` stand before `words`. No line that means
+/// something has many, and each is one more reading of the rest.
+fn yarn(words: &[String], out: &mut Vec<Install>, global: bool, depth: usize) {
+    if depth > MAX_YARN {
+        return starters::stop();
+    }
     let Some((name, rest)) = subcommand(words, YARN_KNOWN, YARN_VALUED) else {
         return;
     };
@@ -1380,10 +1428,10 @@ fn yarn(words: &[String], out: &mut Vec<Install>, global: bool) {
     }
     if name == "workspace" {
         let a = args(&rest, YARN_VALUED, true);
-        return yarn(&a.after, out, global);
+        return yarn(&a.after, out, global, depth + 1);
     }
     if name == "global" {
-        return yarn(&rest, out, true);
+        return yarn(&rest, out, true, depth + 1);
     }
     let a = args(&rest, YARN_VALUED, false);
     if name == "add" {

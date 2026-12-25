@@ -13,6 +13,7 @@
 
 use crate::installs::parse::commands;
 use crate::shell_options::{first_behind_c, given, scripts, Given};
+use crate::starters;
 
 /// At most this many words in a rule's `command`.
 pub const MAX_COMMAND_WORDS: usize = 8;
@@ -105,6 +106,7 @@ pub(crate) fn rule_commands(folded: &str, heads: &[&str]) -> Vec<Vec<String>> {
 }
 
 fn all_commands(folded: &str, heads: &[&str], inside: bool) -> Vec<Vec<String>> {
+    starters::start(folded.len());
     let mut out = Found {
         commands: Vec::new(),
         inside,
@@ -125,7 +127,7 @@ struct Found {
 
 fn walk(text: &str, heads: &[&str], depth: usize, out: &mut Found) {
     if depth > MAX_DEPTH {
-        return;
+        return starters::stop();
     }
     for words in commands(text) {
         read(&words, heads, depth, out);
@@ -137,7 +139,22 @@ fn is_head(word: &str, heads: &[&str]) -> bool {
     heads.contains(&b) || WRAPPERS.contains(&b) || SHELLS.contains(&b) || b == "eval"
 }
 
+/// What the package managers among `words`, which a wrapper starts, start themselves.
+fn read_managers(words: &[String], end: usize, heads: &[&str], depth: usize, out: &mut Found) {
+    for i in (0..end).filter(|i| !is_assignment(&words[*i])) {
+        if starters::spent() {
+            return;
+        }
+        for command in starters::started(command_base(&words[i]), &words[i + 1..]) {
+            read(&command, heads, depth + 1, out);
+        }
+    }
+}
+
 fn read(input: &[String], heads: &[&str], depth: usize, out: &mut Found) {
+    if depth > MAX_DEPTH {
+        return starters::stop();
+    }
     let mut words: Vec<String> = input.to_vec();
     for _ in 0..16 {
         // Assignments, and the reserved words a simple command may start
@@ -157,6 +174,9 @@ fn read(input: &[String], heads: &[&str], depth: usize, out: &mut Found) {
         };
         let head = command_base(first).to_string();
         let rest: Vec<String> = words[1..].to_vec();
+        for command in starters::started(&head, &rest) {
+            read(&command, heads, depth + 1, out);
+        }
         if heads.contains(&head.as_str()) {
             let mut c = vec![head.clone()];
             c.extend_from_slice(&rest);
@@ -217,14 +237,18 @@ fn read(input: &[String], heads: &[&str], depth: usize, out: &mut Found) {
         if !WRAPPERS.contains(&head.as_str()) {
             return;
         }
-        let Some(next) = rest
+        let next = rest
             .iter()
-            .position(|w| !is_assignment(w) && is_head(w, heads))
-        else {
+            .position(|w| !is_assignment(w) && is_head(w, heads));
+        // The word may be an option's value (`sudo -u bun rm x`), so what stands behind it
+        // is read in any case, and a manager's command beside that.
+        read_managers(&rest, next.unwrap_or(rest.len()), heads, depth, out);
+        let Some(next) = next else {
             return;
         };
         words = rest[next..].to_vec();
     }
+    starters::stop();
 }
 
 // --- Step 7b's two exceptions (E1-5, eval pass 1) ----------------------------
@@ -898,6 +922,7 @@ fn reads_its_input(program: &str, args: &[String]) -> bool {
 /// Permission: running downloaded code (`docs/permissions.md`), with the
 /// package-install check in `installs/`.
 pub fn stdin_program(folded: &str) -> Option<String> {
+    starters::start(folded.len());
     let plain = folded.replace('\\', "");
     for text in [folded, plain.as_str()] {
         if let Some(p) = stdin_walk(&text.replace('`', "\n"), 0, Feed::default()) {
@@ -911,6 +936,7 @@ pub fn stdin_program(folded: &str) -> Option<String> {
 /// is read by commands that take the outer command's input (W6C-R1).
 fn stdin_walk(text: &str, depth: usize, base: Feed) -> Option<String> {
     if depth > MAX_DEPTH {
+        starters::stop();
         return None;
     }
     for (words, feed) in fed_commands(text, base) {
@@ -951,7 +977,23 @@ fn xargs_tokens(args: &[String]) -> Vec<String> {
     out
 }
 
+/// [`stdin_read`] of what the package managers among the first `end` words of `all` start.
+fn stdin_managers(all: &[String], end: usize, feed: Feed, depth: usize) -> Option<String> {
+    let words = all.iter().enumerate().take(end);
+    words
+        .filter(|(_, w)| !is_assignment(w) && !starters::spent())
+        .find_map(|(i, w)| {
+            let commands = starters::started(command_base(w), &all[i + 1..]);
+            let mut commands = commands.iter();
+            commands.find_map(|c| stdin_read(c, feed, depth + 1))
+        })
+}
+
 fn stdin_read(input: &[String], feed: Feed, depth: usize) -> Option<String> {
+    if depth > MAX_DEPTH {
+        starters::stop();
+        return None;
+    }
     let mut words: Vec<String> = input.to_vec();
     // `Some(tokens)` behind xargs or parallel: the words it fills from its
     // input in the command it runs.
@@ -979,6 +1021,14 @@ fn stdin_read(input: &[String], feed: Feed, depth: usize) -> Option<String> {
         }
         if head == "eval" {
             return stdin_walk(&rest.join(" "), depth + 1, feed);
+        }
+        // Behind xargs or parallel the input fills the command instead.
+        let handed = Feed {
+            piped: feed.piped || xargs.is_some(),
+            ..feed
+        };
+        if let Some(p) = stdin_managers(&words, 1, handed, depth) {
+            return Some(p);
         }
         let program = SHELLS.contains(&head.as_str())
             || matches!(head.as_str(), "source" | ".")
@@ -1051,9 +1101,18 @@ fn stdin_read(input: &[String], feed: Feed, depth: usize) -> Option<String> {
                     || SHELLS.contains(&b)
                     || interpreter(b)
                     || matches!(b, "source" | "." | "eval"))
-        })?;
-        words = rest[next..].to_vec();
+        });
+        let handed = Feed {
+            piped: feed.piped || xargs.is_some(),
+            ..feed
+        };
+        let end = next.unwrap_or(rest.len());
+        if let Some(p) = stdin_managers(&rest, end, handed, depth) {
+            return Some(p);
+        }
+        words = rest[next?..].to_vec();
     }
+    starters::stop();
     None
 }
 
