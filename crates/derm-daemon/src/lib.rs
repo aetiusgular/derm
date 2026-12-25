@@ -35,6 +35,8 @@ pub mod platform;
 pub mod taint;
 // Step P (the base, 20 Nov 2026): `project/`, lane PE's.
 pub mod project;
+/// The tools behind `derm mcp`.
+pub mod tools;
 
 /// Where the daemon's socket lives, per OS (contract, section 1). The
 /// function only computes the path; it creates nothing. On Linux the folder

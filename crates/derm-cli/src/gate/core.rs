@@ -278,6 +278,14 @@ fn boundary_asks(call: &GateCall, env: &Env) -> bool {
 
 /// `decideCall`: the policy's answer for one call, with full access applied.
 pub fn decide_call(loaded: &LoadedPolicy, call: &GateCall, env: &Env) -> GateAnswer {
+    // A tool behind derm's own entry is judged by its own name.
+    if let Some((loaded, call)) = super::own_entry::named(loaded, call, env) {
+        return decide_named(&loaded, &call, env);
+    }
+    decide_named(loaded, call, env)
+}
+
+fn decide_named(loaded: &LoadedPolicy, call: &GateCall, env: &Env) -> GateAnswer {
     // Wave 6's seam (lane 6D, `gate/taint/`): taint may raise an answer,
     // never lower it; the base's stub returns it unchanged.
     // Fix pass 6 (note BE section 2.3): a call that stops derm's daemon

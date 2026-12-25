@@ -92,6 +92,8 @@ pub enum Runner {
     Host,
     /// A gateway that runs each server in its own container.
     Gateway { backend: String },
+    /// This derm: a relay to its daemon.
+    Derm,
 }
 
 impl Runner {
@@ -105,6 +107,7 @@ impl Runner {
             Runner::Gateway { backend } => {
                 format!("{backend} gateway (each server in its own container)")
             }
+            Runner::Derm => "derm mcp, a relay to derm's daemon that holds no sign-in".into(),
         }
     }
 }
@@ -121,6 +124,8 @@ pub enum Origin {
         backend: String,
         id: String,
     },
+    /// derm's own entry.
+    Derm,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

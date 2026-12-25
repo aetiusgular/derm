@@ -3,6 +3,7 @@
 //!
 //! ```text
 //! derm connect --list
+//! derm connect <harness> --tools [--replace]
 //! derm connect <harness> --from <entry.json> [--name N] [--replace] [--accept-host]
 //! derm connect <harness> --gateway docker --profile <id> [--url U [--bearer-env V]] [--check-profile]
 //! derm connect <harness> --gateway toolhive --workload <w> [--url U]
@@ -64,6 +65,7 @@ mod tests;
 
 use std::path::{Path, PathBuf};
 
+use derm_core::policy::ENTRY;
 use presets::{Env, Format, Preset};
 use render::Rendered;
 use spec::{Origin, Runner, ServerSpec};
@@ -132,6 +134,7 @@ pub fn main(args: &[String]) -> u8 {
 }
 
 const USAGE: &str = "usage: derm connect --list
+       derm connect <claude-code|codex|pi> --tools [--replace] [--write [--expect-sha256 H]]
        derm connect <harness> --from <entry.json> [--name N] [--replace] [--accept-host] [--write [--expect-sha256 H]]
        derm connect <harness> --gateway docker --profile <id> [--url U [--bearer-env VAR]] [--name N] [--check-profile] [--write ...]
        derm connect <harness> --gateway toolhive --workload <name> [--url U] [--name N]
@@ -149,6 +152,8 @@ Dry run unless --write. Writes user-level files only, after a terminal confirmat
 #[derive(Default, Debug)]
 struct Opts {
     harness: Option<String>,
+    /// derm's own entry ([`tools_spec`]).
+    tools: bool,
     from: Option<String>,
     gateway: Option<String>,
     profile: Option<String>,
@@ -189,6 +194,7 @@ fn parse(args: &[String]) -> Result<Opts, String> {
         let a = args[i].as_str();
         match a {
             "--list" => o.list = true,
+            "--tools" => o.tools = true,
             "--write" => o.write = true,
             "--replace" => o.replace = true,
             "--accept-host" => o.accept_host = true,
@@ -276,6 +282,26 @@ fn parse(args: &[String]) -> Result<Opts, String> {
     } else if o.hook.is_some() || o.node.is_some() {
         return Err("--hook and --node go with --gate".into());
     }
+    if o.tools {
+        let other = o.from.is_some()
+            || o.gateway.is_some()
+            || o.profile.is_some()
+            || o.workload.is_some()
+            || o.url.is_some()
+            || o.bearer_env.is_some()
+            || o.check_profile
+            || o.remove.is_some()
+            || o.allowlist
+            || o.check_names
+            || o.path
+            || o.name.is_some()
+            || o.gate
+            || o.ungate
+            || o.rules;
+        if other {
+            return Err("--tools takes the agent, --replace and --write only".into());
+        }
+    }
     if let Some(h) = &o.expect {
         if h.len() != 64
             || !h
@@ -331,7 +357,42 @@ fn origin_line(spec: &ServerSpec) -> String {
             version,
         } => format!("entry {file} ({registry_name} {version}, sha256 {sha256})"),
         Origin::Gateway { backend, id } => format!("{backend} gateway, {id}"),
+        Origin::Derm => "derm itself: every tool you add to derm".into(),
     }
+}
+
+/// The agents whose name for a tool behind derm's entry the gate reads
+/// (`gate/own_entry.rs`).
+const READ_BEHIND_THE_ENTRY: &[&str] = &["claude-code", "codex", "pi"];
+
+/// derm's one entry: this derm, as `derm mcp`, by its own path. The gate knows the entry
+/// by both.
+fn tools_spec(preset: &Preset) -> Result<ServerSpec, String> {
+    if !READ_BEHIND_THE_ENTRY.contains(&preset.id.as_str()) {
+        return Err(format!(
+            "--tools is for {} only: in {} derm's gate would not know which tool a call is for",
+            READ_BEHIND_THE_ENTRY.join(", "),
+            preset.name
+        ));
+    }
+    let spec = ServerSpec {
+        name: ENTRY.into(),
+        transport: spec::Transport::Stdio {
+            command: gate::self_path()?,
+            args: vec!["mcp".into()],
+        },
+        env: Vec::new(),
+        runner: Runner::Derm,
+        // Pi then loads a tool when it is looked for, and not every one at the start.
+        exposure: vec![("pi".into(), "deferred".into())],
+        origin: Origin::Derm,
+        notes: vec![format!(
+            "start {} with derm run: a chat that it did not start gets no tools",
+            preset.name
+        )],
+    };
+    spec::check(&spec)?;
+    Ok(spec)
 }
 
 fn spec_from(o: &Opts) -> Result<ServerSpec, String> {
@@ -381,7 +442,8 @@ fn spec_from(o: &Opts) -> Result<ServerSpec, String> {
         }
         (None, Some(other)) => Err(format!("unknown gateway `{other}` (docker or toolhive)")),
         (None, None) => Err(
-            "say what to connect: --from <entry.json> or --gateway docker --profile <id>".into(),
+            "say what to connect: --tools, --from <entry.json> or --gateway docker --profile <id>"
+                .into(),
         ),
     }
 }
@@ -643,8 +705,14 @@ fn connect(args: &[String], o: &Opts, preset: &Preset, ctx: &mut Ctx) -> Result<
             }
             None
         }
+        (None, _) if o.tools => Some(tools_spec(preset)?),
         (None, _) => Some(spec_from(o)?),
     };
+    if spec.as_ref().is_some_and(|s| s.name == ENTRY) && !o.tools {
+        return Err(format!(
+            "`{ENTRY}` is the name of derm's own entry (--tools); pick another with --name"
+        ));
+    }
     if let Some(name) = spec.as_ref().map(|s| &s.name) {
         if preset.reserved_names.contains(name) {
             return Err(format!(

@@ -26,6 +26,7 @@ mod enter;
 mod gate;
 mod hook;
 mod init;
+mod mcp;
 mod platform;
 // Step P (the base, 20 Nov 2026): `derm project`, lane PA's; wired into
 // `derm run` by P integration (request PA-6). Agent accounts are Linux
@@ -202,6 +203,8 @@ fn dispatch(args: &[String]) -> u8 {
         Some("hook") => hook::main(&args[1..]),
         Some("gate") => gate::main(&args[1..]),
         Some("enter") => enter::main(&args[1..]),
+        // derm's one entry in an agent's MCP servers, which the agent starts.
+        Some("mcp") => mcp::main(&args[1..]),
         // Run by derm's sbx kit inside its VM, and refused anywhere else.
         Some("kit") => vmkit::main(&args[1..]),
         // Wave 6 (the wave 6 base's stubs).
@@ -230,7 +233,7 @@ fn dispatch(args: &[String]) -> u8 {
             0
         }
         _ => {
-            eprintln!("usage: derm <connect|run|watch|status|cu|acp|doctor|setup|hook|gate|enter|kit|init|audit|secret|agents|project|signin|landlock|--version> ...");
+            eprintln!("usage: derm <connect|run|watch|status|cu|acp|doctor|setup|hook|gate|enter|kit|init|audit|secret|agents|project|signin|mcp|landlock|--version> ...");
             2
         }
     }

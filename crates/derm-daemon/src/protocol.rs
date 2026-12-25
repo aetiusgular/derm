@@ -123,6 +123,26 @@ pub enum Request {
     /// whether it joined another chat's card (S-C3).
     #[serde(rename = "signin.ask")]
     SigninAsk(SigninAsk),
+    /// The tools behind derm's own MCP entry (`crate::tools`), a page from the one
+    /// numbered `from` on, or none of them where `since` is still their version. Chat
+    /// scope.
+    #[serde(rename = "tools.list")]
+    ToolsList {
+        #[serde(default)]
+        from: usize,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        since: Option<String>,
+    },
+    /// One call of such a tool in the caller's chat, made once the daemon has checked it
+    /// again; `call` is the id the harness gave it. Chat scope.
+    #[serde(rename = "tools.call")]
+    ToolsCall {
+        name: String,
+        #[serde(default)]
+        arguments: serde_json::Value,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        call: Option<String>,
+    },
     /// Computer use's controls, which went with the fork's menu bar (lane
     /// K's request 3, integration w2): its status, stop one chat or every
     /// chat, take one app back from a chat. Needs the daemon scope.
