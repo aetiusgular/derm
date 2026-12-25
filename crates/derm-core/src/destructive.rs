@@ -28,6 +28,7 @@
 //! which can only add an ask.
 
 use crate::command::head_commands;
+use crate::here_doc;
 
 /// Programs whose every operand is written, removed or changed.
 const CHANGE: &[&str] = &[
@@ -420,7 +421,9 @@ fn write_targets(text: &str) -> Vec<String> {
 }
 
 fn redirects(text: &str, depth: usize) -> Option<String> {
-    for t in write_targets(text) {
+    let beside = here_doc::beside(text);
+    let beside = beside.iter().flat_map(|text| write_targets(text));
+    for t in write_targets(text).into_iter().chain(beside) {
         if let Some(c) = classify(&t) {
             return Some(reason(c.what, ">"));
         }

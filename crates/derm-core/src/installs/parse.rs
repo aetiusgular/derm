@@ -116,6 +116,18 @@ fn walk(text: &str, depth: usize, out: &mut Vec<Install>) {
     for words in commands(text) {
         read_command(&words, depth, out);
     }
+    for text in crate::here_doc::beside(text) {
+        let mut found = Vec::new();
+        for words in commands(&text) {
+            read_command(&words, depth, &mut found);
+        }
+        // Most of it was read above.
+        for install in found {
+            if !out.contains(&install) {
+                out.push(install);
+            }
+        }
+    }
 }
 
 // --- Words and commands ------------------------------------------------------

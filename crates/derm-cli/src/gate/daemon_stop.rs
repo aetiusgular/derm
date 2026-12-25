@@ -255,6 +255,8 @@ mod tests {
             "bash +O -c 'pkill derm-daemon'",
             "bash -O extglob -c 'pkill derm-daemon'",
             "bash -euo pipefail -c 'pkill derm-daemon'",
+            "cat > a <<'E'\nit's\nE\npkill derm-daemon",
+            "cat <<E\nit's $(bash -c 'pkill derm-daemon')\nE",
             "Stop-Process -Name derm-daemon -Force",
             "Get-Process derm-daemon | Stop-Process",
             "taskkill /IM derm-daemon.exe /F",

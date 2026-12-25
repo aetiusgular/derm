@@ -25,7 +25,7 @@ use derm_core::starters;
 use derm_tap::results::hosts;
 
 /// One simple command: its words, as the shell would pass them.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
 pub struct Cmd {
     pub words: Vec<String>,
 }
@@ -579,6 +579,29 @@ fn expand_text(text: &str, depth: usize, acc: &mut Acc) {
     if depth > MAX_DEPTH {
         return starters::stop();
     }
+    let before = (acc.outs.len(), acc.enc.len(), acc.out.len());
+    expand_one(text, depth, acc);
+    let beside = derm_core::here_doc::beside(text);
+    if beside.is_empty() {
+        return;
+    }
+    let mut more = Acc::default();
+    for text in beside {
+        expand_one(&text, depth, &mut more);
+    }
+    // Most of it was read above.
+    add_new(&mut acc.outs, before.0, more.outs);
+    add_new(&mut acc.enc, before.1, more.enc);
+    add_new(&mut acc.out, before.2, more.out);
+}
+
+/// Adds what is not among those of `to` from `from` on, which the same text gave.
+fn add_new<T: Clone + Eq + std::hash::Hash>(to: &mut Vec<T>, from: usize, more: Vec<T>) {
+    let mut there: std::collections::HashSet<T> = to[from..].iter().cloned().collect();
+    to.extend(more.into_iter().filter(|x| there.insert(x.clone())));
+}
+
+fn expand_one(text: &str, depth: usize, acc: &mut Acc) {
     let (cmds, o) = split(text);
     acc.outs.extend(o);
     for c in cmds {
@@ -1280,6 +1303,44 @@ mod tests {
         assert_eq!(s.writes, vec!["x.sh"]);
         assert_eq!(s.runs, vec!["x.sh"]);
         assert!(s.hosts.is_empty(), "{s:?}");
+    }
+
+    /// An odd quote in a document that stands in a string hid the commands behind it.
+    #[test]
+    fn what_stands_behind_a_here_document_is_read() {
+        for text in [
+            "git commit -m \"$(cat <<'EOF'\none \" more\nEOF\n)\"\nbash x.sh > y",
+            "cat <<EOF\nit's $(bash x.sh > y)\nEOF",
+            "cat > y <<'E'\nit's\nE\nbash <<'E'\nbash x.sh\nE",
+        ] {
+            let s = read(&fold(text));
+            assert_eq!((s.runs, s.writes), (vec!["x.sh".into()], vec!["y".into()]));
+        }
+    }
+
+    /// A string in a string is read by itself, and its work is its own length's: by the
+    /// processor time of this thread, the least of a few runs.
+    #[cfg(unix)]
+    #[test]
+    fn many_strings_with_a_here_document_take_their_length() {
+        let now = || {
+            let mut t: libc::timespec = unsafe { std::mem::zeroed() };
+            let done = unsafe { libc::clock_gettime(libc::CLOCK_THREAD_CPUTIME_ID, &mut t) };
+            assert_eq!(done, 0);
+            t.tv_sec as f64 + t.tv_nsec as f64 / 1e9
+        };
+        let spent = |n: usize| {
+            let text = "bash -c \"$(cat <<A\nit's\nA\n)\"\n".repeat(n);
+            let start = now();
+            read(&text);
+            now() - start
+        };
+        let (mut short, mut long) = (f64::MAX, f64::MAX);
+        let too_long = (0..4).all(|_| {
+            (short, long) = (short.min(spent(500)), long.min(spent(4_000)));
+            long > short * 24.0
+        });
+        assert!(!too_long, "{short:.4} s, then {long:.4} s");
     }
 
     #[test]

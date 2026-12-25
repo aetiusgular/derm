@@ -11,6 +11,7 @@
 //! allow rule widens only a call whose whole text is one plain simple command
 //! whose first words are the rule's, exactly.
 
+use crate::here_doc;
 use crate::installs::parse::commands;
 use crate::shell_options::{first_behind_c, given, scripts, Given};
 use crate::starters;
@@ -196,11 +197,22 @@ fn all_commands(folded: &str, heads: &[&str], inside: bool) -> Vec<Vec<String>> 
         commands: Vec::new(),
         inside,
     };
-    let plain = folded.replace('\\', "");
-    for text in [folded, plain.as_str()] {
-        walk(&text.replace('`', "\n"), heads, 0, &mut out);
+    for text in as_read(folded) {
+        walk_one(&text, heads, 0, &mut out);
     }
     out.commands
+}
+
+/// The text, and what is read beside it for its here-documents: each as written and with
+/// every backslash removed, a backtick a line's end.
+fn as_read(folded: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    for text in std::iter::once(folded.to_string()).chain(here_doc::beside(folded)) {
+        let text = text.replace('`', "\n");
+        let plain = text.replace('\\', "");
+        out.extend([text, plain]);
+    }
+    out
 }
 
 /// What [`walk`] found.
@@ -214,6 +226,13 @@ fn walk(text: &str, heads: &[&str], depth: usize, out: &mut Found) {
     if depth > MAX_DEPTH {
         return starters::stop();
     }
+    walk_one(text, heads, depth, out);
+    for text in here_doc::beside(text) {
+        walk_one(&text, heads, depth, out);
+    }
+}
+
+fn walk_one(text: &str, heads: &[&str], depth: usize, out: &mut Found) {
     for words in commands(text) {
         read(&words, heads, depth, out);
     }
@@ -1016,13 +1035,9 @@ fn reads_its_input(program: &str, args: &[String]) -> bool {
 /// package-install check in `installs/`.
 pub fn stdin_program(folded: &str) -> Option<String> {
     starters::start(folded.len());
-    let plain = folded.replace('\\', "");
-    for text in [folded, plain.as_str()] {
-        if let Some(p) = stdin_walk(&text.replace('`', "\n"), 0, Feed::default()) {
-            return Some(p);
-        }
-    }
-    None
+    as_read(folded)
+        .iter()
+        .find_map(|text| stdin_walk_one(text, 0, Feed::default()))
 }
 
 /// `base` is what feeds the whole text: a `-c`, `env -S` or `eval` string
@@ -1032,6 +1047,15 @@ fn stdin_walk(text: &str, depth: usize, base: Feed) -> Option<String> {
         starters::stop();
         return None;
     }
+    stdin_walk_one(text, depth, base).or_else(|| {
+        let beside = here_doc::beside(text);
+        beside
+            .iter()
+            .find_map(|text| stdin_walk_one(text, depth, base))
+    })
+}
+
+fn stdin_walk_one(text: &str, depth: usize, base: Feed) -> Option<String> {
     for (words, feed) in fed_commands(text, base) {
         if let Some(p) = stdin_read(&words, feed, depth) {
             return Some(p);

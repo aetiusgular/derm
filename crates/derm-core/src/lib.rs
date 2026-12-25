@@ -18,6 +18,7 @@ pub mod destructive;
 pub mod event;
 pub mod gate_off;
 pub mod harness;
+pub mod here_doc;
 // Wave 5 lane X's seam (the wave 5 base): `policy::evaluate` calls it.
 pub mod installs;
 // The B base, Revise 5 (contract C12, call C9 (a)): macOS's `kern.proc.pid`
