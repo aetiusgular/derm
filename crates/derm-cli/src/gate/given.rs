@@ -48,7 +48,16 @@ pub const GIVEN: &[&str] = &[
     "DERM_POLICY",
     "DERM_MEMORY_STATE",
     NO_POLICY,
+    STARTED_SETTINGS,
+    STARTED_IN,
 ];
+
+/// The folder of the agent's settings that `derm run` started it with, empty where the
+/// agent goes by its own default: what its hooks are told of it can be the project's.
+pub const STARTED_SETTINGS: &str = "DERM_STARTED_SETTINGS";
+
+/// The folder that `derm run` started the chat in.
+pub const STARTED_IN: &str = "DERM_STARTED_IN";
 
 /// `derm run` found no policy file of the person's, and an unanswered ask
 /// goes to the harness's own prompt (`policy::unanswered`): for a gate in a

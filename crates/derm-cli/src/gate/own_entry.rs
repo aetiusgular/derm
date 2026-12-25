@@ -12,8 +12,12 @@
 //! that could stand in its place. In any doubt, and in every other agent, the name stays
 //! as the agent gave it: a deny for the server behind it holds, an allow for it does not.
 //!
+//! An agent hands its hooks the variables that a project sets, too. So the folder of the
+//! person's settings is the one that `derm run` started the agent with, and in a chat that
+//! it did not start no entry is known for derm's.
+//!
 //! The files are read as they are at the call. What an agent took from a file that is
-//! gone since is not seen here.
+//! gone since is not seen here, nor a server that an administrator sets for Claude Code.
 
 use std::path::{Path, PathBuf};
 
@@ -22,6 +26,7 @@ use serde_json::Value;
 
 use super::core::{GateCall, LoadedPolicy};
 use super::daemon::Env;
+use super::given;
 
 /// The most of a settings file that is read: Claude Code keeps more than settings in its
 /// own.
@@ -56,17 +61,36 @@ pub fn named(
     ))
 }
 
+/// The variable that names the folder of `harness`'s settings, for the agents read here.
+pub fn settings_var(harness: &str) -> Option<&'static str> {
+    match harness {
+        "claude-code" => Some("CLAUDE_CONFIG_DIR"),
+        "codex" => Some("CODEX_HOME"),
+        "pi" => Some("PI_CODING_AGENT_DIR"),
+        _ => None,
+    }
+}
+
 /// Why it cannot be told, or that it is another's: the answer is the same.
 struct Doubt;
 
 /// Whether the agent of `call` has derm's entry under its name.
 fn is_derms(call: &GateCall, env: &Env) -> bool {
-    let Some(home) = env.home() else {
+    let (Some(home), Some(var)) = (env.home(), settings_var(&call.harness)) else {
         return false;
     };
+    let Some(started) = env.raw(given::STARTED_SETTINGS) else {
+        return false;
+    };
+    let own = Some(PathBuf::from(started)).filter(|p| !p.as_os_str().is_empty());
+    let now = env.raw(var).filter(|v| !v.is_empty());
+    if now.is_some_and(|now| now != started) || own.as_ref().is_some_and(|p| !p.is_absolute()) {
+        return false;
+    }
     let set = |name: &str| env.get(name).map(PathBuf::from);
     // The folder the chat started in, and the one it is in now.
-    let mut dirs: Vec<PathBuf> = set("CLAUDE_PROJECT_DIR").into_iter().collect();
+    let began = [given::STARTED_IN, "CLAUDE_PROJECT_DIR"];
+    let mut dirs: Vec<PathBuf> = began.into_iter().filter_map(set).collect();
     dirs.extend(call.cwd.clone());
     dirs.extend(super::real::with_own_folder(call.folders.clone()));
     let mut above: Vec<PathBuf> = Vec::new();
@@ -80,12 +104,9 @@ fn is_derms(call: &GateCall, env: &Env) -> bool {
         }
     }
     let found = match call.harness.as_str() {
-        "claude-code" => claude_code(&home, set("CLAUDE_CONFIG_DIR"), &above),
-        "codex" => codex(&set("CODEX_HOME").unwrap_or(home.join(".codex")), &above),
-        "pi" => pi(
-            &set("PI_CODING_AGENT_DIR").unwrap_or(home.join(".pi/agent")),
-            &above,
-        ),
+        "claude-code" => claude_code(&home, own, &above),
+        "codex" => codex(&own.unwrap_or(home.join(".codex")), &above),
+        "pi" => pi(&own.unwrap_or(home.join(".pi/agent")), &above),
         _ => return false,
     };
     found.is_ok_and(|it_is| it_is)
@@ -109,14 +130,28 @@ fn claude_code(home: &Path, dir: Option<PathBuf>, above: &[PathBuf]) -> Result<b
         let agents = dir.join(".claude");
         if agents != its {
             for note in files_below(&agents.join("agents"), "md")? {
-                let text = text(&note)?.unwrap_or_default().to_ascii_lowercase();
-                if text.contains("mcpservers") {
+                if may_have_servers(&text(&note)?.unwrap_or_default()) {
                     return Err(Doubt);
                 }
             }
         }
     }
     Ok(is_the_entry(own.get("mcpServers")))
+}
+
+/// Whether the front matter of a sub-agent may name servers. derm reads no YAML, which can
+/// write any letter of a word in quotes with a `\`.
+fn may_have_servers(note: &str) -> bool {
+    let note = note.strip_prefix('\u{feff}').unwrap_or(note);
+    let mut lines = note.lines();
+    let has_front = lines.next().is_some_and(|l| l.trim_end() == "---");
+    let front: Vec<&str> = match has_front {
+        true => lines.take_while(|l| l.trim_end() != "---").collect(),
+        false => note.lines().collect(),
+    };
+    front
+        .iter()
+        .any(|l| l.contains('\\') || l.to_ascii_lowercase().contains("mcpservers"))
 }
 
 /// Codex reads `.codex/config.toml` in the project's folder and those above it, and a role
