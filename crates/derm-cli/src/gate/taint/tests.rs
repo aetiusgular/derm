@@ -544,7 +544,8 @@ mod daemon_tier {
 
     fn serve(name: &str) -> Served {
         use std::os::unix::fs::PermissionsExt;
-        let dir = PathBuf::from(format!("/tmp/dtd-{name}-{}", std::process::id()));
+        let dir =
+            crate::gate::fake_daemon::tmp::dir().join(format!("dtd-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).unwrap();

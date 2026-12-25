@@ -23,6 +23,9 @@ use std::sync::{Arc, Mutex};
 
 use serde_json::{json, Value};
 
+#[path = "tmp.rs"]
+pub mod tmp;
+
 pub const DAEMON_TOKEN: &str = "1111111111111111111111111111111111111111111111111111111111111111";
 pub const CHAT_TOKEN: &str = "2222222222222222222222222222222222222222222222222222222222222222";
 
@@ -74,9 +77,7 @@ impl FakeDaemon {
     /// Starts one under `root` (a short folder: a socket path holds at most
     /// about 104 bytes).
     pub fn start(approve: Approve, root: Option<&Path>) -> FakeDaemon {
-        let root = root
-            .map(Path::to_path_buf)
-            .unwrap_or_else(|| PathBuf::from("/tmp"));
+        let root = root.map(Path::to_path_buf).unwrap_or_else(tmp::dir);
         let dir = root.join(format!(
             "tkd-{}-{}",
             std::process::id(),

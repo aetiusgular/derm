@@ -8,6 +8,8 @@
 
 #[path = "../support/exec.rs"]
 mod exec;
+#[path = "../support/tmp.rs"]
+mod tmp;
 
 mod claude_code;
 mod codex;
@@ -48,7 +50,7 @@ impl Case {
     /// gives `call` to derm's gate where it has one.
     fn new(name: &str, agent: &'static str, program: &str, text: &str, call: &str) -> Case {
         // As derm shows it: on macOS `/tmp` is a link.
-        let tmp = std::fs::canonicalize("/tmp").unwrap();
+        let tmp = std::fs::canonicalize(tmp::dir()).unwrap();
         let root = tmp.join(format!("derm-files-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         let c = Case { root, agent };

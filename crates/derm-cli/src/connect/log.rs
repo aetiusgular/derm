@@ -244,11 +244,10 @@ mod tests {
 
     #[cfg(unix)]
     fn sock_scratch() -> (std::path::PathBuf, Gone) {
-        let base = if Path::new("/tmp").is_dir() {
-            std::path::PathBuf::from("/tmp")
-        } else {
-            std::env::temp_dir()
-        };
+        let mut base = crate::gate::fake_daemon::tmp::dir();
+        if !base.is_dir() {
+            base = std::env::temp_dir();
+        }
         let d = base.join(format!(
             "dl-{}-{}",
             std::process::id(),

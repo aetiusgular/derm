@@ -11,6 +11,8 @@
 
 #[path = "support/exec.rs"]
 mod exec;
+#[path = "support/tmp.rs"]
+mod tmp;
 
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
@@ -72,7 +74,7 @@ fn quoted(words: &[String]) -> String {
 impl Chat {
     fn new(name: &str) -> Chat {
         // Short: the daemon's socket is beneath it, and macOS takes 103 bytes.
-        let root = PathBuf::from(format!("/tmp/dg-{name}-{}", std::process::id()));
+        let root = tmp::dir().join(format!("dg-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         let c = Chat { root };
         private(

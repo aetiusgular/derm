@@ -15,7 +15,7 @@ use std::io::{Read, Write};
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::process::CommandExt;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
@@ -26,6 +26,8 @@ use serde_json::Value;
 // Stand-ins written from a child (rules case 154).
 #[path = "support/exec.rs"]
 mod exec;
+#[path = "support/tmp.rs"]
+mod tmp;
 
 const DERM: &str = env!("CARGO_BIN_EXE_derm");
 const TOKEN: &str = "abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789";
@@ -71,7 +73,7 @@ struct Ended {
 impl Case {
     fn new(name: &str) -> Case {
         // A socket's path holds about 104 bytes.
-        let root = Path::new("/tmp").join(format!("derm-shims-{name}-{}", std::process::id()));
+        let root = tmp::dir().join(format!("derm-shims-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         for d in ["home", "agents", "proj"] {
             std::fs::create_dir_all(root.join(d)).unwrap();
