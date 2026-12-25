@@ -111,8 +111,9 @@ struct Offered {
 /// The list as last read.
 #[derive(Clone, Default)]
 struct List {
-    /// The sources it was read from, by name and [`Source::changed`].
-    of: Vec<(String, u64)>,
+    /// The sources it was read from, by the number of [`State::set`] that gave them and
+    /// each by its name and [`Source::changed`].
+    of: (u64, Vec<(String, u64)>),
     tools: Vec<(String, Offered)>,
     /// Of what is in it, so a daemon that starts again gives the same.
     version: String,
@@ -136,7 +137,8 @@ struct Decisions {
 /// The daemon's tools.
 #[derive(Default)]
 pub struct State {
-    sources: RwLock<Vec<Arc<dyn Source>>>,
+    /// With how often they were set: another source of the same name is another one.
+    sources: RwLock<(u64, Vec<Arc<dyn Source>>)>,
     /// The servers that the person signed in to, whose tools stand behind `sources`.
     remotes: OnceLock<remote::Remotes>,
     list: Mutex<Option<Arc<List>>>,
@@ -193,7 +195,8 @@ impl State {
                 left_out.push(name.to_string());
             }
         }
-        *self.sources.write().unwrap_or_else(|e| e.into_inner()) = kept;
+        let mut all = self.sources.write().unwrap_or_else(|e| e.into_inner());
+        *all = (all.0 + 1, kept);
         left_out
     }
 
@@ -229,20 +232,16 @@ impl State {
     /// The tools as they are now. A server that gives no list has none.
     fn now(&self) -> Arc<List> {
         let sources = self.sources.read().unwrap_or_else(|e| e.into_inner());
-        let mut sources = sources.clone();
-        for source in self
-            .remotes
-            .get()
-            .map(remote::Remotes::sources)
-            .unwrap_or_default()
-        {
+        let (set, mut sources) = sources.clone();
+        let remotes = self.remotes.get().map(remote::Remotes::sources);
+        for source in remotes.unwrap_or_default() {
             if !sources.iter().any(|s| s.server() == source.server()) {
                 sources.push(source);
             }
         }
         // Read before the lists: a change while they are read is then read again.
         let of = |s: &Arc<dyn Source>| (s.server().to_string(), s.changed());
-        let of: Vec<(String, u64)> = sources.iter().map(of).collect();
+        let of = (set, sources.iter().map(of).collect());
         if let Some(list) = held(&self.list).as_ref().filter(|l| l.of == of) {
             return list.clone();
         }

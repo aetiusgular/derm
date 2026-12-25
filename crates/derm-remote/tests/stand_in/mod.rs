@@ -25,6 +25,8 @@ pub struct Like {
     pub unwell: bool,
     /// Where it says that a sign-in is given, if not at its own address.
     pub token_at: Option<&'static str>,
+    /// The tool server is out of order.
+    pub away: bool,
     /// How long a renewal takes, in milliseconds.
     pub renews_in: u64,
     /// The tools answer with nothing.
@@ -41,6 +43,7 @@ impl Default for Like {
             lasts: 3600,
             unwell: false,
             token_at: None,
+            away: false,
             renews_in: 0,
             says_nothing: false,
         }
@@ -225,6 +228,9 @@ fn note(seen: &Mutex<Seen>, r: &Request, more: &str) {
 }
 
 fn tool_server(base: &str, signin: &str, like: &Like, seen: &Mutex<Seen>, r: Request) -> Reply {
+    if like.away {
+        return Reply(503, vec![], "secret words of the server".into());
+    }
     if r.path == "/.well-known/oauth-protected-resource/mcp" {
         note(seen, &r, "");
         let resource = format!("{base}/mcp");

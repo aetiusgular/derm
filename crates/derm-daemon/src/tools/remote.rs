@@ -37,6 +37,19 @@ struct Later {
     waits: Duration,
 }
 
+impl Later {
+    /// After an attempt that ended like `how`. A sign-in at its end is not tried again.
+    fn after<T>(&mut self, how: &Result<T, Fault>) {
+        match how {
+            Err(e) if !e.sign_in_again => {
+                self.waits = (self.waits * 2).clamp(AGAIN, AGAIN_MOST);
+                self.at = Some(Instant::now() + self.waits);
+            }
+            _ => *self = Later::default(),
+        }
+    }
+}
+
 /// One server with a sign-in.
 struct One {
     server: Server,
@@ -125,15 +138,7 @@ impl Source for One {
     fn list(&self) -> Result<Vec<Value>, String> {
         self.rt.block_on(async {
             let listed = async { self.connected().await?.tools().await }.await;
-            let mut later = held(&self.later);
-            match &listed {
-                Err(e) if !e.sign_in_again => {
-                    later.waits = (later.waits * 2).clamp(AGAIN, AGAIN_MOST);
-                    later.at = Some(Instant::now() + later.waits);
-                }
-                _ => *later = Later::default(),
-            }
-            drop(later);
+            held(&self.later).after(&listed);
             self.went(listed).await
         })
     }

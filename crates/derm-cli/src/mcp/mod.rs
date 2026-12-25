@@ -18,7 +18,7 @@ use std::time::Duration;
 
 use serde_json::{json, Map, Value};
 
-use crate::gate::daemon::{self, Opts};
+use crate::gate::daemon::{self, Env, Opts};
 
 pub const USAGE: &str = "usage: derm mcp
 
@@ -29,8 +29,9 @@ pub const USAGE: &str = "usage: derm mcp
 const PROTOCOLS: &[&str] = &["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"];
 /// The longest line taken from the agent.
 const MAX_LINE: u64 = 1024 * 1024;
-/// Calls made at once; one more is answered busy.
+/// Calls made at once; one more is answered busy. Lists have places of their own.
 const MAX_CALLS: usize = 16;
+const MAX_LISTS: usize = 4;
 /// The most pages of tools that are read.
 const MAX_PAGES: usize = 64;
 /// How often the daemon is asked whether its tools changed.
@@ -65,10 +66,14 @@ pub fn main(args: &[String]) -> u8 {
     0
 }
 
-/// The daemon of the chat this runs in, looked for each time: it may start later.
+/// The daemon of the chat this runs in. The chat is looked for, which reads every program
+/// above this one, until the daemon has answered, and again once it does not: both may
+/// start later.
 fn asker() -> Ask {
-    Arc::new(|request, wait| {
-        let env = crate::gate::given::for_hook();
+    let chat: Mutex<Option<Env>> = Mutex::default();
+    Arc::new(move |request, wait| {
+        let known = held(&chat).clone();
+        let env = known.unwrap_or_else(crate::gate::given::for_hook);
         let cwd = std::env::current_dir().unwrap_or_default();
         let o = Opts {
             env: &env,
@@ -76,7 +81,9 @@ fn asker() -> Ask {
             reply_timeout: wait,
             cwd: &cwd,
         };
-        let replies = daemon::exchange(std::slice::from_ref(request), &o).map_err(No::Away)?;
+        let replies = daemon::exchange(std::slice::from_ref(request), &o);
+        *held(&chat) = replies.is_ok().then(|| env.clone());
+        let replies = replies.map_err(No::Away)?;
         let reply = replies.first().cloned().unwrap_or(Value::Null);
         if reply.get("ok") == Some(&Value::Bool(true)) {
             return Ok(reply.get("result").cloned().unwrap_or(Value::Null));
@@ -120,7 +127,7 @@ pub fn serve(input: impl BufRead, output: Box<dyn Write + Send>, ask: Ask, every
     let out: Out = Arc::new(Mutex::new(output));
     let told = Arc::new(Mutex::new(Told::default()));
     let over = Arc::new(AtomicBool::new(false));
-    let busy = Arc::new(AtomicUsize::new(0));
+    let (calls, lists) = (Arc::<AtomicUsize>::default(), Arc::<AtomicUsize>::default());
     let watch = {
         let (out, told, over, ask) = (out.clone(), told.clone(), over.clone(), ask.clone());
         move || watch(&out, &told, &over, &ask, every)
@@ -163,22 +170,27 @@ pub fn serve(input: impl BufRead, output: Box<dyn Write + Send>, ask: Ask, every
             "resources/list" => send(&out, &result(id, json!({"resources": []}))),
             "prompts/list" => send(&out, &result(id, json!({"prompts": []}))),
             "tools/list" | "tools/call" => {
-                let (id, method) = (id.clone(), method.to_string());
-                if busy.fetch_add(1, Ordering::SeqCst) >= MAX_CALLS {
+                let (id, lists_them) = (id.clone(), method == "tools/list");
+                let (busy, most) = match lists_them {
+                    true => (&lists, MAX_LISTS),
+                    false => (&calls, MAX_CALLS),
+                };
+                let no = |why: &str| match lists_them {
+                    true => error(&id, -32000, why),
+                    false => failed(&id, why),
+                };
+                if busy.fetch_add(1, Ordering::SeqCst) >= most {
                     busy.fetch_sub(1, Ordering::SeqCst);
-                    send(
-                        &out,
-                        &failed(&id, "derm is busy with other calls; try again"),
-                    );
+                    send(&out, &no("derm is busy with others; try again"));
                     continue;
                 }
                 let work = {
                     let (out, told, ask) = (out.clone(), told.clone(), ask.clone());
                     let (id, busy) = (id.clone(), busy.clone());
                     move || {
-                        let reply = match method.as_str() {
-                            "tools/list" => result(&id, list(&ask, &told)),
-                            _ => call(&ask, &id, &params),
+                        let reply = match lists_them {
+                            true => result(&id, list(&ask, &told)),
+                            false => call(&ask, &id, &params),
                         };
                         // The place is free before the agent can ask again.
                         busy.fetch_sub(1, Ordering::SeqCst);
@@ -188,10 +200,7 @@ pub fn serve(input: impl BufRead, output: Box<dyn Write + Send>, ask: Ask, every
                 let started = std::thread::Builder::new().name("derm-mcp-call".into());
                 if started.spawn(work).is_err() {
                     busy.fetch_sub(1, Ordering::SeqCst);
-                    send(
-                        &out,
-                        &failed(&id, "derm could not start the call; try again"),
-                    );
+                    send(&out, &no("derm could not start it; try again"));
                 }
             }
             _ => send(&out, &error(id, -32601, "Method not found")),

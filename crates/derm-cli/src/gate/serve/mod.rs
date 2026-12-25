@@ -489,6 +489,13 @@ fn wants_record(r: &Value) -> Result<bool, String> {
     }
 }
 
+/// Whether the co-process posts its answer on `call` to the daemon before it gives it,
+/// whatever record the plugin keeps: in an agent account's chat, and for a tool behind
+/// derm's own entry, which the daemon runs only then (`derm_daemon::tools`).
+fn posts_itself(call: &GateCall) -> bool {
+    daemon::account_chat() || derm_core::policy::behind_the_entry(&call.tool).is_some()
+}
+
 fn op_decide(ctx: &Ctx, id: &Value, r: &Value) -> Value {
     let (call, record) = match (call_of(ctx, r), wants_record(r)) {
         (Ok(c), Ok(rec)) => (c, rec),
@@ -508,7 +515,7 @@ fn op_decide(ctx: &Ctx, id: &Value, r: &Value) -> Value {
         call.tool = omp_tool_name(&call.tool, &policy.servers);
     }
     let mut answer = gate::decide_call(&LoadedPolicy { policy, problem }, &call, &ctx.env);
-    let recorded = !record && daemon::account_chat();
+    let recorded = !record && posts_itself(&call);
     if answer.action != Action::Ask {
         let lost = if record || recorded {
             post_outcome(ctx, &call, &answer, answer.action, None, true, false).1
@@ -755,7 +762,7 @@ fn op_approve(ctx: &Ctx, id: &Value, r: &Value) -> Value {
     };
     // In an account chat the gate's own record, whatever the plugin keeps:
     // the outcome, or the ask before the host's own prompt shows.
-    let recorded = !record && daemon::account_chat();
+    let recorded = !record && posts_itself(&call);
     if recorded {
         let extra = Extra {
             label: None,

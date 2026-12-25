@@ -305,6 +305,20 @@ fn a_removed_or_unknown_tool_is_refused() {
     assert!(held(&exa.calls).is_empty());
 }
 
+/// A server that is taken out and added again at once is another source, with another
+/// address or sign-in, though nothing else tells the two apart.
+#[test]
+fn a_server_that_is_added_again_is_the_new_one() {
+    let (old, new) = (Stand::new("exa", &["t"]), Stand::new("exa", &["t"]));
+    let rig = Rig::new(&[&old], all());
+    assert_eq!(rig.names(), ["exa__t"]);
+    assert!(rig.state.set(vec![new.clone()]).is_empty());
+    rig.gate("exa/t", None, "allow");
+    assert!(rig.call("exa__t", None).is_ok());
+    assert!(held(&old.calls).is_empty());
+    assert_eq!(held(&new.calls).len(), 1);
+}
+
 #[test]
 fn a_result_that_is_none_is_said() {
     let exa = Stand::new("exa", &["t"]);

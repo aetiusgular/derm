@@ -248,3 +248,29 @@ fn a_refused_renewal_says_what_to_do_and_a_new_sign_in_mends_it() {
     assert_eq!(rig.state("exa"), "signed in");
     assert_eq!(rig.call(&chat, "exa__read_a")["ok"], true);
 }
+
+#[test]
+fn a_server_that_is_away_when_the_daemon_starts_is_asked_again() {
+    let (exa, granola) = (Pair::start(Like::default()), Pair::start(Like::default()));
+    let rig = Rig::new("away", &exa, &granola);
+    assert_eq!(rig.sign_in("exa", &exa)["ok"], true);
+    exa.like.lock().unwrap().away = true;
+    let next = derm_daemon::tools::State::default();
+    next.remotes(remotes(&rig.root, &exa, &granola));
+    let tools = || {
+        let list = next.list(0, None).result.unwrap();
+        list["tools"].as_array().unwrap().len()
+    };
+    assert_eq!(tools(), 0);
+    let state = next.manage(derm_daemon::tools::Manage::Added).result;
+    let state = state.unwrap()["tools"][0]["state"].to_string();
+    assert!(
+        !state.contains("signed in") && !state.contains("words"),
+        "{state}"
+    );
+    exa.like.lock().unwrap().away = false;
+    // Not at once, so that a server in trouble is not asked by every chat all the time.
+    assert_eq!(tools(), 0);
+    std::thread::sleep(Duration::from_millis(5200));
+    assert_eq!(tools(), 3);
+}

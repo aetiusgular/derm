@@ -261,6 +261,19 @@ fn past_the_most_calls_at_once_it_says_busy() {
     assert_eq!(rig.names(99), ["exa__slow"]);
 }
 
+/// The calls under way keep no list from the agent, which would then have no tools.
+#[test]
+fn a_list_comes_while_all_places_for_calls_are_taken() {
+    let rig = Rig::new(&["exa__slow"]);
+    for id in 100..100 + MAX_CALLS {
+        rig.write(
+            &json!({"jsonrpc": "2.0", "id": id, "method": "tools/call", "params": {"name": "exa__slow"}})
+                .to_string(),
+        );
+    }
+    assert_eq!(rig.names(1), ["exa__slow"]);
+}
+
 #[test]
 fn a_bad_line_ends_nothing() {
     let rig = Rig::new(&["exa__a"]);

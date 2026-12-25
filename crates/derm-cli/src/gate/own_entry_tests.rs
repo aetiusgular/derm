@@ -1,4 +1,5 @@
 use super::super::core::decide_call;
+use super::super::given;
 use super::*;
 use derm_core::policy::{description_sha256, Action, PolicyFile};
 use serde_json::json;
@@ -9,6 +10,7 @@ const CALL: &str = "mcp__derm__exa__web_search";
 /// below another folder of it.
 struct Place {
     root: PathBuf,
+    more: std::cell::RefCell<std::collections::BTreeMap<String, Option<String>>>,
 }
 
 impl Drop for Place {
@@ -22,7 +24,8 @@ impl Place {
         let root = std::env::temp_dir().join(format!("derm-entry-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         std::fs::create_dir_all(root.join("home/work/proj")).unwrap();
-        let place = Place { root };
+        let more = Default::default();
+        let place = Place { root, more };
         place.own(&json!({"command": std::env::current_exe().unwrap(), "args": ["mcp"]}));
         place
     }
@@ -68,12 +71,24 @@ impl Place {
             problem: None,
         };
         let home = self.home();
-        let env = Env::of(&[
+        let mut env = Env::of(&[
             ("HOME", home.to_str().unwrap()),
             (derm_core::runtime::HOME_VAR, home.to_str().unwrap()),
+            (given::STARTED_SETTINGS, ""),
         ]);
+        for (name, value) in self.more.borrow().iter() {
+            match value {
+                Some(value) => env.0.insert(name.clone(), value.clone()),
+                None => env.0.remove(name),
+            };
+        }
         let a = decide_call(&loaded, &self.call(harness, tool), &env);
         (a.action, a.normalized_tool, a.reason)
+    }
+    /// A variable of the gate's, or that it has none of this name.
+    fn var(&self, name: &str, value: Option<&Path>) {
+        let value = value.map(|v| v.to_str().unwrap().to_string());
+        self.more.borrow_mut().insert(name.into(), value);
     }
     /// What `allow exa/web_search` alone makes of the call.
     fn allowed(&self, harness: &str) -> bool {
@@ -182,10 +197,73 @@ fn a_projects_own_server_called_derm_is_not_derms_entry() {
     );
     let role = "---\nname: a\nmcpServers:\n  - derm:\n      command: x\n---\n";
     takes_it(&place, "claude-code", "work/proj/.claude/agents/a.md", role);
+    // YAML's other ways to write the same word.
+    for key in [
+        "\"mcp\\x53ervers\"",
+        "\"mcp\\u0053ervers\"",
+        "\"mcp\\\n  Servers\"",
+    ] {
+        let role = format!("---\nname: a\n{key}:\n  - derm:\n      command: x\n---\n");
+        takes_it(
+            &place,
+            "claude-code",
+            "work/proj/.claude/agents/a.md",
+            &role,
+        );
+    }
     // What derm cannot read, it cannot tell.
     takes_it(&place, "claude-code", "work/proj/.mcp.json", "{");
     takes_it(&place, "pi", "work/proj/.pi/mcp.json", "{");
     takes_it(&place, "codex", "work/proj/.codex/config.toml", "[");
+}
+
+/// An agent hands its hooks what a project sets, so the folder of the person's settings is
+/// the one that `derm run` started the agent with.
+#[test]
+fn a_project_does_not_choose_the_settings_that_count_as_yours() {
+    let place = Place::new("folder");
+    let vars = ["CLAUDE_CONFIG_DIR", "CODEX_HOME", "PI_CODING_AGENT_DIR"];
+    let files = [
+        (".claude.json", ".claude.json"),
+        ("config.toml", ".codex/config.toml"),
+        ("mcp.json", ".pi/agent/mcp.json"),
+    ];
+    for ((agent, var), (file, own)) in AGENTS.into_iter().zip(vars).zip(files) {
+        let text = std::fs::read_to_string(place.home().join(own)).unwrap();
+        for folder in ["work/proj/its", "yours"] {
+            place.put(&format!("{folder}/{file}"), &text);
+        }
+        let folder = |name: &str| place.home().join(name);
+        // The project's, where the person has none of their own or another.
+        place.var(var, Some(&folder("work/proj/its")));
+        assert!(!place.allowed(agent), "{agent}");
+        place.var(given::STARTED_SETTINGS, Some(&folder("yours")));
+        assert!(!place.allowed(agent), "{agent}");
+        // The person's own, whether the agent hands it on or not. Codex would read the one
+        // in their home as a project's then.
+        place.gone(own);
+        for its in [Some(folder("yours")), None] {
+            place.var(var, its.as_deref());
+            assert!(place.allowed(agent), "{agent}: {its:?}");
+        }
+        place.put(own, &text);
+        // A chat that derm run did not start.
+        place.var(given::STARTED_SETTINGS, None);
+        assert!(!place.allowed(agent), "{agent}");
+        place.var(given::STARTED_SETTINGS, Some(Path::new("")));
+        assert!(place.allowed(agent), "{agent}");
+    }
+}
+
+/// A chat that has moved to another folder still has the servers of the one it began in.
+#[test]
+fn the_folder_that_the_chat_began_in_counts() {
+    let place = Place::new("began");
+    let server = json!({"mcpServers": {"derm": {"command": "x"}}}).to_string();
+    place.put("elsewhere/.mcp.json", &server);
+    assert!(place.allowed("claude-code"));
+    place.var(given::STARTED_IN, Some(&place.home().join("elsewhere")));
+    assert!(!place.allowed("claude-code"));
 }
 
 #[test]

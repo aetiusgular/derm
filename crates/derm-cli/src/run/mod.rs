@@ -2702,12 +2702,26 @@ fn run_io(argv: &[String], env: &RunEnv, filter: Option<StdioFilter>) -> Result<
     // What this chat's gate takes from `derm run` (`gate::given`). In derm's
     // VM the host's files do not exist.
     if a.boundary != Boundary::Sbx {
+        // What the agent starts with, before a project can have a say.
+        let settings = crate::gate::own_entry::settings_var(a.harness.id).map(|var| {
+            let set = p.env_set.iter().rev().find(|(k, _)| k == var);
+            let set = set.map(|(_, v)| v.clone());
+            set.or_else(|| std::env::var(var).ok()).unwrap_or_default()
+        });
+        let started_in = std::env::current_dir().ok();
+        let started_in = started_in.as_deref().and_then(Path::to_str);
         let given = p
             .env_set
             .iter()
             .map(|(k, v)| (k.as_str(), v.as_str()))
             .chain(named_policy.as_deref().map(|p| ("DERM_POLICY", p)))
-            .chain(no_policy.then_some((crate::gate::given::NO_POLICY, "1")));
+            .chain(no_policy.then_some((crate::gate::given::NO_POLICY, "1")))
+            .chain(
+                settings
+                    .iter()
+                    .map(|s| (crate::gate::given::STARTED_SETTINGS, s.as_str())),
+            )
+            .chain(started_in.map(|d| (crate::gate::given::STARTED_IN, d)));
         let chat_file = crate::gate::given::ChatFile::mine(&chat, given)
             .ok_or((1, "this process's start time cannot be read".to_string()))?;
         let file = crate::gate::given::write_chat(Path::new(&home), &chat_file)
