@@ -4,11 +4,15 @@
 //! A server is one of the person's tools for as long as there is a sign-in to it; nothing
 //! else says which they are. Only this process reads or writes a sign-in (`derm-remote`),
 //! and none leaves it: `derm tools` gets the page for the browser, a name and a state.
+//!
+//! **One slow server holds up no other.** Each server's list is read in the background, at
+//! the daemon's start, when the server says that it changed and after a fault. A chat gets
+//! what is there; only for the first moments of a daemon does it wait for a list.
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::sync::{Arc, Mutex, Weak};
+use std::time::Duration;
 
 use derm_remote::{identity, sign_in, sign_out, there_is, Fault, Keep, Remote, Server};
 use serde_json::{json, Value};
@@ -20,6 +24,10 @@ use super::{held, Source};
 const IN_THE_BROWSER: Duration = Duration::from_secs(5 * 60);
 /// How long the page for the browser may take to be known.
 const PAGE_LIMIT: Duration = Duration::from_secs(90);
+/// How long after the daemon's start, or after a sign-in, a first list is waited for.
+const FIRST_LIST: Duration = Duration::from_secs(5);
+/// The least time between two lists of one server.
+const GAP: Duration = Duration::from_secs(1);
 /// How soon a server that gave no list is asked again, at first and at most.
 const AGAIN: Duration = Duration::from_secs(5);
 const AGAIN_MOST: Duration = Duration::from_secs(5 * 60);
@@ -30,49 +38,95 @@ fn another() -> u64 {
     N.fetch_add(1, Ordering::SeqCst)
 }
 
-/// When a list is asked for again.
-#[derive(Default)]
-struct Later {
-    at: Option<Instant>,
-    waits: Duration,
-}
-
-impl Later {
-    /// After an attempt that ended like `how`. A sign-in at its end is not tried again.
-    fn after<T>(&mut self, how: &Result<T, Fault>) {
-        match how {
-            Err(e) if !e.sign_in_again => {
-                self.waits = (self.waits * 2).clamp(AGAIN, AGAIN_MOST);
-                self.at = Some(Instant::now() + self.waits);
-            }
-            _ => *self = Later::default(),
-        }
-    }
-}
-
 /// One server with a sign-in.
 struct One {
     server: Server,
     keep: Arc<dyn Keep>,
     rt: tokio::runtime::Handle,
     remote: tokio::sync::Mutex<Option<Arc<Remote>>>,
-    changed: Arc<AtomicU64>,
-    later: Mutex<Later>,
+    /// The tools as last read, `None` before the first time.
+    tools: Mutex<Option<Vec<Value>>>,
+    /// Another one with each list in `tools`.
+    changed: AtomicU64,
+    /// How often the list was asked for to the end, whatever came of it.
+    tried: tokio::sync::watch::Sender<u64>,
+    /// The list is to be read again.
+    again: Arc<tokio::sync::Notify>,
+    began: tokio::time::Instant,
     /// Why it does not work now, where it does not.
     trouble: Mutex<Option<Fault>>,
 }
 
 impl One {
-    fn new(server: Server, keep: Arc<dyn Keep>, rt: tokio::runtime::Handle) -> One {
-        One {
+    /// Starts to read its list, for as long as somebody holds the result.
+    fn start(server: Server, keep: Arc<dyn Keep>, rt: &tokio::runtime::Handle) -> Arc<One> {
+        let one = Arc::new(One {
             server,
             keep,
-            rt,
+            rt: rt.clone(),
             remote: tokio::sync::Mutex::default(),
-            changed: Arc::new(AtomicU64::new(another())),
-            later: Mutex::default(),
+            tools: Mutex::default(),
+            changed: AtomicU64::new(another()),
+            tried: tokio::sync::watch::Sender::new(0),
+            again: Arc::default(),
+            began: tokio::time::Instant::now(),
             trouble: Mutex::default(),
+        });
+        rt.spawn(One::reads(Arc::downgrade(&one), one.again.clone()));
+        one
+    }
+
+    /// Reads the list, and again when it is told to or, after a fault, some time later.
+    async fn reads(one: Weak<One>, again: Arc<tokio::sync::Notify>) {
+        let mut waits = Duration::ZERO;
+        loop {
+            let Some(its) = one.upgrade() else {
+                return;
+            };
+            let listed = async { its.connected().await?.tools().await }.await;
+            waits = match &listed {
+                // One at its end is of no use before the person signs in again.
+                Err(e) if !e.sign_in_again => (waits * 2).clamp(AGAIN, AGAIN_MOST),
+                _ => Duration::ZERO,
+            };
+            if let Err(e) = &listed {
+                eprintln!("derm-daemon: no list of {}'s tools: {e}", its.server.name());
+            }
+            if let Ok(tools) = its.went(listed).await {
+                *held(&its.tools) = Some(tools);
+                its.changed.store(another(), Ordering::SeqCst);
+            }
+            its.tried.send_modify(|n| *n += 1);
+            drop(its);
+            // Looks now and then whether anybody still holds it.
+            let until = tokio::time::Instant::now() + waits;
+            loop {
+                let due = !waits.is_zero() && until <= tokio::time::Instant::now();
+                if due || one.strong_count() == 0 {
+                    break;
+                }
+                let most = tokio::time::Instant::now() + AGAIN;
+                let next = if waits.is_zero() {
+                    most
+                } else {
+                    until.min(most)
+                };
+                if tokio::time::timeout_at(next, again.notified())
+                    .await
+                    .is_ok()
+                {
+                    // A server that says so all the time is not asked all the time.
+                    tokio::time::sleep(GAP).await;
+                    break;
+                }
+            }
         }
+    }
+
+    /// Waits for the first list, or the first fault, up to `limit`.
+    async fn tried_once(&self, limit: tokio::time::Instant) {
+        let mut tried = self.tried.subscribe();
+        let _ = tokio::time::timeout_at(limit, tried.wait_for(|n| *n > 0)).await;
     }
 
     /// The connection, made anew where there is none that stands, with a sign-in that is
@@ -84,8 +138,8 @@ impl One {
             return Ok(remote.clone());
         }
         *place = None;
-        let changed = self.changed.clone();
-        let tell = move || changed.store(another(), Ordering::SeqCst);
+        let again = self.again.clone();
+        let tell = move || again.notify_one();
         let remote = Remote::open_and_tell(&self.server, self.keep.clone(), tell).await?;
         remote.ready().await?;
         let remote = Arc::new(remote);
@@ -93,27 +147,26 @@ impl One {
         Ok(remote)
     }
 
-    /// Notes how it went, and says a fault as the agent and the person read it.
+    /// Notes how the server is, and says a fault as the agent and the person read it.
     async fn went<T>(&self, how: Result<T, Fault>) -> Result<T, String> {
-        let how = how.map_err(|e| {
-            let said = match e.sign_in_again {
-                true => format!(
-                    "{e}. Sign in again: derm tools signin {}",
-                    self.server.name()
-                ),
-                false => e.to_string(),
-            };
-            (e, said)
-        });
-        *held(&self.trouble) = how.as_ref().err().map(|(e, _)| e.clone());
-        if how
-            .as_ref()
-            .is_err_and(|(e, _)| e.unreached || e.sign_in_again)
-        {
-            // The next one starts from what is kept.
-            *self.remote.lock().await = None;
+        *held(&self.trouble) = how.as_ref().err().cloned();
+        if let Err(e) = &how {
+            if e.unreached || e.sign_in_again {
+                // The next one starts from what is kept.
+                *self.remote.lock().await = None;
+            }
         }
-        how.map_err(|(_, said)| said)
+        how.map_err(|e| self.said(&e))
+    }
+
+    fn said(&self, e: &Fault) -> String {
+        match e.sign_in_again {
+            true => format!(
+                "{e}. Sign in again: derm tools signin {}",
+                self.server.name()
+            ),
+            false => e.to_string(),
+        }
     }
 
     fn state(&self) -> Value {
@@ -135,31 +188,52 @@ impl Source for One {
         self.server.name()
     }
 
+    /// What was read last. Some agents take a list only at a chat's start, so in the first
+    /// moments of a daemon it waits for the first one.
     fn list(&self) -> Result<Vec<Value>, String> {
-        self.rt.block_on(async {
-            let listed = async { self.connected().await?.tools().await }.await;
-            held(&self.later).after(&listed);
-            self.went(listed).await
-        })
+        if held(&self.tools).is_none() {
+            self.rt.block_on(self.tried_once(self.began + FIRST_LIST));
+        }
+        let trouble = || held(&self.trouble).as_ref().map(|e| self.said(e));
+        let tools = held(&self.tools).clone();
+        tools.ok_or_else(|| trouble().unwrap_or("its list is not there yet".into()))
     }
 
     fn call(&self, tool: &str, arguments: Value, limit: Duration) -> Result<Value, String> {
+        let until = tokio::time::Instant::now() + limit;
         self.rt.block_on(async {
-            let called = async {
-                let remote = self.connected().await?;
-                Ok(remote.call(tool, arguments, limit).await?.result)
+            let connected = tokio::time::timeout_at(until, self.connected()).await;
+            let Ok(connected) = connected else {
+                return Err("the server did not answer in time; the call was not made".into());
             };
-            let called = called.await;
-            self.went(called).await
+            let remote = match connected {
+                Ok(remote) => remote,
+                fault => {
+                    self.again.notify_one();
+                    return self.went(fault).await.map(|_| Value::Null);
+                }
+            };
+            let left = until.saturating_duration_since(tokio::time::Instant::now());
+            match remote.call(tool, arguments, left).await {
+                Ok(called) => {
+                    *held(&self.trouble) = None;
+                    Ok(called.result)
+                }
+                Err(e) if e.sign_in_again => self.went(Err(e)).await,
+                Err(e) => {
+                    // Its no to one call says nothing of the server. After silence the
+                    // list is read again, which shows how the server is.
+                    if e.unreached || !remote.is_open() {
+                        *self.remote.lock().await = None;
+                        self.again.notify_one();
+                    }
+                    Err(self.said(&e))
+                }
+            }
         })
     }
 
     fn changed(&self) -> u64 {
-        let mut later = held(&self.later);
-        if later.at.is_some_and(|at| at <= Instant::now()) {
-            later.at = None;
-            self.changed.store(another(), Ordering::SeqCst);
-        }
         self.changed.load(Ordering::SeqCst)
     }
 }
@@ -175,6 +249,20 @@ struct Inner {
     keep: Arc<dyn Keep>,
     all: Mutex<Vec<Arc<One>>>,
     under: Mutex<HashMap<String, Under>>,
+    /// A sign-in begins, or a removal goes on, one at a time.
+    turn: Mutex<()>,
+}
+
+impl Inner {
+    /// Offers the tools of `server`, in place of what was there under its name.
+    fn add(&self, server: &Server, rt: &tokio::runtime::Handle) -> Arc<One> {
+        let one = One::start(server.clone(), self.keep.clone(), rt);
+        let mut all = held(&self.all);
+        all.retain(|o| o.server.name() != server.name());
+        all.push(one.clone());
+        all.sort_by(|a, b| a.server.name().cmp(b.server.name()));
+        one
+    }
 }
 
 /// The servers derm can sign in to, and those it is signed in to.
@@ -195,12 +283,13 @@ impl Remotes {
             .build()
             .map_err(|e| format!("no threads for the tools: {e}"))?;
         let there = known.iter().filter(|s| there_is(s, &keep) != Ok(None));
-        let one = |s: &Server| Arc::new(One::new(s.clone(), keep.clone(), rt.handle().clone()));
+        let one = |s: &Server| One::start(s.clone(), keep.clone(), rt.handle());
         let all = Mutex::new(there.map(one).collect());
         let inner = Arc::new(Inner {
             keep,
             all,
             under: Mutex::default(),
+            turn: Mutex::default(),
         });
         Ok(Remotes { rt, known, inner })
     }
@@ -218,6 +307,21 @@ impl Remotes {
         })
     }
 
+    /// Ends a sign-in to `server` that is under way. What it had kept by then counts.
+    fn end(&self, server: &Server) {
+        let Some(old) = held(&self.inner.under).remove(server.name()) else {
+            return;
+        };
+        old.task.abort();
+        let _ = self.rt.block_on(old.task);
+        let there = held(&self.inner.all)
+            .iter()
+            .any(|o| o.server.name() == server.name());
+        if !there && there_is(server, &self.inner.keep) != Ok(None) {
+            self.inner.add(server, self.rt.handle());
+        }
+    }
+
     /// Starts a sign-in to `name`, in place of one that is under way: the page for the
     /// browser, and the sign-in's id for [`Remotes::signed`].
     pub(super) fn sign_in(&self, name: &str) -> Result<Value, String> {
@@ -225,10 +329,9 @@ impl Remotes {
         let id = uuid::Uuid::new_v4().to_string();
         let (tell_page, page) = std::sync::mpsc::channel();
         let (tell_end, ended) = tokio::sync::watch::channel(None);
+        let turn = held(&self.inner.turn);
+        self.end(&server);
         let mut under = held(&self.inner.under);
-        if let Some(old) = under.remove(name) {
-            old.task.abort();
-        }
         let (inner, its, rt) = (self.inner.clone(), id.clone(), self.rt.handle().clone());
         let task = self.rt.spawn(async move {
             let shown = tell_page.clone();
@@ -237,23 +340,19 @@ impl Remotes {
                 shown.send(page).map_err(|_| "nobody waits".to_string())
             };
             let keep = inner.keep.clone();
-            let done = sign_in(
-                &server,
-                keep.clone(),
-                identity::DOCUMENT,
-                open,
-                IN_THE_BROWSER,
-            );
+            let done = sign_in(&server, keep, identity::DOCUMENT, open, IN_THE_BROWSER);
             let done = done.await.map(|_| ()).map_err(|e| e.to_string());
             if done.is_ok() {
                 // Under this lock a removal or a newer sign-in has ended this task, or
                 // has not begun.
-                let under = held(&inner.under);
-                if under.get(server.name()).is_some_and(|u| u.id == its) {
-                    let mut all = held(&inner.all);
-                    all.retain(|o| o.server.name() != server.name());
-                    all.push(Arc::new(One::new(server.clone(), keep, rt)));
-                    all.sort_by(|a, b| a.server.name().cmp(b.server.name()));
+                let one = {
+                    let under = held(&inner.under);
+                    let still = under.get(server.name()).is_some_and(|u| u.id == its);
+                    still.then(|| inner.add(&server, &rt))
+                };
+                if let Some(one) = one {
+                    one.tried_once(tokio::time::Instant::now() + FIRST_LIST)
+                        .await;
                 }
             }
             if let Err(why) = &done {
@@ -268,6 +367,7 @@ impl Remotes {
         };
         under.insert(name.to_string(), new);
         drop(under);
+        drop(turn);
         match page.recv_timeout(PAGE_LIMIT) {
             Ok(page) => Ok(json!({"page": page?, "id": id})),
             Err(_) => Err("the sign-in was ended, or the server took too long".into()),
@@ -300,12 +400,8 @@ impl Remotes {
     /// Ends the tool and deletes its sign-in. Whether there was one.
     pub(super) fn remove(&self, name: &str) -> Result<Value, String> {
         let server = self.known(name)?;
-        let old = held(&self.inner.under).remove(name);
-        if let Some(old) = old {
-            old.task.abort();
-            // Until it is over it could still keep what it was given.
-            let _ = self.rt.block_on(old.task);
-        }
+        let _turn = held(&self.inner.turn);
+        self.end(&server);
         let was = self.rt.block_on(sign_out(&server, &self.inner.keep))?;
         held(&self.inner.all).retain(|o| o.server.name() != name);
         Ok(json!({"name": name, "was": was}))
