@@ -23,6 +23,10 @@ pub struct Like {
     pub lasts: u64,
     /// The sign-in server gives no sign-in and no reason that OAuth knows.
     pub unwell: bool,
+    /// Where it says that a sign-in is given, if not at its own address.
+    pub token_at: Option<&'static str>,
+    /// The tools answer with nothing.
+    pub says_nothing: bool,
 }
 
 impl Default for Like {
@@ -34,6 +38,8 @@ impl Default for Like {
             refuses_renewal: false,
             lasts: 3600,
             unwell: false,
+            token_at: None,
+            says_nothing: false,
         }
     }
 }
@@ -147,7 +153,11 @@ impl Pair {
             signin: base(&b),
         };
         let (tool, signin, seen) = (pair.tool.clone(), pair.signin.clone(), pair.seen.clone());
-        serve(a, move |r| tool_server(&tool, &signin, &seen, r));
+        let like = pair.like.clone();
+        serve(a, move |r| {
+            let like = like.lock().unwrap().clone();
+            tool_server(&tool, &signin, &like, &seen, r)
+        });
         let (signin, seen, like) = (pair.signin.clone(), pair.seen.clone(), pair.like.clone());
         serve(b, move |r| {
             let like = like.lock().unwrap().clone();
@@ -211,7 +221,7 @@ fn note(seen: &Mutex<Seen>, r: &Request, more: &str) {
     seen.lock().unwrap().requests.push(line.trim().to_string());
 }
 
-fn tool_server(base: &str, signin: &str, seen: &Mutex<Seen>, r: Request) -> Reply {
+fn tool_server(base: &str, signin: &str, like: &Like, seen: &Mutex<Seen>, r: Request) -> Reply {
     if r.path == "/.well-known/oauth-protected-resource/mcp" {
         note(seen, &r, "");
         let resource = format!("{base}/mcp");
@@ -252,6 +262,7 @@ fn tool_server(base: &str, signin: &str, seen: &Mutex<Seen>, r: Request) -> Repl
             json!({"tools": [tool("read_a"), tool("read_b")], "nextCursor": "2"})
         }
         "tools/list" => json!({"tools": [tool("write_c")]}),
+        "tools/call" if like.says_nothing => json!({"content": []}),
         "tools/call" if asked["params"]["name"] == "read_a" => {
             json!({"content": [{"type": "text", "text": "private words"}]})
         }
@@ -284,6 +295,9 @@ fn signin_server(base: &str, like: &Like, seen: &Mutex<Seen>, r: Request) -> Rep
                 "scopes_supported": ["tools", "offline_access"],
                 "authorization_response_iss_parameter_supported": true,
             });
+            if let Some(at) = like.token_at {
+                its["token_endpoint"] = json!(at);
+            }
             if like.registration {
                 its["registration_endpoint"] = json!(format!("{base}/register"));
             }

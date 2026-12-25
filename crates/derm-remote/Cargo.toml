@@ -26,6 +26,7 @@ reqwest = { version = "=0.13.5", default-features = false, features = ["rustls-n
 rustls = { version = "=0.23.46", default-features = false, features = ["ring", "std", "tls12"] }
 tokio = { version = "=1.54.1", default-features = false, features = ["rt-multi-thread", "net", "time", "sync", "io-util"] }
 async-trait = "=0.1.92"
+tracing = { version = "0.1.45", default-features = false }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 # The keychain. rustls' system verifier brings the same version.

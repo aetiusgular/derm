@@ -358,6 +358,28 @@ fn a_sign_in_goes_only_to_the_server_it_is_for() {
 }
 
 #[test]
+fn a_sign_in_is_sent_to_no_address_that_others_can_read() {
+    let open_to_all = Some("http://a.test/token");
+    let (pair, keep) = (Pair::start(Like::default()), Arc::new(Mem::default()));
+    pair.like.lock().unwrap().token_at = open_to_all;
+    let e = signed(&pair, &keep, None).unwrap_err();
+    assert_eq!(e.why, "the sign-in server's address is not https");
+    // The same where it says so only after the sign-in.
+    let (pair, keep) = start(Like::default());
+    pair.like.lock().unwrap().token_at = open_to_all;
+    let e = run(refused(&there(&pair), &keep));
+    assert_eq!(e.why, "the sign-in server's address is not https");
+}
+
+/// The SDK's own log lines hold codes and what servers wrote. They are left out of the
+/// program, so that no reader of logs can be given them.
+#[test]
+fn the_sdk_writes_no_log() {
+    let most = tracing::level_filters::STATIC_MAX_LEVEL;
+    assert_eq!(most, tracing::level_filters::LevelFilter::OFF);
+}
+
+#[test]
 fn what_is_no_name_and_no_safe_address_is_refused() {
     for name in ["", "A", "a__b", "_a", "a_", "a-b", "a/b", "../a"] {
         assert!(Server::new(name, "https://a.test").is_err(), "{name}");
@@ -462,6 +484,8 @@ fn the_program_for_a_try_says_how_it_went_and_shows_nothing() {
         {
             assert!(!out.contains(secret), "{out}");
         }
+        // Of the sign-in server only its host, not its own text.
+        assert!(!out.contains("http://"), "{out}");
         out
     };
     let ends = |out: &str, with: &str| {
@@ -473,7 +497,12 @@ fn the_program_for_a_try_says_how_it_went_and_shows_nothing() {
         &try_it(&pair, "check", "read_a"),
         "SIGN-IN TRY FAIL: check exa, reading the sign-in: there is none",
     );
-    ends(&try_it(&pair, "add", ""), "SIGN-IN TRY PASS: add exa");
+    let out = try_it(&pair, "add", "");
+    ends(&out, "SIGN-IN TRY PASS: add exa");
+    // Before the browser opens, since a click cannot be taken back.
+    let warned = out.find("press Deny").expect("no warning");
+    assert!(warned < out.find("Your browser opens").unwrap(), "{out}");
+    assert!(out.contains("Signed in by 127.0.0.1."), "{out}");
     let out = try_it(&pair, "check", "read_a");
     ends(&out, "SIGN-IN TRY PASS: check exa");
     assert!(out.contains("3 tools: read_a, read_b, write_c."), "{out}");
@@ -491,6 +520,12 @@ fn the_program_for_a_try_says_how_it_went_and_shows_nothing() {
         "SIGN-IN TRY COULD NOT TELL: check exa, calling gone",
     );
     assert_eq!(pair.asked("tools/call"), 2);
+    pair.like.lock().unwrap().says_nothing = true;
+    ends(
+        &try_it(&pair, "check", "read_a"),
+        "SIGN-IN TRY FAIL: check exa, calling read_a: it answered nothing",
+    );
+    pair.like.lock().unwrap().says_nothing = false;
     pair.like.lock().unwrap().refuses_renewal = true;
     let out = try_it(&pair, "check", "read_a");
     ends(&out, "SIGN-IN TRY FAIL: check exa");

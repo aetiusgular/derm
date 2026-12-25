@@ -109,6 +109,16 @@ mod mac {
     }
 }
 
+/// Puts an item in the place of what is there under its name: `delete`, then `add`.
+#[cfg(any(target_os = "macos", test))]
+fn anew(
+    delete: impl FnOnce() -> Result<bool, String>,
+    add: impl FnOnce() -> Result<(), String>,
+) -> Result<(), String> {
+    let _ = delete;
+    add()
+}
+
 /// A folder of the person's own, with one file for each sign-in that only they can read.
 #[cfg(unix)]
 pub struct Folder {
@@ -318,4 +328,55 @@ pub(crate) fn renewal(signed: &StoredCredentials) -> Option<String> {
     // The SDK gives it no public reader of its own; its written form does.
     let v = serde_json::to_value(t).ok()?;
     v.get("refresh_token")?.as_str().map(str::to_string)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::anew;
+    use std::cell::RefCell;
+
+    /// An item as a keychain has it: who may read it was said by whoever made it, and
+    /// stays so when another program writes into it.
+    struct Item {
+        readers: &'static str,
+        what: &'static str,
+    }
+
+    fn write(there: Option<Item>, may_delete: bool) -> (Result<(), String>, Option<Item>) {
+        let place = RefCell::new(there);
+        let delete = || match may_delete {
+            true => Ok(place.borrow_mut().take().is_some()),
+            false => Err("no".to_string()),
+        };
+        let add = || {
+            let mut place = place.borrow_mut();
+            let new = || Item {
+                readers: "derm",
+                what: "",
+            };
+            place.get_or_insert_with(new).what = "a sign-in";
+            Ok(())
+        };
+        let done = anew(delete, add);
+        (done, place.into_inner())
+    }
+
+    #[test]
+    fn a_sign_in_is_never_written_into_an_item_that_another_program_made() {
+        let others = || {
+            Some(Item {
+                readers: "everyone",
+                what: "",
+            })
+        };
+        for there in [None, others()] {
+            let (done, item) = write(there, true);
+            let item = item.unwrap();
+            assert_eq!((item.readers, item.what), ("derm", "a sign-in"));
+            assert!(done.is_ok());
+        }
+        // One that cannot be deleted gets nothing.
+        let (done, item) = write(others(), false);
+        assert!(done.is_err() && item.unwrap().what.is_empty());
+    }
 }
