@@ -2708,8 +2708,6 @@ fn run_io(argv: &[String], env: &RunEnv, filter: Option<StdioFilter>) -> Result<
             let set = set.map(|(_, v)| v.clone());
             set.or_else(|| std::env::var(var).ok()).unwrap_or_default()
         });
-        let started_in = std::env::current_dir().ok();
-        let started_in = started_in.as_deref().and_then(Path::to_str);
         let given = p
             .env_set
             .iter()
@@ -2721,7 +2719,7 @@ fn run_io(argv: &[String], env: &RunEnv, filter: Option<StdioFilter>) -> Result<
                     .iter()
                     .map(|s| (crate::gate::given::STARTED_SETTINGS, s.as_str())),
             )
-            .chain(started_in.map(|d| (crate::gate::given::STARTED_IN, d)));
+            .chain([(crate::gate::given::STARTED_IN, cwd.as_str())]);
         let chat_file = crate::gate::given::ChatFile::mine(&chat, given)
             .ok_or((1, "this process's start time cannot be read".to_string()))?;
         let file = crate::gate::given::write_chat(Path::new(&home), &chat_file)
@@ -5125,6 +5123,38 @@ mod end_to_end {
             assert_eq!(mac_chat_renewal(svc), MacChatRenewal::NotRun);
             assert_eq!(pa_12f(svc, Some("cim15")), None);
         }
+    }
+
+    /// The gate reads the agent's settings folder and its project from here.
+    #[cfg(unix)]
+    #[test]
+    fn the_chats_file_names_the_settings_and_the_folder_that_it_began_with() {
+        let mut st = setup("began");
+        let kept = st.fake.dir.join("kept.json");
+        let body = format!(
+            "cp '{}/.derm/run/chats/chat-e.json' '{}'",
+            st.fake.dir.display(),
+            kept.display()
+        );
+        let pi = script(&st.fake.dir, "pi-keeps", &body);
+        st.env.programs[0].1 = pi;
+        let cwd = st.work.to_string_lossy().into_owned();
+        let line = [
+            "pi",
+            "--boundary",
+            "none",
+            "--chat",
+            "chat-e",
+            "--cwd",
+            &cwd,
+        ];
+        assert_eq!(run(&s(&line), &st.env), Ok(0));
+        let file = std::fs::read_to_string(&kept).unwrap();
+        let file: serde_json::Value = serde_json::from_str(&file).unwrap();
+        let real = std::fs::canonicalize(&st.work).unwrap();
+        assert_eq!(file["vars"]["DERM_STARTED_IN"], real.to_str().unwrap());
+        let settings = std::env::var("PI_CODING_AGENT_DIR").unwrap_or_default();
+        assert_eq!(file["vars"]["DERM_STARTED_SETTINGS"], settings);
     }
 
     #[cfg(unix)]
