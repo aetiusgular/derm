@@ -1,6 +1,8 @@
 //! A rule on a program that starts another (`bash`, `env`, `sudo`) adds to what the
 //! other rules say of the command it starts, and takes nothing from it.
 
+mod time;
+
 use derm_core::policy::{evaluate, Action, Call, PolicyFile};
 
 fn asked(rules: &serde_json::Value, command: &str) -> Action {
@@ -113,11 +115,7 @@ fn starters_in_one_another_take_no_longer_than_their_length_says() {
     ]);
     let time = |n: usize| {
         let line = format!("{}ls", "env ".repeat(n / 4));
-        let t = std::time::Instant::now();
         asked(&rules, &line);
-        t.elapsed()
     };
-    let (short, long) = (time(20_000), time(200_000));
-    let most = short * 20 + std::time::Duration::from_secs(1);
-    assert!(long < most, "{short:?}, then {long:?}");
+    time::in_step("env", 20.0, &|| time(20_000), &|| time(200_000));
 }

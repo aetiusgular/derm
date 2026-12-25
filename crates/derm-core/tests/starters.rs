@@ -1,6 +1,8 @@
 //! A package manager starts a program by its name (`pnpm vercel --prod`). The rules, the
 //! shipped presets and derm's own checks say of it what they say of the program alone.
 
+mod time;
+
 use derm_core::installs::parse_installs;
 use derm_core::policy::{evaluate, Action, Call, PolicyFile};
 
@@ -311,14 +313,10 @@ fn managers_in_one_another_end_in_an_ask() {
     ] {
         let time = |n: usize| {
             let line = format!("{}ls", one.repeat(n / one.len()));
-            let t = std::time::Instant::now();
             let said = asked(&policy, &line);
-            (said, t.elapsed())
+            assert!(said == Action::Ask || one.starts_with("sudo"), "{one}");
         };
-        let ((said, short), (_, long)) = (time(10_000), time(100_000));
-        assert!(said == Action::Ask || one.starts_with("sudo"), "{one}");
-        let most = short * 30 + std::time::Duration::from_secs(1);
-        assert!(long < most, "{one}: {short:?}, then {long:?}");
+        time::in_step(one, 30.0, &|| time(10_000), &|| time(100_000));
     }
 }
 
@@ -465,13 +463,9 @@ fn many_managers_behind_a_wrapper_take_little_time() {
     for one in ["npx -x ", "pnpm ", "hatch run ", "uv run -x "] {
         let time = |n: usize| {
             let line = format!("env a {}ls", one.repeat(n / one.len()));
-            let t = std::time::Instant::now();
             assert_eq!(asked(&policy, &line), Action::Ask, "{one}");
-            t.elapsed()
         };
-        let (short, long) = (time(8_000), time(80_000));
-        let most = short * 30 + std::time::Duration::from_secs(1);
-        assert!(long < most, "{one}: {short:?}, then {long:?}");
+        time::in_step(one, 30.0, &|| time(8_000), &|| time(80_000));
     }
 }
 
@@ -484,14 +478,13 @@ fn the_words_before_a_yarn_command_are_counted() {
     assert_eq!(parse_installs("yarn global add left-pad").len(), 1);
     for start in ["yarn", "pnpm exec yarn", "env hatch run yarn"] {
         for one in ["workspace a ", "global "] {
-            let line = format!("{start} {}build", one.repeat(2_500));
-            let t = std::time::Instant::now();
-            assert_eq!(asked(&policy, &line), Action::Ask, "{start} {one}");
-            let took = t.elapsed();
-            assert!(
-                took < std::time::Duration::from_secs(5),
-                "{start} {one}: {took:?}"
-            );
+            let time = |n: usize| {
+                let line = format!("{start} {}build", one.repeat(n));
+                assert_eq!(asked(&policy, &line), Action::Ask, "{start} {one}");
+            };
+            time::in_step(&format!("{start} {one}"), 30.0, &|| time(250), &|| {
+                time(2_500)
+            });
         }
     }
 }
