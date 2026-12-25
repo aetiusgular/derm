@@ -6,13 +6,15 @@
 use std::path::PathBuf;
 
 pub fn dir() -> PathBuf {
-    let Some(named) = std::env::var_os("DERM_TEST_TMP") else {
-        return "/tmp".into();
-    };
-    let dir = PathBuf::from(named);
+    named().unwrap_or_else(|| "/tmp".into())
+}
+
+/// The one that `DERM_TEST_TMP` names.
+pub fn named() -> Option<PathBuf> {
+    let dir = PathBuf::from(std::env::var_os("DERM_TEST_TMP")?);
     assert!(
         dir.is_absolute(),
         "DERM_TEST_TMP: {dir:?} is no absolute path"
     );
-    dir
+    Some(dir)
 }

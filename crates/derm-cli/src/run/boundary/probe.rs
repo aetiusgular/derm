@@ -575,10 +575,9 @@ mod tests {
     /// tool there is refused (preflight's rule), which these tests are not
     /// about.
     fn tmp(name: &str) -> PathBuf {
-        let base = ["/var/tmp"]
-            .iter()
-            .map(PathBuf::from)
-            .find(|b| b.is_dir())
+        let base = crate::gate::fake_daemon::tmp::named()
+            .or_else(|| Some(PathBuf::from("/var/tmp")))
+            .filter(|b| b.is_dir())
             .or_else(|| std::env::var_os("HOME").map(PathBuf::from))
             .unwrap_or_else(std::env::temp_dir);
         let d = base.join(format!(

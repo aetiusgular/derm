@@ -1,4 +1,4 @@
-//! A test makes its short folder with `support/tmp.rs`, not in `/tmp` by name: on a
+//! A test makes its short folder with `support/tmp.rs`, not in `/tmp` or `/var/tmp` by name: on a
 //! person's own Mac derm's tests run where they may not write there. This looks at the text
 //! of every Rust file, so it sees the usual ways to write such a path and no others.
 
@@ -21,6 +21,11 @@ const MEANT: &[(&str, usize, &str)] = &[
         "crates/derm-cli/src/run/boundary/io_uring.rs",
         1,
         "Linux: an srt put there by hand",
+    ),
+    (
+        "crates/derm-cli/src/run/boundary/probe.rs",
+        1,
+        "/var/tmp, where nothing else is named: derm refuses a tool in /tmp",
     ),
     (
         "crates/derm-cli/src/run/landlock/setup.rs",
@@ -64,9 +69,10 @@ const MEANT: &[(&str, usize, &str)] = &[
     ),
 ];
 
-/// Whether `line` makes a path in `/tmp` to use: by a call that takes a path, or with this
-/// process's number or a random name in it.
-fn makes_one(line: &str) -> bool {
+/// The lines of `text` that make a path in `/tmp` or `/var/tmp` to use: by a call that takes
+/// a path, or with this process's number or a random name in it. A call may go on over
+/// lines, as `cargo fmt` writes a long one.
+fn made(text: &str) -> Vec<usize> {
     const TAKES: &[&str] = &[
         "Path::new(",
         "PathBuf::from(",
@@ -77,22 +83,36 @@ fn makes_one(line: &str) -> bool {
         "File::create(",
         "symlink(",
         "bind(",
-        "unwrap_or_else(|| ",
+        "unwrap_or_else(||",
     ];
-    let line = line.trim_start();
-    if line.starts_with("//") {
-        return false;
+    let mut lines = Vec::new();
+    for tmp in [
+        "\"/tmp",
+        "\"/var/tmp",
+        "\"/private/tmp",
+        "\"/private/var/tmp",
+    ] {
+        for (at, _) in text.match_indices(tmp) {
+            let (above, line) = text[..at].rsplit_once('\n').unwrap_or(("", &text[..at]));
+            if line.trim_start().starts_with("//") {
+                continue;
+            }
+            let mut before = text[..at].trim_end();
+            for part in ["[", "&", "format!(", "&"] {
+                before = before.strip_suffix(part).unwrap_or(before).trim_end();
+            }
+            let rest = text[at..].split(';').next().unwrap();
+            let own = ["process::id()", "Uuid::new"];
+            if TAKES.iter().any(|t| before.ends_with(t))
+                || rest.contains(".map(PathBuf::from)")
+                || (rest.contains('{') && own.iter().any(|o| rest.contains(o)))
+            {
+                lines.push(above.lines().count() + 1);
+            }
+        }
     }
-    ["\"/tmp", "\"/private/tmp"].iter().any(|tmp| {
-        line.match_indices(tmp).any(|(at, _)| {
-            let before = line[..at]
-                .trim_end_matches("format!(")
-                .trim_end_matches('&');
-            TAKES.iter().any(|t| before.ends_with(t))
-                || (line[at..].contains('{')
-                    && (line.contains("process::id()") || line.contains("Uuid::new")))
-        })
-    })
+    lines.sort_unstable();
+    lines
 }
 
 fn look(dir: &Path, root: &Path, found: &mut BTreeMap<String, Vec<usize>>) {
@@ -102,11 +122,13 @@ fn look(dir: &Path, root: &Path, found: &mut BTreeMap<String, Vec<usize>>) {
             if !path.ends_with("target") {
                 look(&path, root, found);
             }
-        } else if path.extension().is_some_and(|e| e == "rs") && !path.ends_with(file!()) {
+        } else if path.extension().is_some_and(|e| e == "rs")
+            && !path.ends_with(file!())
+            && !path.ends_with("tests/support/tmp.rs")
+        {
             let name = path.strip_prefix(root).unwrap().to_str().unwrap();
             let text = std::fs::read_to_string(&path).unwrap();
-            let lines = text.lines().enumerate().filter(|(_, l)| makes_one(l));
-            let lines: Vec<usize> = lines.map(|(n, _)| n + 1).collect();
+            let lines = made(&text);
             if !lines.is_empty() {
                 found.insert(name.replace('\\', "/"), lines);
             }
@@ -140,20 +162,24 @@ fn no_test_makes_its_folder_in_tmp_by_name() {
 
 #[test]
 fn the_usual_ways_are_seen() {
-    for line in [
+    for text in [
         r#"let d = PathBuf::from(format!("/tmp/x-{}", std::process::id()));"#,
+        "let d = PathBuf::from(format!(\n    \"/tmp/x-{}\",\n    &random()[..10]\n));",
+        "let d = [\"/var/tmp\"]\n    .iter()\n    .map(PathBuf::from)\n    .find(|b| b.is_dir());",
         r#"let d = Path::new("/tmp").join("x");"#,
         r#"let d = format!("/private/tmp/x-{}", Uuid::new_v4());"#,
+        "let d = format!(\n    \"/tmp/x-{}\",\n    std::process::id()\n);",
         r#"std::fs::create_dir_all("/tmp/x").unwrap();"#,
         r#".unwrap_or_else(|| "/tmp".into());"#,
     ] {
-        assert!(makes_one(line), "{line}");
+        assert_eq!(made(text).len(), 1, "{text}");
     }
-    for line in [
+    for text in [
         r#"// Path::new("/tmp")"#,
         r#"json!({"cwd": "/tmp"})"#,
         r#"("TMPDIR", "/tmp"),"#,
     ] {
-        assert!(!makes_one(line), "{line}");
+        assert!(made(text).is_empty(), "{text}");
     }
+    assert_eq!(made("a\nb\nPath::new(\"/tmp\")"), [3]);
 }

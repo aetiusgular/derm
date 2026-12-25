@@ -912,8 +912,8 @@ mod tests {
     impl Tmp {
         fn new() -> Self {
             // Short: a Unix socket path holds 108 bytes (case 111).
-            let p = PathBuf::from(format!(
-                "/tmp/dv-{}",
+            let p = crate::gate::fake_daemon::tmp::dir().join(format!(
+                "dv-{}",
                 &uuid::Uuid::new_v4().simple().to_string()[..10]
             ));
             std::fs::create_dir_all(&p).unwrap();

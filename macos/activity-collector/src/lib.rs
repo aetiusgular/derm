@@ -25,3 +25,7 @@ pub mod sm_app_service;
 pub mod timefmt;
 pub mod tree;
 pub mod walk;
+
+#[cfg(test)]
+#[path = "../tests/support/tmp.rs"]
+mod test_tmp;

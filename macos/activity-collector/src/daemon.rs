@@ -888,8 +888,8 @@ mod tests {
     /// `sun_path` (Mac test 0.6).
     fn socket_dir() -> PathBuf {
         static N: AtomicUsize = AtomicUsize::new(0);
-        let dir = PathBuf::from(format!(
-            "/tmp/mc-{}-{}",
+        let dir = crate::test_tmp::dir().join(format!(
+            "mc-{}-{}",
             std::process::id(),
             N.fetch_add(1, Ordering::Relaxed)
         ));
