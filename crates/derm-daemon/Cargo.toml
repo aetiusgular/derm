@@ -49,6 +49,10 @@ base64.workspace = true
 # purge reads (lane S's own crate; its third-party code is ureq, reasons in
 # plans/parallel/tk_lane_S.md, Decisions).
 derm-tap = { path = "../derm-tap" }
+# The tools' own servers: the sign-in, its keeping and the calls. tokio is what it runs on,
+# with the same pin.
+derm-remote = { path = "../derm-remote" }
+tokio = { version = "=1.54.1", default-features = false, features = ["rt-multi-thread", "time", "sync"] }
 # [lane-U]
 # [lane-V]
 # [lane-X]
@@ -76,6 +80,8 @@ ureq = { version = "=3.5.1", default-features = false, features = ["rustls", "pl
 # [lane-6D]
 
 [dev-dependencies]
+# For derm-remote's stand-in servers (tests/remote_tools.rs), at its pin.
+reqwest = { version = "=0.13.5", default-features = false }
 # [lane-K]
 # [lane-S]
 # [lane-U]

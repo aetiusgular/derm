@@ -21,7 +21,7 @@
 
 use std::collections::{HashMap, VecDeque};
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex, MutexGuard, RwLock};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, RwLock};
 use std::time::{Duration, Instant};
 
 use derm_core::policy::{Action, ENTRY};
@@ -32,6 +32,7 @@ use crate::daemon::error;
 use crate::protocol::Reply;
 
 mod judge;
+pub mod remote;
 #[cfg(test)]
 mod tests;
 
@@ -73,6 +74,31 @@ pub trait Source: Send + Sync {
     fn changed(&self) -> u64;
 }
 
+/// What `derm tools` asks for.
+pub enum Manage {
+    SignIn(String),
+    /// The end of a sign-in, by its tool and its id.
+    Signed(String, String),
+    Added,
+    Remove(String),
+}
+
+/// The keychain items of the tools' sign-ins.
+#[cfg(target_os = "macos")]
+const ITEMS: &str = "derm tool sign-in";
+
+/// The remote servers of the person's own daemon.
+#[cfg(target_os = "macos")]
+pub fn start(daemon: &crate::daemon::Daemon) {
+    let known = derm_remote::KNOWN.iter();
+    let known = known.filter_map(|(name, _)| derm_remote::known(name));
+    let keep = Arc::new(derm_remote::Keychain::new(ITEMS));
+    match remote::Remotes::new(known.collect(), keep) {
+        Ok(remotes) => daemon.tools.remotes(remotes),
+        Err(why) => eprintln!("derm-daemon: {why}"),
+    }
+}
+
 /// One tool as it is offered.
 #[derive(Clone)]
 struct Offered {
@@ -111,6 +137,8 @@ struct Decisions {
 #[derive(Default)]
 pub struct State {
     sources: RwLock<Vec<Arc<dyn Source>>>,
+    /// The servers that the person signed in to, whose tools stand behind `sources`.
+    remotes: OnceLock<remote::Remotes>,
     list: Mutex<Option<Arc<List>>>,
     decisions: Mutex<Decisions>,
     busy: Mutex<HashMap<String, usize>>,
@@ -169,6 +197,20 @@ impl State {
         left_out
     }
 
+    /// The remote servers of this daemon, once.
+    pub fn remotes(&self, remotes: remote::Remotes) {
+        let _ = self.remotes.set(remotes);
+    }
+
+    /// One of `derm tools`' requests.
+    pub fn manage(&self, how: Manage) -> Reply {
+        let Some(remotes) = self.remotes.get() else {
+            return error("derm keeps sign-ins to tools on a Mac only so far");
+        };
+        let _ = (remotes, how);
+        error("not built yet")
+    }
+
     /// The home whose `.derm` holds the policies.
     pub fn home(&self, home: PathBuf) {
         *held(&self.home) = Some(home);
@@ -177,7 +219,17 @@ impl State {
     /// The tools as they are now. A server that gives no list has none.
     fn now(&self) -> Arc<List> {
         let sources = self.sources.read().unwrap_or_else(|e| e.into_inner());
-        let sources = sources.clone();
+        let mut sources = sources.clone();
+        for source in self
+            .remotes
+            .get()
+            .map(remote::Remotes::sources)
+            .unwrap_or_default()
+        {
+            if !sources.iter().any(|s| s.server() == source.server()) {
+                sources.push(source);
+            }
+        }
         // Read before the lists: a change while they are read is then read again.
         let of = |s: &Arc<dyn Source>| (s.server().to_string(), s.changed());
         let of: Vec<(String, u64)> = sources.iter().map(of).collect();

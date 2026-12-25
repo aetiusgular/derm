@@ -33,6 +33,7 @@ use crate::protocol::{
     Answer, AnswerScope, AnsweredBy, ApprovalRequest, CuAction, DaemonInfo, Push, Reply, Request,
     Scope, SigninAsk, SigninAt, PROTOCOL_VERSION,
 };
+use crate::tools::Manage;
 
 // The approver (wave 5 lane V's folder; moved unchanged by the wave 5 base).
 #[path = "approver/mod.rs"]
@@ -1972,11 +1973,30 @@ impl Daemon {
                     Who::Daemon => error("tools.call needs a chat token"),
                 });
             }
+            Request::ToolsSignin { name } => {
+                out.send(&self.op_tools(who, Manage::SignIn(name)));
+            }
+            Request::ToolsSigned { name, id } => {
+                out.send(&self.op_tools(who, Manage::Signed(name, id)));
+            }
+            Request::ToolsAdded {} => {
+                out.send(&self.op_tools(who, Manage::Added));
+            }
+            Request::ToolsRemove { name } => {
+                out.send(&self.op_tools(who, Manage::Remove(name)));
+            }
             Request::Cu { action, chat, app } => {
                 out.send(&op_cu(who, action, chat.as_deref(), app.as_deref()));
             }
         }
         After::Continue
+    }
+
+    fn op_tools(&self, who: &Who, how: Manage) -> Reply {
+        match who {
+            Who::Daemon => self.tools.manage(how),
+            Who::Chat { .. } => error("the tools are the person's to change"),
+        }
     }
 
     /// A chat's op over HTTP (P4-R1): the field is read as the socket reads

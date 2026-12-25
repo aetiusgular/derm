@@ -97,6 +97,9 @@ fn main() -> ExitCode {
     // Lane K's seam (wave 2): the Mac collector's registration and the
     // computer-use bridge. Does nothing until lane K fills it.
     derm_daemon::collector::start(&running.daemon, &running.paths);
+    // The servers of the tools that the person signed in to.
+    #[cfg(target_os = "macos")]
+    derm_daemon::tools::start(&running.daemon);
     // Wave 5b lane 5bE: the Windows OS feed (the derm-sysmon service's
     // client); it waits and retries while the service is not installed.
     #[cfg(windows)]

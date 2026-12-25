@@ -143,6 +143,19 @@ pub enum Request {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         call: Option<String>,
     },
+    /// Starts the person's sign-in to the tool `name`: `result` has the page for their
+    /// browser and an id. Daemon scope, as the three below.
+    #[serde(rename = "tools.signin")]
+    ToolsSignin { name: String },
+    /// Waits for the end of that sign-in.
+    #[serde(rename = "tools.signed")]
+    ToolsSigned { name: String, id: String },
+    /// The tools with a sign-in, and how each is.
+    #[serde(rename = "tools.added")]
+    ToolsAdded {},
+    /// Deletes a tool's sign-in, and so the tool.
+    #[serde(rename = "tools.remove")]
+    ToolsRemove { name: String },
     /// Computer use's controls, which went with the fork's menu bar (lane
     /// K's request 3, integration w2): its status, stop one chat or every
     /// chat, take one app back from a chat. Needs the daemon scope.
