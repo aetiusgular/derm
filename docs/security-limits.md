@@ -119,6 +119,6 @@ derm asks when a file tool names a path on its secret list. It does not ask when
 
 ## A deny rule for a command can be passed by starting it through another program
 
-A `deny` or an `ask` for a command holds for the command itself and behind the ways of starting it that derm reads. Started in another way, or through a program derm does not know, it can run. That list can never be whole.
+A `deny` or an `ask` for a command holds for the command itself and behind the ways of starting it that derm reads: a shell's `-c`, programs such as `sudo`, `timeout` and `xargs`, and since 0.2.3 a package manager that starts a program by its name, such as `pnpm`, `yarn`, `bun`, `npx`, `uv run`, `poetry run` or `bundle exec`. Started in another way it can run: from a script, a Makefile or a package's own scripts, in another language, or through a program that derm does not know. That list can never be whole.
 
 **What you can do.** Do not count on such a rule alone for something that must never happen: run the agent in a sandbox, or keep what the command needs, a token for example, out of its reach.

@@ -1,3 +1,64 @@
+# derm v0.2.3
+
+**A security fix for derm's rules about shell commands. Update derm, also if you use a preset and no rules of your own.** In v0.2.0 to v0.2.2 a command could be written so that your rules did not see it. It then ran without a question, also where a rule or a preset denies it. This concerns every agent, on Linux and macOS.
+
+## What asks now and did not before
+
+derm asks about more commands than before. Those in the table ask already in v0.2.2 when the command is written alone.
+
+| What | For example |
+|---|---|
+| Code that a program behind a package manager reads from its input | `uv run python - <<'EOF'`, `cat a.py \| poetry run python -`, `curl … \| pnpm exec bash` |
+| One line of code behind a package manager | `uv run python -c '…'`, `pnpm exec node -e '…'`, `bundle exec ruby -e '…'` |
+| An install behind a package manager | `poetry run pip install x`, `uv run pip install x`, `yarn npx prisma generate` |
+| A program that your rules or your preset ask about, behind a package manager | `pnpm vercel`, `uv run aws s3 ls`, `poetry run docker compose up` |
+| Any of these, or a command alone, behind some forms of `env` | `env AWS_PROFILE=x aws s3 ls -s` |
+| Any of these, or a command alone, in a shell with options | `bash -euo pipefail -c 'git push'`, `curl … \| bash -euo pipefail` |
+
+- **A command behind a here-document asks as it does alone.** For example, an agent writes a file or a commit message and pushes or deploys in the same call. In v0.2.2 some of these ran without a question.
+- **You will notice the first one most, if a project uses uv or Poetry.** Agents often hand Python its code that way. No rule of yours takes this question away, as none does for `python3 -`. Have the agent write the code to a file: `uv run python a.py` runs without a question.
+- **Where derm cannot ask you, it refuses.** An agent that works with nobody there now gets a no for these commands.
+- **A script of a project's with exactly such a name asks too:** `pnpm vercel`, `yarn aws`.
+- **Without a question as before,** in the presets that allow the shell: `pnpm test`, `pnpm exec tsc`, `uv run pytest`, `uv run python a.py`, `poetry run python manage.py migrate`, `bundle exec rails db:migrate`, `bash -euo pipefail run.sh`.
+- **A command that derm cannot read to its end asks now.** That takes more than 16 programs that start one another, or strings five deep in one another. We know of no such command in use.
+- **Codex's commands that take derm's gate out of it ask now:** `codex features disable hooks`, `codex features disable plugins` and `codex plugin remove derm@derm`.
+
+## What was wrong
+
+derm rates each of these high. The first ones are in v0.2.0, v0.2.1 and v0.2.2; earlier releases have no rules for single commands.
+
+- **A shell with options.** With some combinations of options derm did not read the command that the shell was given.
+- **A rule of your own on a program that starts others,** such as `sudo` or a shell. derm then did not look at what that program starts, and your other rules and the preset's did not hold for it. derm's presets alone have no such rule.
+- **A package manager that starts a program by its name.** derm saw the package manager only. So a deploy that your preset asks about, or denies, ran without a question behind `pnpm exec` or `yarn`.
+- **Some forms of `env`.** derm did not read the command that `env` starts.
+- **Commands behind a here-document.** Agents write files and commit messages with a text that stands in the command itself. derm misread some of these texts, did not find their end, and did not see the commands behind them.
+
+derm's own checks missed the same commands: package installs, commands that remove a system folder, and derm's own commands.
+
+**Codex's commands that take derm's gate out.** This one is in every release before 0.2.3. derm asks before an agent writes the files that hold its gate, but Codex has commands of its own that change them, and an agent could run those three without a question: `codex features disable hooks`, `codex features disable plugins` and `codex plugin remove derm@derm`. The gate was then out of Codex, also in later chats, until you put it back. With Codex's hooks or plugins switched off, `derm status` still said that the gate was on. Now derm asks before these three, and `derm status` and `derm doctor` say it when they are off.
+
+**What is left.** derm reads the ways of starting a command that it knows, and that list can never be whole. See the [limits page](security-limits.md), under "A deny rule for a command can be passed by starting it through another program".
+
+## What to do
+
+1. Close your agents' chats.
+2. Update derm. On Linux, from the package: `sudo apt install ./derm_0.2.3_amd64.deb`; from the archive: put the new one over the old one ([Linux](install/linux.md)). On a Mac: `brew update && brew upgrade derm`, or the new zip over the old one ([macOS](install/macos.md)). If Homebrew keeps the old version, v0.2.1's notes below say what to do.
+3. On Linux, if you use an agent account, update the copy that root owns too, `/usr/local/bin/derm`.
+   - From the archive: `sudo install -m 0755 ~/.local/bin/derm /usr/local/bin/derm`.
+   - From the package, only if that file is there: `sudo install -m 0755 /usr/bin/derm /usr/local/bin/derm`.
+4. Check. Every line this prints must say 0.2.3:
+
+   ```sh
+   for d in ~/.local/bin/derm /opt/homebrew/bin/derm /usr/local/bin/derm /usr/bin/derm; do [ -x "$d" ] && echo "$d: $("$d" --version)"; done
+   ```
+
+5. Start the chats again. Your policy needs no change.
+6. If you use derm's gate in Codex, run `derm status` once: the line for Codex has to say `yes`.
+
+**derm's plugins and its Pi package** have only a new version number. If yours are from v0.2.2, leave them as they are. For the Codex plugin `derm status` then says that it is from another release; the gate holds all the same. If yours are older, or you come from an earlier release, read v0.2.2's notes too: its steps still apply.
+
+**Checking a download.** For this release's files: `gh attestation verify derm_0.2.3_amd64.deb --repo aetiusgular/derm`.
+
 # derm v0.2.2
 
 **Security fixes. If you use an agent account on Linux: close its chats, update derm and the copy of it that root owns, then start the chats again.** On v0.2.0 and v0.2.1 an agent in such a chat could get at the account's own sign-in without derm asking you.
