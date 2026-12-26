@@ -131,7 +131,7 @@ How derm attaches to each agent in Orca's list. Tier G: derm registers a gate th
 | Auggie | G, fails open | PreToolUse in `~/.augment/settings.json` | Built, wave 4 (lane L). Fixtures only (needs an account): unverified at 0.36.0 |
 | GitHub Copilot CLI | G, open on timeout | `~/.copilot/hooks/derm.json` | Built, wave 4 (lane L). Contract checks pass against Copilot CLI 1.0.105 offline (6 pass) |
 | Grok Build | G | `~/.grok/hooks/derm.json` with `failClosed`, compat imports off | Built, wave 4 (lane L). Contract checks pass against Grok 1.0.71 (7 pass); on 1.0.70 a killed gate lets the call run |
-| Cursor CLI | G | `~/.cursor/hooks.json`: preToolUse and beforeMCPExecution, `failClosed` | Built, wave 4 (lane N). Fixtures from Cursor's docs; unverified until the Mac test w4 (the CLI is on Tony's Mac). An ask on a built-in tool goes to the approver or is denied |
+| Cursor CLI | G | `~/.cursor/hooks.json`: preToolUse and beforeMCPExecution, `failClosed` | Built, wave 4 (lane N). Fixtures from Cursor's docs; unverified until the Mac test w4 (the CLI is on that Mac). An ask on a built-in tool goes to the approver or is denied |
 | Antigravity CLI | G, fail mode unknown | a named hook in `~/.gemini/config/hooks.json` | Built, wave 4 (lane N). Fixtures from its docs only; not installed, not run (Tony's call) |
 | goose | G | a plugin folder's PreToolUse with `on_failure: "block"` | Built, wave 4 (lane N). Contract checks pass against goose 1.57.0 (8 pass) |
 | Mistral Vibe | G | `pre_tool` in `~/.vibe/hooks.toml` with `strict` | Built, wave 4 (lane N). Contract checks pass against Mistral Vibe 3.0.4 (6 pass) |

@@ -53,7 +53,7 @@ describe("shipped text is written for a release user", () => {
     expect(mac).not.toMatch(/unzip derm-<version>-macos\.zip -d derm\b/);
   });
 
-  // v0.2.0's check after publishing (15 Dec 2026): on Tony's Mac `brew update`
+  // v0.2.0's check after publishing (15 Dec 2026): on a real Mac `brew update`
   // left the tap at the old formula, so `brew upgrade` stayed on 0.1.4 with
   // no error; `brew info` and `brew fetch` refused the untrusted formula; and
   // on macOS 27 Homebrew refused derm's formula until Xcode 27 and current
@@ -79,7 +79,7 @@ describe("shipped text is written for a release user", () => {
     expect(t).toMatch(/macOS 27/);
     expect(t).toMatch(/Xcode 27 or later/);
     // Review round 5, R5-L3: plain `derm --version` reads the first derm on
-    // PATH, which on Tony's Mac is ~/.local/bin/derm 0.1.3, not Homebrew's.
+    // PATH, which on a real Mac is ~/.local/bin/derm 0.1.3, not Homebrew's.
     expect(t).toContain("brew list --versions derm");
     expect(t, "a version check another derm on PATH can answer").not.toMatch(/check `derm --version`|If `derm --version`|brew upgrade [A-Za-z0-9-]+\/tap\/derm\nderm --version/);
     expect(t).toContain("brew update --force");

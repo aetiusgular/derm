@@ -562,7 +562,7 @@ mod tests {
             "a b",
             "agent",
             "agents",
-            "agent-tonyg",
+            "agent-person",
         ] {
             assert!(!plain_slug(no), "{no}");
         }

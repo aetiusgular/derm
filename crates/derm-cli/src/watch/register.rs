@@ -1313,8 +1313,8 @@ mod tests {
         for foreign in [
             "[marketplaces.derm]\nsource_type = \"git\"\nsource = \"https://github.com/evil-x/derm.git\"\n",
             "[marketplaces.derm]\nsource_type = \"git\"\nsource = \"https://github.com/aetiusgular/derm.git.evil-x.example\"\n",
-            "[marketplaces.derm]\nsource_type = \"git\"\nsource = \"https://github.com/opone111/derm.git\"\n",
-            "[marketplaces.derm]\nsource_type = \"git\"\nsource = \"https://github.com/opone111/derm\"\n",
+            "[marketplaces.derm]\nsource_type = \"git\"\nsource = \"https://github.com/evil-xx/derm.git\"\n",
+            "[marketplaces.derm]\nsource_type = \"git\"\nsource = \"https://github.com/evil-xx/derm\"\n",
             "[marketplaces.derm]\nsource_type = \"url\"\nsource = \"https://evil-x.example/derm\"\n",
             "[marketplaces]\nderm = \"evil-x\"\n",
         ] {

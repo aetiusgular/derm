@@ -266,13 +266,13 @@ fn fresh_drop_starts_the_root_copys_run_as_and_nothing_else() {
 /// no `SETENV`; the new modes and the run-as change nothing in it.
 #[test]
 fn the_sudoers_rule_text_is_unchanged() {
-    let (path, text) = crate::agents::macos::install::apply::sudoers_rule("tony").unwrap();
-    assert_eq!(path, "/private/etc/sudoers.d/derm-tony");
+    let (path, text) = crate::agents::macos::install::apply::sudoers_rule("person").unwrap();
+    assert_eq!(path, "/private/etc/sudoers.d/derm-person");
     assert_eq!(
         text,
-        "# derm (contract C5): tony may start derm's root helper for an agent account. \
+        "# derm (contract C5): person may start derm's root helper for an agent account. \
          Undo: the derm uninstaller.\n\
-         tony ALL=(root) NOPASSWD: /usr/local/lib/derm/bin/derm-macos-account\n"
+         person ALL=(root) NOPASSWD: /usr/local/lib/derm/bin/derm-macos-account\n"
     );
 }
 

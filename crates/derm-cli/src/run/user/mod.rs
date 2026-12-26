@@ -834,7 +834,7 @@ mod tests {
 
     fn plan(env: &[(&str, &str)]) -> Plan {
         Plan {
-            program: "/home/tony/.local/share/fnm/node-versions/v24/bin/pi".into(),
+            program: "/home/person/.local/share/fnm/node-versions/v24/bin/pi".into(),
             args: vec!["--model".into(), "local".into()],
             env_set: env
                 .iter()
@@ -858,7 +858,7 @@ mod tests {
         anchor::Entry {
             user: "derm-agent".into(),
             uid: 998,
-            owner: "tony".into(),
+            owner: "person".into(),
             owner_uid: 1000,
             path: "/var/lib/derm-agent/.local/bin:/usr/bin:/bin".into(),
             how: "sudo".into(),
@@ -873,7 +873,7 @@ mod tests {
             ("DERM_CHAT_TOKEN_FILE", "/run/user/1000/derm/chats/x.token"),
             ("DERM_DAEMON_SOCKET", "/run/user/1000/derm/daemon.sock"),
             ("DERM_OTLP_ENDPOINT", "http://127.0.0.1:4318"),
-            ("HOME", "/home/tony"),
+            ("HOME", "/home/person"),
         ]);
         let set = vec![
             (
@@ -1061,10 +1061,10 @@ mod tests {
     #[test]
     fn the_probes_output_and_what_it_refuses() {
         let out =
-            b"reach\t/run/user/1000/derm\0nowrite\t/home/tony/proj\0prog-missing\tpi\0done\t-\0";
+            b"reach\t/run/user/1000/derm\0nowrite\t/home/person/proj\0prog-missing\tpi\0done\t-\0";
         let f = parse(out).unwrap();
         assert_eq!(f.reach, ["/run/user/1000/derm"]);
-        assert_eq!(f.nowrite, ["/home/tony/proj"]);
+        assert_eq!(f.nowrite, ["/home/person/proj"]);
         assert!(f.prog_missing);
         assert!(f
             .refusal("derm-agent", "pi")
@@ -1133,11 +1133,11 @@ mod tests {
                 chat: "c",
                 cwd: "/tmp",
                 folders: &[],
-                home: "/home/tony",
+                home: "/home/person",
                 daemon_dir: None,
                 daemon_socket: None,
                 token: None,
-                policy: "/home/tony/.derm/policy.json",
+                policy: "/home/person/.derm/policy.json",
                 own_prompt: false,
                 account: None,
                 harness_args_at: None,
@@ -1362,7 +1362,7 @@ mod tests {
     #[test]
     fn a4_a_folder_the_account_cannot_write_names_the_grant_not_a_folder_outside_the_home() {
         let f = Found {
-            nowrite: vec!["/home/tony/proj".into()],
+            nowrite: vec!["/home/person/proj".into()],
             ..Default::default()
         };
         let why = f.refusal("derm-max", "claude").unwrap();

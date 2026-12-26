@@ -35,16 +35,6 @@ const LEAVE: Leave[] = [
     path: /^library\/publish\/publish\.test\.ts$/,
     reason: "tests that the library refuses it, in each spelling",
   },
-  {
-    path: /^library\/takedown\/takedown\.test\.ts$/,
-    line: /^    for \(const owner of \["opone111", "mallory"\]\) \{$/,
-    reason: "tests that a report from there is refused",
-  },
-  {
-    path: /^crates\/derm-cli\/src\/watch\/register\.rs$/,
-    line: /^            "\[marketplaces\.derm\]\\nsource_type = \\"git\\"\\nsource = \\"https:\/\/github\.com\/opone111\/derm(\.git)?\\"\\n",$/,
-    reason: "tests that a Codex marketplace from there is not derm's",
-  },
 ];
 
 // `git grep -E` (any case) over the tree, or over `text` as one file.

@@ -401,7 +401,7 @@ mod tests {
 
     fn entry_json(owner_uid: u32) -> String {
         format!(
-            r#"{{"version":1,"agents":[{{"user":"derm-agent","uid":4242,"owner":"tony","ownerUid":{owner_uid},"path":"/usr/local/bin:/usr/bin:/bin","how":"sudo"}}]}}"#
+            r#"{{"version":1,"agents":[{{"user":"derm-agent","uid":4242,"owner":"person","ownerUid":{owner_uid},"path":"/usr/local/bin:/usr/bin:/bin","how":"sudo"}}]}}"#
         )
     }
 
@@ -465,12 +465,12 @@ mod tests {
     fn entries_that_separate_nothing_or_hide_characters_are_refused() {
         for (bad, why) in [
             (r#""user":"derm-agent","uid":0"#, "uid 0"),
-            (r#""user":"tony","uid":4242"#, "owner's own account"),
+            (r#""user":"person","uid":4242"#, "owner's own account"),
             (r#""user":"../x","uid":4242"#, "plain login name"),
             (r#""user":"-rf","uid":4242"#, "plain login name"),
         ] {
             let text = format!(
-                r#"{{"version":1,"agents":[{{{bad},"owner":"tony","ownerUid":{},"path":"/usr/bin","how":"sudo"}}]}}"#,
+                r#"{{"version":1,"agents":[{{{bad},"owner":"person","ownerUid":{},"path":"/usr/bin","how":"sudo"}}]}}"#,
                 me()
             );
             let (_d, file) = tree(&text);
@@ -484,7 +484,7 @@ mod tests {
             ("", "empty"),
         ] {
             let text = format!(
-                r#"{{"version":1,"agents":[{{"user":"derm-agent","uid":4242,"owner":"tony","ownerUid":{},"path":"{path}","how":"sudo"}}]}}"#,
+                r#"{{"version":1,"agents":[{{"user":"derm-agent","uid":4242,"owner":"person","ownerUid":{},"path":"{path}","how":"sudo"}}]}}"#,
                 me()
             );
             let (_d, file) = tree(&text);
@@ -504,7 +504,7 @@ mod tests {
         assert!(load_here(&file).unwrap_err().contains("expected JSON"));
 
         let one = format!(
-            r#"{{"user":"derm-agent","uid":4242,"owner":"tony","ownerUid":{},"path":"/usr/bin","how":"sudo"}}"#,
+            r#"{{"user":"derm-agent","uid":4242,"owner":"person","ownerUid":{},"path":"/usr/bin","how":"sudo"}}"#,
             me()
         );
         let (_d2, file2) = tree(&format!(r#"{{"version":1,"agents":[{one},{one}]}}"#));
@@ -536,10 +536,10 @@ mod tests {
     #[test]
     fn an_agent_in_a_root_group_or_the_owners_group_is_refused() {
         let owner = Account {
-            name: "tony".into(),
+            name: "person".into(),
             uid: 1000,
             gid: 1000,
-            home: "/home/tony".into(),
+            home: "/home/person".into(),
         };
         let agent = Account {
             name: "derm-agent".into(),

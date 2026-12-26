@@ -136,9 +136,9 @@ fn spec<'a>(accounts: &'a [(&'a str, u32, &'a str)]) -> UninstallSpec<'a> {
     UninstallSpec {
         accounts,
         group: "derm-agents",
-        person_home: "/Users/tony",
+        person_home: "/Users/person",
         home_acl: None,
-        sudoers_file: "/private/etc/sudoers.d/derm-tony",
+        sudoers_file: "/private/etc/sudoers.d/derm-person",
         pf_anchor: PF_ANCHOR,
         launch_daemon: PF_DAEMON_LABEL,
         launch_daemon_plist: PF_DAEMON_PLIST,
@@ -153,9 +153,9 @@ fn the_uninstaller_refuses_what_is_not_derms() {
     let max = [("derm-max", 601, "/private/var/lib/derm/agents/max")];
     assert!(uninstall_steps(&spec(&max)).is_ok());
     // A home that is not the account's own.
-    let other = [("derm-max", 601, "/Users/tony")];
+    let other = [("derm-max", 601, "/Users/person")];
     assert!(uninstall_steps(&spec(&other)).is_err());
-    let person = [("tony", 501, "/private/var/lib/derm/agents/tony")];
+    let person = [("person", 501, "/private/var/lib/derm/agents/person")];
     assert!(uninstall_steps(&spec(&person)).is_err());
     let low = [("derm-max", 501, "/private/var/lib/derm/agents/max")];
     assert!(uninstall_steps(&spec(&low)).is_err());

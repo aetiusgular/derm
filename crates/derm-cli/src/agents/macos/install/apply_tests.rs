@@ -474,9 +474,9 @@ fn spec<'a>(accounts: &'a [(&'a str, u32, &'a str)]) -> UninstallSpec<'a> {
     UninstallSpec {
         accounts,
         group: "derm-agents",
-        person_home: "/Users/tony",
+        person_home: "/Users/person",
         home_acl: Some("group:derm-agents deny list,search,readattr,readextattr,readsecurity"),
-        sudoers_file: "/private/etc/sudoers.d/derm-tony",
+        sudoers_file: "/private/etc/sudoers.d/derm-person",
         pf_anchor: PF_ANCHOR,
         launch_daemon: PF_DAEMON_LABEL,
         launch_daemon_plist: PF_DAEMON_PLIST,
@@ -493,7 +493,7 @@ fn installed() -> Stub {
     s.put(&format!("{HOME}/signin"), dir(601, 0o700));
     s.put(PF_DAEMON_PLIST, file(0, 0o644));
     s.put(PF_TOKEN_FILE, file(0, 0o600));
-    s.put("/private/etc/sudoers.d/derm-tony", file(0, 0o440));
+    s.put("/private/etc/sudoers.d/derm-person", file(0, 0o440));
     s.files
         .insert(CRON_DENY.into(), "# the person's\nbob\nderm-max\n".into());
     s.files.insert(AT_DENY.into(), "derm-max\n".into());
@@ -514,7 +514,7 @@ fn a_full_uninstall_removes_everything_and_takes_the_deny_lines_out() {
         HOME,
         PF_DAEMON_PLIST,
         PF_TOKEN_FILE,
-        "/private/etc/sudoers.d/derm-tony",
+        "/private/etc/sudoers.d/derm-person",
     ]
     .into_iter()
     .chain(ROOTS)
@@ -562,7 +562,7 @@ fn any_other_failed_step_fails_the_uninstall_and_the_rest_still_runs() {
     // an account that is still there now keeps the walls and the undo
     // (`m11_a_delete_that_exits_0_and_leaves_the_record_keeps_the_undo`).
     let acl = format!(
-        "/bin/chmod -a {} /Users/tony",
+        "/bin/chmod -a {} /Users/person",
         "group:derm-agents deny list,search,readattr,readextattr,readsecurity"
     );
     h.reply(&acl, 1, "No ACL present\n");
@@ -975,7 +975,7 @@ fn p3a_the_installer_takes_the_subscription_and_hands_it_to_the_root_copy() {
             "--account",
             "max",
             "--subscription",
-            "Tony's Max",
+            "Person's Max",
             "--derm",
             derm,
         ],
@@ -989,7 +989,7 @@ fn p3a_the_installer_takes_the_subscription_and_hands_it_to_the_root_copy() {
         .to_string();
     assert_eq!(
         last,
-        "/usr/local/lib/derm/bin/derm agents macos-install --account max --subscription Tony's Max"
+        "/usr/local/lib/derm/bin/derm agents macos-install --account max --subscription Person's Max"
     );
     for bad in [&["--subscription", ""][..], &[][..]] {
         let mut a = vec!["--dry-run", "--account", "max", "--derm", derm];
@@ -1088,12 +1088,12 @@ fn a_free_id_is_the_lowest_unused_from_601() {
 
 #[test]
 fn the_sudoers_rule_names_only_the_helper_and_never_setenv() {
-    let (path, text) = sudoers_rule("tony").unwrap();
-    assert_eq!(path, "/private/etc/sudoers.d/derm-tony");
+    let (path, text) = sudoers_rule("person").unwrap();
+    assert_eq!(path, "/private/etc/sudoers.d/derm-person");
     let rule = text.lines().last().unwrap();
     assert_eq!(
         rule,
-        "tony ALL=(root) NOPASSWD: /usr/local/lib/derm/bin/derm-macos-account"
+        "person ALL=(root) NOPASSWD: /usr/local/lib/derm/bin/derm-macos-account"
     );
     assert!(!text.contains("SETENV"));
     for bad in ["root", "", "Tony", "a b", "x\nALL ALL=(ALL) ALL", "../x"] {
@@ -1111,7 +1111,7 @@ fn install_spec<'a>(acl: Option<&'a str>) -> InstallSpec<'a> {
         },
         all_uids: &[601],
         group_exists: false,
-        person: "tony",
+        person: "person",
         person_home_acl: acl,
     }
 }
@@ -1122,14 +1122,14 @@ pub(crate) fn install_host() -> Stub {
     // `security -i` makes the keychain file (B0 R4c: 0644, the account's).
     h.put(KC, file(601, 0o644));
     h.put("/Users", dir(0, 0o755));
-    h.put("/Users/tony", dir(501, 0o750));
+    h.put("/Users/person", dir(501, 0o750));
     h
 }
 
 #[test]
 fn the_install_walls_the_uid_before_the_account_exists_and_adds_sudoers_last() {
     let mut h = install_host();
-    run_install(&mut h, &install_spec(Some("/Users/tony"))).unwrap();
+    run_install(&mut h, &install_spec(Some("/Users/person"))).unwrap();
     let pos = |needle: &str| {
         h.calls
             .iter()
@@ -1145,10 +1145,10 @@ fn the_install_walls_the_uid_before_the_account_exists_and_adds_sudoers_last() {
     let last = h.calls.last().unwrap();
     assert_eq!(
         last,
-        "root: /bin/mv -f /private/etc/sudoers.d/derm-tony.derm-new /private/etc/sudoers.d/derm-tony"
+        "root: /bin/mv -f /private/etc/sudoers.d/derm-person.derm-new /private/etc/sudoers.d/derm-person"
     );
     assert!(h.calls[h.calls.len() - 2]
-        .ends_with("visudo -cf /private/etc/sudoers.d/derm-tony.derm-new"));
+        .ends_with("visudo -cf /private/etc/sudoers.d/derm-person.derm-new"));
     assert!(h
         .calls
         .iter()
@@ -1157,7 +1157,7 @@ fn the_install_walls_the_uid_before_the_account_exists_and_adds_sudoers_last() {
     assert!(h.files[PF_DAEMON_PLIST].contains(PF_DAEMON_LABEL));
     assert_eq!(
         h.files[HOME_ACL_RECORD],
-        format!("/Users/tony\n{}\n", home_acl_entry())
+        format!("/Users/person\n{}\n", home_acl_entry())
     );
     assert_eq!(h.files[CRON_DENY], "derm-max\n");
     assert_eq!(h.lstat(HOME), Some(dir(601, 0o700)));
@@ -1167,7 +1167,7 @@ fn the_install_walls_the_uid_before_the_account_exists_and_adds_sudoers_last() {
 fn a_failed_install_step_stops_before_the_account_can_be_started() {
     let mut h = install_host();
     h.reply(
-        "/usr/sbin/visudo -cf /private/etc/sudoers.d/derm-tony.derm-new",
+        "/usr/sbin/visudo -cf /private/etc/sudoers.d/derm-person.derm-new",
         1,
         "syntax error",
     );
@@ -1333,7 +1333,7 @@ fn removing_one_of_two_accounts_keeps_the_shared_parts_and_drops_its_uid_from_th
     for p in [
         PF_DAEMON_PLIST,
         PF_TOKEN_FILE,
-        "/private/etc/sudoers.d/derm-tony",
+        "/private/etc/sudoers.d/derm-person",
     ]
     .into_iter()
     .chain(ROOTS)
@@ -1408,7 +1408,7 @@ fn the_install_marks_the_account_as_derms() {
 #[test]
 fn a_failed_visudo_check_leaves_no_derm_new_file() {
     // Part 2 left `<sudoers>.derm-new` behind (Look out 9).
-    let tmp = "/private/etc/sudoers.d/derm-tony.derm-new";
+    let tmp = "/private/etc/sudoers.d/derm-person.derm-new";
     let mut h = install_host();
     h.reply(&format!("/usr/sbin/visudo -cf {tmp}"), 1, "syntax error");
     let e = run_install(&mut h, &install_spec(None)).unwrap_err();
@@ -1419,7 +1419,7 @@ fn a_failed_visudo_check_leaves_no_derm_new_file() {
     // And when the move fails.
     let mut h = install_host();
     h.reply(
-        &format!("/bin/mv -f {tmp} /private/etc/sudoers.d/derm-tony"),
+        &format!("/bin/mv -f {tmp} /private/etc/sudoers.d/derm-person"),
         1,
         "denied",
     );

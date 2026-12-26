@@ -1,6 +1,6 @@
 #!/bin/bash
 # CI's root-macos job: macOS agent accounts are off (Tony's C18 (b), 6 Dec
-# 2026; goal G1 line 5, derm-vm-results goals/derm). A default build of derm
+# 2026; goal G1 line 5). A default build of derm
 # refuses, before any change, to install one, sign one in or start a chat on
 # one, and never runs that chat as the person instead. What removes or reads
 # an account keeps working.

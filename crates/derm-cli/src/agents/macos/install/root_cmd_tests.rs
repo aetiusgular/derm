@@ -22,7 +22,7 @@ impl Env {
         Env {
             euid: 0,
             exe: root_derm(),
-            sudo_user: Some("tony".into()),
+            sudo_user: Some("person".into()),
             auid: PERSON_UID,
         }
     }
@@ -40,7 +40,7 @@ impl RootEnv for Env {
     }
     fn uid_of(&self, name: &str) -> Option<u32> {
         match name {
-            "tony" => Some(PERSON_UID),
+            "person" => Some(PERSON_UID),
             "bob" => Some(502),
             "root" => Some(0),
             _ => None,
@@ -138,7 +138,7 @@ fn p3a_install_writes_the_registry_then_runs_the_installer_with_free_ids() {
         .calls
         .last()
         .unwrap()
-        .ends_with("/private/etc/sudoers.d/derm-tony"));
+        .ends_with("/private/etc/sudoers.d/derm-person"));
     // No ACL unless asked (C2 (4) is optional).
     assert!(h.lstat(super::super::apply::HOME_ACL_RECORD).is_none());
 }
@@ -155,7 +155,7 @@ fn p3a_the_root_steps_refuse_unless_root_from_the_root_copy_for_the_audit_person
         ),
         (
             Env {
-                exe: "/Users/tony/.cargo/bin/derm".into(),
+                exe: "/Users/person/.cargo/bin/derm".into(),
                 ..Env::good()
             },
             "not derm's root copy",
@@ -231,7 +231,7 @@ fn p3a_a_fail_closed_install_leaves_the_account_in_the_registry_and_the_undo_rem
         "{err}"
     );
     // It stopped at the keychain: no sudoers rule, the account made.
-    assert!(h.lstat("/private/etc/sudoers.d/derm-tony").is_none());
+    assert!(h.lstat("/private/etc/sudoers.d/derm-person").is_none());
     assert!(h.0.users.contains_key("derm-max"));
     let reg = read_registry(&h).unwrap().expect("the undo's record");
     assert_eq!(reg.accounts[0].name, "derm-max");
@@ -306,7 +306,7 @@ fn p3a_uninstall_of_one_of_two_rewrites_the_registry_without_it() {
     assert!(!h
         .calls
         .iter()
-        .any(|c| c.contains("rm -f /private/etc/sudoers.d/derm-tony")));
+        .any(|c| c.contains("rm -f /private/etc/sudoers.d/derm-person")));
     assert!(h.lstat("/usr/local/lib/derm").is_some());
     assert!(h.lstat(PF_DAEMON_PLIST).is_some());
 }
@@ -478,7 +478,7 @@ fn fix1a_a_registry_gid_another_group_took_meanwhile_is_refused() {
     h.files.insert(REG.into(), text.clone());
     h.put(REG, file(0, 0o644));
     // The person the stopped install recorded (fix 1a, review 1 M2).
-    h.files.insert(PERSON_RECORD.into(), "tony\n".into());
+    h.files.insert(PERSON_RECORD.into(), "person\n".into());
     h.put(PERSON_RECORD, file(0, 0o600));
     assert!(!h.groups.contains("derm-agents"));
     h.reply(
@@ -610,7 +610,7 @@ fn fix1a_a_second_persons_install_is_refused() {
         &args(&["--account", "pro", "--subscription", "Pro"]),
     );
     assert_eq!(said.code, 1, "{said:?}");
-    assert!(said.err.join("\n").contains("\"tony\""), "{said:?}");
+    assert!(said.err.join("\n").contains("\"person\""), "{said:?}");
     assert!(
         !h.calls[before.0..]
             .iter()
@@ -647,10 +647,10 @@ fn fix1a_the_undo_removes_the_recorded_persons_rule_whoever_runs_it() {
     let mut h = mac();
     assert_eq!(install_max(&Env::good(), &mut h).code, 0);
     // The stand-in does not model `mv`: the rule as the install leaves it.
-    h.put("/private/etc/sudoers.d/derm-tony", file(0, 0o440));
+    h.put("/private/etc/sudoers.d/derm-person", file(0, 0o440));
     let said = uninstall(&bob(), &mut h, &args(&["--account", "max"]));
     assert_eq!(said.code, 0, "{said:?}");
-    assert!(h.lstat("/private/etc/sudoers.d/derm-tony").is_none());
+    assert!(h.lstat("/private/etc/sudoers.d/derm-person").is_none());
     assert!(
         !h.calls.iter().any(|c| c.contains("derm-bob")),
         "{:?}",
@@ -667,9 +667,9 @@ fn fix1a_the_person_is_recorded_before_the_registry_and_an_untrusted_record_refu
     assert_eq!(install_max(&Env::good(), &mut h).code, 0);
     let at = |p: &str| h.writes.iter().position(|(w, _)| w == p).unwrap();
     assert!(at(PERSON_RECORD) < at(REG));
-    assert_eq!(h.files[PERSON_RECORD], "tony\n");
+    assert_eq!(h.files[PERSON_RECORD], "person\n");
     assert_eq!(h.lstat(PERSON_RECORD).unwrap().mode, 0o600);
-    assert_eq!(read_person(&h), Ok(Some("tony".into())));
+    assert_eq!(read_person(&h), Ok(Some("person".into())));
     let mut no_record = mac();
     no_record.files.insert(REG.into(), h.files[REG].clone());
     no_record.put(REG, file(0, 0o644));
@@ -729,7 +729,7 @@ fn n4_a_failed_registry_write_takes_out_the_person_record_it_just_wrote() {
     assert_eq!(read_person(&h.0), Ok(None));
     // A record that was there before the install stays.
     let mut h = NoReg(mac());
-    h.0.files.insert(PERSON_RECORD.into(), "tony\n".into());
+    h.0.files.insert(PERSON_RECORD.into(), "person\n".into());
     h.0.put(PERSON_RECORD, file(0, 0o600));
     h.0.files.insert(
         REG.into(),
@@ -738,7 +738,7 @@ fn n4_a_failed_registry_write_takes_out_the_person_record_it_just_wrote() {
     h.0.put(REG, file(0, 0o644));
     let said = install_max(&Env::good(), &mut h);
     assert_eq!(said.code, 1, "{said:?}");
-    assert_eq!(read_person(&h.0), Ok(Some("tony".into())));
+    assert_eq!(read_person(&h.0), Ok(Some("person".into())));
 }
 
 /// M1-1, the Mac's run of 6 Dec: `sysadminctl -addUser` exits 0 and makes
@@ -840,8 +840,8 @@ fn m12_an_install_again_of_a_whole_account_names_no_undo() {
             h.stat.remove(kc);
         },
         &|h| {
-            h.files.remove("/private/etc/sudoers.d/derm-tony");
-            h.stat.remove("/private/etc/sudoers.d/derm-tony");
+            h.files.remove("/private/etc/sudoers.d/derm-person");
+            h.stat.remove("/private/etc/sudoers.d/derm-person");
         },
         &|h| {
             h.files

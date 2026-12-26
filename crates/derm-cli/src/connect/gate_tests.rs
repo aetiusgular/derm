@@ -1674,7 +1674,7 @@ fn the_launcher_blocks_without_a_derm_it_can_trust() {
     );
     // Fix pass 11 (Mac), MW6R5-2: the launcher's fixed folders after
     // `~/.local/bin` (Homebrew's and `/usr/bin`) are this host's own, and on
-    // Tony's Mac `/opt/homebrew/bin/derm` is there, so the launcher runs it
+    // a real Mac `/opt/homebrew/bin/derm` is there, so the launcher runs it
     // (as it should: `derm-gate.sh`, the candidate loop). The PATH derm never
     // runs either way (its marker `argv:` never shows); the "none" messages
     // are checked where no system derm is installed.

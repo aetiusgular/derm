@@ -714,7 +714,7 @@ mod tests {
         let backoff = Backoff::default();
         let mut pw = b"hunter2".to_vec();
         assert_eq!(
-            verify(&fake, &backoff, "tony", Some(&mut pw), Instant::now()),
+            verify(&fake, &backoff, "person", Some(&mut pw), Instant::now()),
             Verdict::Person
         );
         assert!(pw.iter().all(|b| *b == 0), "wiped");
@@ -728,10 +728,16 @@ mod tests {
         };
         let backoff = Backoff::default();
         let t0 = Instant::now();
-        let v = verify(&fake, &backoff, "tony", Some(&mut b"guess".to_vec()), t0);
+        let v = verify(&fake, &backoff, "person", Some(&mut b"guess".to_vec()), t0);
         assert_eq!(v, Verdict::Wrong("wrong password".into()));
         // Within the back-off even the right password is refused unchecked.
-        let v = verify(&fake, &backoff, "tony", Some(&mut b"hunter2".to_vec()), t0);
+        let v = verify(
+            &fake,
+            &backoff,
+            "person",
+            Some(&mut b"hunter2".to_vec()),
+            t0,
+        );
         assert!(
             matches!(v, Verdict::Wrong(ref w) if w.contains("try again")),
             "{v:?}"
@@ -742,11 +748,11 @@ mod tests {
             "the helper was not run during the wait"
         );
         let t1 = t0 + Duration::from_secs(1);
-        let _ = verify(&fake, &backoff, "tony", Some(&mut b"guess2".to_vec()), t1);
+        let _ = verify(&fake, &backoff, "person", Some(&mut b"guess2".to_vec()), t1);
         assert_eq!(backoff.waiting(t1).unwrap(), Duration::from_secs(2));
         for i in 0..10 {
             let at = t1 + Duration::from_secs(100 * (i + 1));
-            let _ = verify(&fake, &backoff, "tony", Some(&mut b"x".to_vec()), at);
+            let _ = verify(&fake, &backoff, "person", Some(&mut b"x".to_vec()), at);
             assert!(backoff.waiting(at).unwrap() <= MAX_BACKOFF);
         }
         let later = t1 + Duration::from_secs(5000);
@@ -754,7 +760,7 @@ mod tests {
             verify(
                 &fake,
                 &backoff,
-                "tony",
+                "person",
                 Some(&mut b"hunter2".to_vec()),
                 later
             ),
@@ -772,20 +778,20 @@ mod tests {
         let backoff = Backoff::default();
         let now = Instant::now();
         assert!(matches!(
-            verify(&fake, &backoff, "tony", None, now),
+            verify(&fake, &backoff, "person", None, now),
             Verdict::Wrong(_)
         ));
         assert!(matches!(
-            verify(&fake, &backoff, "tony", Some(&mut Vec::new()), now),
+            verify(&fake, &backoff, "person", Some(&mut Vec::new()), now),
             Verdict::Wrong(_)
         ));
         assert!(matches!(
-            verify(&fake, &backoff, "tony", Some(&mut b"a\0b".to_vec()), now),
+            verify(&fake, &backoff, "person", Some(&mut b"a\0b".to_vec()), now),
             Verdict::Wrong(_)
         ));
         let mut long = vec![b'a'; MAX_PASSWORD + 1];
         assert!(matches!(
-            verify(&fake, &backoff, "tony", Some(&mut long), now),
+            verify(&fake, &backoff, "person", Some(&mut long), now),
             Verdict::Wrong(_)
         ));
         assert!(long.iter().all(|b| *b == 0));
@@ -829,7 +835,7 @@ mod tests {
             let v = verify(
                 &c,
                 &backoff,
-                "tony",
+                "person",
                 Some(&mut b"pw".to_vec()),
                 Instant::now(),
             );
@@ -900,7 +906,7 @@ mod tests {
     #[test]
     fn a_platform_with_no_check_says_so_before_any_password() {
         let none = NoChecker("no person check is built for this system yet");
-        let v = verify(&none, &Backoff::default(), "tony", None, Instant::now());
+        let v = verify(&none, &Backoff::default(), "person", None, Instant::now());
         assert_eq!(
             v,
             Verdict::Unavailable("no person check is built for this system yet".into())
@@ -914,7 +920,7 @@ mod tests {
         let v = verify(
             &none,
             &backoff,
-            "tony",
+            "person",
             Some(&mut b"pw".to_vec()),
             Instant::now(),
         );

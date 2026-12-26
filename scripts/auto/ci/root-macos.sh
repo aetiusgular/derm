@@ -354,10 +354,10 @@ EOF
 	install -o root -g wheel -m 0755 /bin/echo "$LIB/bin/codex"
 }
 # M12-1: pf ends at a "quick" rule in an anchor the main ruleset names before
-# com.apple/*, as Cisco's VPN is reported to write one. Real rulesets, with
+# com.apple/*, as a VPN is reported to write one. Real rulesets, with
 # the stock one put back.
 earlier_anchors() {
-	local V=cisco.anyconnect.vpn
+	local V=com.example.vpn
 	main() { printf 'scrub-anchor "com.apple/*"\n%s\nanchor "com.apple/*"\n' "$1" | pfctl -f - >/dev/null 2>&1 || bad "the test's main ruleset did not load: $1"; }
 	inside() { printf '%s\n' "$1" | pfctl -a "$V" -f - >/dev/null 2>&1 || bad "the test's anchor did not load: $1"; }
 	main "anchor \"$V\""

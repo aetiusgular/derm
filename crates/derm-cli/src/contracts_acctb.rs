@@ -396,12 +396,12 @@ fn plan_env() -> Vec<(String, String)> {
             format!("x-derm-token={TOKEN}"),
         ),
         // The person's: never kept, and never over the constants.
-        ("HOME", "/Users/tonyg".into()),
+        ("HOME", "/Users/person".into()),
         (
             "PATH",
-            "/opt/homebrew/bin:/Users/tonyg/.npm-global/bin".into(),
+            "/opt/homebrew/bin:/Users/person/.npm-global/bin".into(),
         ),
-        ("BASH_ENV", "/Users/tonyg/.bashrc".into()),
+        ("BASH_ENV", "/Users/person/.bashrc".into()),
         ("DYLD_INSERT_LIBRARIES", "/private/tmp/x.dylib".into()),
         ("SSH_AUTH_SOCK", "/private/tmp/ssh-x/agent.1".into()),
     ];
@@ -668,9 +668,9 @@ fn b1_the_project_check_reads_the_daemons_running_list_kept_across_a_restart() {
         "pid": harness.id(),
         "detail": {
             "boundary": "none", "cwd": HOME,
-            "project": {"id": PROJECT_P, "folder": "/Users/tonyg/code/p"},
+            "project": {"id": PROJECT_P, "folder": "/Users/person/code/p"},
             "agentUser": {"user": "derm-max", "uid": 601, "how": "sudo", "account": "max",
-                "project": {"id": PROJECT_P, "folder": "/Users/tonyg/code/p"}},
+                "project": {"id": PROJECT_P, "folder": "/Users/person/code/p"}},
         }}}),
     );
     assert_eq!(r["ok"], true, "{r}");
@@ -1124,14 +1124,14 @@ fn b2_the_pf_anchor_passes_loopback_and_blocks_by_user_and_group_with_return_and
 
 #[test]
 fn b2_an_answered_dns_probe_is_named_and_does_not_refuse_the_chat() {
-    // acct_M Part 3: with the Cisco Secure Client filter on, `dig @1.1.1.1`
+    // acct_M Part 3: with a VPN client's filter on, `dig @1.1.1.1`
     // answered over UDP and TCP while TCP to 443 was blocked.
-    let cisco_on = Probes {
+    let vpn_on = Probes {
         dns_udp: true,
         dns_tcp: true,
         ..Probes::default()
     };
-    match install::probe_verdict(&cisco_on) {
+    match install::probe_verdict(&vpn_on) {
         Verdict::Start { notes } => {
             assert!(notes.iter().any(|n| n.contains("DNS")), "{notes:?}");
         }
@@ -1259,7 +1259,7 @@ fn b2_the_uninstaller_boots_out_then_deletes_each_account_with_sysadminctl() {
     let label = "io.github.aetiusgular.derm.agents-pf";
     let plist = "/Library/LaunchDaemons/io.github.aetiusgular.derm.agents-pf.plist";
     let token_file = "/private/var/db/derm/pf.token";
-    let sudoers = "/private/etc/sudoers.d/derm-tony";
+    let sudoers = "/private/etc/sudoers.d/derm-person";
     let roots = [
         "/usr/local/lib/derm",
         "/private/etc/derm",
@@ -1269,7 +1269,7 @@ fn b2_the_uninstaller_boots_out_then_deletes_each_account_with_sysadminctl() {
     let steps = install::uninstall_steps(&install::UninstallSpec {
         accounts: &accounts,
         group: "derm-agents",
-        person_home: "/Users/tony",
+        person_home: "/Users/person",
         home_acl: Some(acl),
         sudoers_file: sudoers,
         pf_anchor: "com.apple/derm-agents",
@@ -1326,7 +1326,7 @@ fn b2_the_uninstaller_boots_out_then_deletes_each_account_with_sysadminctl() {
         .expect("the group deleted");
     assert!(group > last_delete, "the group goes after its accounts");
     assert!(
-        at(&|s| has(s, "chmod") && word(s, "-a") && word(s, acl) && has(s, "/Users/tony"))
+        at(&|s| has(s, "chmod") && word(s, "-a") && word(s, acl) && has(s, "/Users/person"))
             .is_some(),
         "the home ACL entry left: {steps:?}"
     );
@@ -1698,9 +1698,9 @@ fn b1_a_run_whose_pid_is_another_users_is_alive_and_kept_across_a_restart() {
         "pid": pid,
         "detail": {
             "boundary": "none", "cwd": HOME,
-            "project": {"id": PROJECT_P, "folder": "/Users/tonyg/code/p"},
+            "project": {"id": PROJECT_P, "folder": "/Users/person/code/p"},
             "agentUser": {"user": "derm-max", "uid": 601, "how": "sudo", "account": "max",
-                "project": {"id": PROJECT_P, "folder": "/Users/tonyg/code/p"}},
+                "project": {"id": PROJECT_P, "folder": "/Users/person/code/p"}},
         }}}),
     );
     let row_of = |rows: Vec<serde_json::Value>| rows.into_iter().find(|r| r["chat"] == "c-x1");

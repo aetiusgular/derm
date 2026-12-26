@@ -367,7 +367,7 @@ fn slugs_and_labels() {
     ] {
         assert!(!registry::slug_ok(bad), "{bad}");
     }
-    assert!(registry::label_ok("Claude Max (work) — Tony's"));
+    assert!(registry::label_ok("Claude Max (work) — person's"));
     for bad in [
         "",
         " x",
@@ -461,7 +461,7 @@ fn add_is_refused_inside_a_chat_and_for_a_bad_slug_label_or_a_taken_slug() {
         // derm-agent-<x>, wave 5's sudoers file for a person x.
         &["add", "agent", "--subscription", "x"],
         &["add", "agents", "--subscription", "x"],
-        &["add", "agent-tonyg", "--subscription", "x"],
+        &["add", "agent-person", "--subscription", "x"],
     ] {
         assert_eq!(go(&st, args, |_| {}).code, 2, "{args:?}");
     }

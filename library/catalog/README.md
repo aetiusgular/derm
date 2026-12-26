@@ -4,7 +4,7 @@ One folder per entry. Session 0 left this empty; lane E seeded it on 27 Oct 2026
 
 | Folder | Kind | What |
 |---|---|---|
-| `exa/`, `context7/`, `hugging-face/`, `granola/`, `vercel/` | server (remote) | Tony's hosted connectors, as pointers to the vendors' own endpoints |
+| `exa/`, `context7/`, `hugging-face/`, `granola/`, `vercel/` | server (remote) | Hosted connectors, as pointers to the vendors' own endpoints |
 | `shopify-dev/` | server (npm, runs as you) | Shopify's Dev MCP; the library sets its telemetry opt-out |
 | `derm-computer-use/`, `docker-mcp-gateway/` | server (host, runs as you) | derm's own: the computer-use helper and the gateway |
 | `web-search/`, `library-docs/`, `hf-hub/`, `meeting-notes/`, `deployments/` | skill | Entry skills, one per connector; the text lives in the bundle |

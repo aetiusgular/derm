@@ -827,7 +827,7 @@ fn p3a_the_macos_account_step_is_its_own_question_after_the_light_tier() {
             dry_run: dry,
             account: Some(AccountStep {
                 slug: "work".into(),
-                label: "Tony's Max".into(),
+                label: "Person's Max".into(),
                 not_offered: None,
                 installer: (0, String::new()),
                 projects: vec![],
@@ -840,11 +840,11 @@ fn p3a_the_macos_account_step_is_its_own_question_after_the_light_tier() {
         let said = &io.said;
         assert!(said.contains("An agent account (macOS)"), "{said}");
         assert!(
-            said.contains("sh <derm's macOS installer folder>/install.sh --dry-run --account work --subscription 'Tony'\\''s Max'"),
+            said.contains("sh <derm's macOS installer folder>/install.sh --dry-run --account work --subscription 'Person'\\''s Max'"),
             "{said}"
         );
         assert!(
-            said.contains("sudo <derm's macOS installer folder>/install.sh --account work --subscription 'Tony'\\''s Max'"),
+            said.contains("sudo <derm's macOS installer folder>/install.sh --account work --subscription 'Person'\\''s Max'"),
             "{said}"
         );
         assert!(
@@ -870,7 +870,7 @@ fn p3a_the_macos_account_step_is_its_own_question_after_the_light_tier() {
         assert_eq!(
             installed,
             if runs {
-                vec![("work".to_string(), "Tony's Max".to_string())]
+                vec![("work".to_string(), "Person's Max".to_string())]
             } else {
                 vec![]
             }
@@ -887,7 +887,7 @@ fn fix1a_the_macos_plan_prints_no_root_command_relative_to_the_current_folder() 
     let mut install = |_: &str, _: &str| 0u8;
     let a = AccountStep {
         slug: "work".into(),
-        label: "Tony's Max".into(),
+        label: "Person's Max".into(),
         not_offered: None,
         installer: (0, String::new()),
         projects: vec![],

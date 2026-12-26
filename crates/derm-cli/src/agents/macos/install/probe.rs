@@ -726,7 +726,7 @@ pub(crate) mod tests {
         assert!(r.unclear() && r.why_line().contains(" tcp6=error-1 "));
     }
 
-    /// Tony's Mac once IPv6 reads blocked: Cisco Secure Client's DNS proxy
+    /// A Mac once IPv6 reads blocked: a VPN client's DNS proxy
     /// answers in front of pf (M1-2). A warning, not a refusal (C4).
     #[test]
     fn m13_the_macs_line_with_dns_answered_warns_and_does_not_refuse() {

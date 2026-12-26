@@ -18,7 +18,7 @@ fn account(slug: &str) -> Account {
         slug: slug.into(),
         name: format!("derm-{slug}"),
         uid: 601,
-        subscription: "Tony's Max".into(),
+        subscription: "Person's Max".into(),
         home: agent_home(Os::MacOs, slug),
     }
 }
@@ -73,7 +73,7 @@ fn a_home_or_name_the_contract_does_not_give_refuses() {
     a.home = format!("{}/../other", agent_home(Os::MacOs, "work"));
     assert!(signin::account_home(&a).is_err());
     let mut a = account("work");
-    a.name = "tony".into();
+    a.name = "person".into();
     assert!(signin::account_home(&a).is_err());
     let mut a = account("work");
     a.uid = 0;
@@ -676,7 +676,7 @@ fn handwritten_add_prints_the_installer_line_and_runs_it_only_on_a_yes() {
         true,
         None,
         false,
-        &["add", "work", "--subscription", "Tony's Max", "--print"],
+        &["add", "work", "--subscription", "Person's Max", "--print"],
     );
     assert_eq!(o.code, 0);
     assert!(o.out.contains("install.sh --account work"), "{}", o.out);
@@ -686,7 +686,7 @@ fn handwritten_add_prints_the_installer_line_and_runs_it_only_on_a_yes() {
     // B3-R4: the installer line carries the label, quoted for a shell.
     assert!(
         o.out
-            .contains("install.sh --account work --subscription 'Tony'\\''s Max'"),
+            .contains("install.sh --account work --subscription 'Person'\\''s Max'"),
         "{}",
         o.out
     );

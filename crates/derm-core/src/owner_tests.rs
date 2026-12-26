@@ -5,7 +5,7 @@ use super::*;
 use serde_json::json;
 
 fn entry(uid: u32, owner_uid: u32) -> String {
-    json!({"version": 1, "agents": [{"user": "derm-agent", "uid": uid, "owner": "tony", "ownerUid": owner_uid, "path": "/usr/bin", "how": "sudo"}]}).to_string()
+    json!({"version": 1, "agents": [{"user": "derm-agent", "uid": uid, "owner": "person", "ownerUid": owner_uid, "path": "/usr/bin", "how": "sudo"}]}).to_string()
 }
 
 fn trusted(uids: &[u32], agent: bool) -> Owners {

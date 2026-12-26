@@ -84,19 +84,19 @@ describe("a takedown end to end (the T4 gate)", () => {
   it("leaves the entry out of every export, keeps it with include_deleted, and the mirror sees it deleted", async () => {
     const { catalog, log } = scratch();
     takedown({ id: "exa", reason: "end-to-end check", report: "#1", catalogDir: catalog, logPath: log, ...when });
-    const files = exportSet(loadCatalog(catalog), "tony-connectors", { sha: "a".repeat(40), now: "2026-11-03T08:00:00Z" });
-    const text = (p: string) => files.find((f) => f.path === `tony-connectors/${p}`)!.content;
+    const files = exportSet(loadCatalog(catalog), "example-connectors", { sha: "a".repeat(40), now: "2026-11-03T08:00:00Z" });
+    const text = (p: string) => files.find((f) => f.path === `example-connectors/${p}`)!.content;
     // Installers never see it: not by id, registry name or endpoint host.
     const named = (s: string) => /"exa"|aetiusgular\/exa"|mcp\.exa\.ai/.test(s);
     expect(named(text("claude/.claude-plugin/marketplace.json"))).toBe(false);
-    expect(files.some((f) => f.path.startsWith("tony-connectors/pi/exa/") || f.path.startsWith("tony-connectors/claude/plugins/exa/"))).toBe(false);
+    expect(files.some((f) => f.path.startsWith("example-connectors/pi/exa/") || f.path.startsWith("example-connectors/claude/plugins/exa/"))).toBe(false);
     expect(named(text("pi/mcp.json"))).toBe(false);
     expect(named(text("docker/profile.json"))).toBe(false);
     expect(named(text("toolhive/registry.json"))).toBe(false);
     // Before the takedown the same exports did name it (the check can fail).
-    const beforeFiles = exportSet(loadCatalog(CATALOG_DIR), "tony-connectors", { sha: "a".repeat(40), now: "2026-11-03T08:00:00Z" });
+    const beforeFiles = exportSet(loadCatalog(CATALOG_DIR), "example-connectors", { sha: "a".repeat(40), now: "2026-11-03T08:00:00Z" });
     for (const p of ["claude/.claude-plugin/marketplace.json", "pi/mcp.json", "docker/profile.json", "toolhive/registry.json"]) {
-      expect(named(beforeFiles.find((f) => f.path === `tony-connectors/${p}`)!.content), p).toBe(true);
+      expect(named(beforeFiles.find((f) => f.path === `example-connectors/${p}`)!.content), p).toBe(true);
     }
     // The registry list, as the official one: out by default, in with include_deleted.
     const def = JSON.parse(text("registry.json")) as { servers: ServerRecord[] };
@@ -139,7 +139,7 @@ describe("library/TAKEDOWNS.md", () => {
   });
 
   it("takes no report from a repository of another owner's", () => {
-    for (const owner of ["opone111", "mallory"]) {
+    for (const owner of ["trudy", "mallory"]) {
       const { catalog, log } = scratch();
       const report = `https://github.com/${owner}/derm/issues/7`;
       expect(() => takedown({ id: "exa", reason: "row shape check", report, catalogDir: catalog, logPath: log, ...when })).toThrow(/report/);

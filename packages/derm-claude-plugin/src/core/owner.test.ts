@@ -15,7 +15,7 @@ const me = typeof process.getuid === "function" ? process.getuid() : 0;
 // agents' user on Windows (wave 5 lane V is Unix's).
 const WIN = process.platform === "win32";
 const entry = (uid: number, ownerUid: number) =>
-  JSON.stringify({ version: 1, agents: [{ user: "derm-agent", uid, owner: "tony", ownerUid, path: "/usr/bin", how: "sudo" }] });
+  JSON.stringify({ version: 1, agents: [{ user: "derm-agent", uid, owner: "person", ownerUid, path: "/usr/bin", how: "sudo" }] });
 
 afterEach(() => _setOwnersForTest(undefined));
 

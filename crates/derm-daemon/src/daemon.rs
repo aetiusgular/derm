@@ -148,7 +148,7 @@ mod always_listed_tests {
         assert!(always_listed_path("/etc/cron.d/x", home));
         assert!(!always_listed_path("/tmp/x/.ssh/authorized_keys", home));
         assert!(!always_listed_path("/home/t/proj/.ssh/x", home));
-        assert!(!always_listed_path("/home/tony/.ssh/x", home));
+        assert!(!always_listed_path("/home/person/.ssh/x", home));
         assert!(!always_listed_path("/home/t/.ssh/x", None));
     }
 }

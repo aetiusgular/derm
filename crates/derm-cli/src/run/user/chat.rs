@@ -2865,7 +2865,7 @@ mod tests {
 
     fn plan() -> Plan {
         Plan {
-            program: "/home/tony/.local/bin/claude".into(),
+            program: "/home/person/.local/bin/claude".into(),
             args: vec!["-p".into(), "hi".into()],
             env_set: Vec::new(),
             env_remove: Vec::new(),

@@ -48,7 +48,7 @@ describe.skipIf(process.platform !== "linux")("agent accounts (Linux)", () => {
     expect(py("valid-slug", "abcdefghijklmnop").stderr).toContain("20 characters");
     // derm-agent is wave 5's agents' user, derm-agents the group; a slug
     // starting agent- would make derm-agent-<x>, wave 5's sudoers file name.
-    for (const reserved of ["agent", "agents", "agent-tonyg"]) {
+    for (const reserved of ["agent", "agents", "agent-person"]) {
       const r = py("valid-slug", reserved);
       expect(r.status, reserved).toBe(1);
       expect(r.stderr).toContain("reserved");

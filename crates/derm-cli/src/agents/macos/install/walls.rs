@@ -453,7 +453,7 @@ mod tests {
     use super::*;
     use std::collections::BTreeMap;
 
-    /// Tony's Mac, macOS 26.5.1, 6 Dec 2026, 10:38 PST (`sudo pfctl -s rules
+    /// A Mac, macOS 26.5.1, 6 Dec 2026, 10:38 PST (`sudo pfctl -s rules
     /// | grep -n anchor`; the VPN's state not stated); the runner's is the
     /// same. [`ALTQ`] is what that run printed on stderr.
     const MAIN: &str =
@@ -583,11 +583,11 @@ mod tests {
         }
     }
 
-    const CISCO: &str = "/sbin/pfctl -a cisco.anyconnect.vpn -s rules";
+    const VPN: &str = "/sbin/pfctl -a com.example.vpn -s rules";
     /// pfctl's stderr, which follows what it prints (CI run 47683178483).
     const ALTQ: &str = "No ALTQ support in kernel\nALTQ related functions disabled\n";
 
-    /// The main ruleset `first` then the stock line, and Cisco's anchor
+    /// The main ruleset `first` then the stock line, and a VPN's anchor
     /// holding `inside`.
     fn behind(first: &str, inside: (i32, &str)) -> Result<(), String> {
         let mut m = up();
@@ -595,7 +595,7 @@ mod tests {
             "/sbin/pfctl -s rules".into(),
             (0, format!("{first}\n{MAIN}{ALTQ}")),
         );
-        m.insert(CISCO.into(), (inside.0, format!("{}{ALTQ}", inside.1)));
+        m.insert(VPN.into(), (inside.0, format!("{}{ALTQ}", inside.1)));
         both(&m, Some(TOKEN))
     }
 
@@ -604,34 +604,34 @@ mod tests {
     /// The first two rulesets are the reviewer's.
     #[test]
     fn m12_1_an_earlier_anchor_that_may_pass_first_refuses_and_is_named() {
-        let cisco = "anchor \"cisco.anyconnect.vpn\" all";
+        let vpn = "anchor \"com.example.vpn\" all";
         for (first, inside) in [
-            (cisco, (0, "pass out quick all flags S/SA keep state\n")),
+            (vpn, (0, "pass out quick all flags S/SA keep state\n")),
             ("anchor quick \"vpn/*\" all", (0, "")),
             ("anchor \"vpn/*\" all", (0, "")),
             // M12-1b: pfctl prints `quick` after the name, and XNU stops at a
             // `quick` anchor that matched, so a plain pass inside it wins.
             (
-                "anchor \"cisco.anyconnect.vpn\" quick all",
+                "anchor \"com.example.vpn\" quick all",
                 (0, "pass out all flags S/SA keep state\n"),
             ),
             (
-                "anchor \"cisco.anyconnect.vpn\" out quick on en0 all",
+                "anchor \"com.example.vpn\" out quick on en0 all",
                 (0, "pass out all flags S/SA keep state\n"),
             ),
-            ("anchor \"cisco.anyconnect.vpn\" all fastroute", (0, "")),
+            ("anchor \"com.example.vpn\" all fastroute", (0, "")),
             ("anchor \"../x\" all", (0, "")),
             ("anchor \"/x\" all", (0, "")),
             ("pass out all newword", (0, "")),
             ("pass out route-to (en0 10.0.0.1) all", (0, "")),
             ("block drop all newword", (0, "")),
             ("scrub-anchor \"x\" all newword", (0, "")),
-            (cisco, (0, "pass out all flags S/SA keep state newword\n")),
-            (cisco, (0, "pass\n")),
+            (vpn, (0, "pass out all flags S/SA keep state newword\n")),
+            (vpn, (0, "pass\n")),
             ("anchor all {", (0, "")),
-            (cisco, (0, "block drop all\nanchor \"sub\" all\n")),
-            (cisco, (0, "pfctl: DIOCGETRULES: Invalid argument\n")),
-            (cisco, (1, "")),
+            (vpn, (0, "block drop all\nanchor \"sub\" all\n")),
+            (vpn, (0, "pfctl: DIOCGETRULES: Invalid argument\n")),
+            (vpn, (1, "")),
             ("match out all", (0, "")),
             ("pass out quick all", (0, "")),
         ] {
@@ -645,19 +645,19 @@ mod tests {
 
     #[test]
     fn m12_1_a_harmless_earlier_anchor_or_rule_still_starts() {
-        let cisco = "anchor \"cisco.anyconnect.vpn\" all";
+        let vpn = "anchor \"com.example.vpn\" all";
         for (first, inside) in [
-            (cisco, ""),
+            (vpn, ""),
             (
-                cisco,
+                vpn,
                 "block drop in quick all\npass out all flags S/SA keep state\n",
             ),
             (
-                "anchor \"cisco.anyconnect.vpn\" on utun4 all",
+                "anchor \"com.example.vpn\" on utun4 all",
                 "block drop all\n",
             ),
             (
-                cisco,
+                vpn,
                 "block drop in log (all) quick on en0 inet proto udp from 10.0.0.0/8 port = 53 to any\n\
                  pass out on utun4 inet6 proto tcp from any to fe80::/10 port 1:99 user = 501 flags S/SA keep state\n\
                  pass out proto icmp all no state\n",
@@ -665,7 +665,7 @@ mod tests {
             ("block drop in quick proto tcp from any to any port = 9", ""),
             ("pass out all flags S/SA keep state", ""),
             ("scrub in all fragment reassemble", ""),
-            ("scrub-anchor \"cisco.anyconnect.vpn\" all fragment reassemble", ""),
+            ("scrub-anchor \"com.example.vpn\" all fragment reassemble", ""),
         ] {
             behind(first, (0, inside)).unwrap_or_else(|e| panic!("{first}: {e}"));
         }

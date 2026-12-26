@@ -29,12 +29,12 @@ function pluginShape(data: unknown): string[] {
 }
 
 describe("marketplace export (Claude Code and Codex)", () => {
-  const files = exportMarketplace(catalog, "tony-connectors", { sha: SHA });
+  const files = exportMarketplace(catalog, "example-connectors", { sha: SHA });
   const m = parse(files, ".claude-plugin/marketplace.json") as { name: string; plugins: { name: string; source: unknown }[] };
 
   it("validates against the contract's marketplace shape and names no reserved marketplace", () => {
     expect(checkMarketplaceShape(m)).toEqual([]);
-    expect(m.name).toBe("derm-tony-connectors");
+    expect(m.name).toBe("derm-example-connectors");
     expect(["claude-code-marketplace", "claude-plugins-official", "claude-community", "npm", "github", "gh"]).not.toContain(m.name);
   });
   it("pins every git source to a full sha and lists the bundle and the six servers", () => {
@@ -88,7 +88,7 @@ describe("marketplace export (Claude Code and Codex)", () => {
 });
 
 describe("Pi export", () => {
-  const files = exportPi(catalog, "tony-connectors", { sha: SHA });
+  const files = exportPi(catalog, "example-connectors", { sha: SHA });
   it("one package per bundle with the pi-package keyword and the pi field (docs/packages.md at v1.4.0)", () => {
     const pkg = parse(files, "pi/derm-connectors/package.json") as { keywords: string[]; pi: { skills: string[] } };
     expect(pkg.keywords).toContain("pi-package");
@@ -109,7 +109,7 @@ describe("Pi export", () => {
 });
 
 describe("Docker profile export", () => {
-  const files = exportDockerProfile(catalog, "tony-connectors");
+  const files = exportDockerProfile(catalog, "example-connectors");
   const yamlText = file(files, "docker/profile.yaml").content;
   const jsonProfile = parse(files, "docker/profile.json");
 
@@ -131,7 +131,7 @@ describe("Docker profile export", () => {
     const exa = withImage.entries.find((e) => e.id === "exa")!;
     const meta = (exa.data["_meta"] as Record<string, Record<string, Record<string, unknown>>>)["io.modelcontextprotocol.registry/publisher-provided"]!["io.github.aetiusgular.derm"]!;
     meta["runner"] = { kind: "image", image: "mcp/exa", imageDigest: "sha256:" + "b".repeat(64) };
-    const p = JSON.parse(file(exportDockerProfile(withImage, "tony-connectors"), "docker/profile.json").content) as { servers: { type: string; image?: string; snapshot?: { server: { name: string; type: string; allowHosts: string[] } } }[] };
+    const p = JSON.parse(file(exportDockerProfile(withImage, "example-connectors"), "docker/profile.json").content) as { servers: { type: string; image?: string; snapshot?: { server: { name: string; type: string; allowHosts: string[] } } }[] };
     const image = p.servers.find((s) => s.type === "image")!;
     expect(image.image).toBe("mcp/exa@sha256:" + "b".repeat(64));
     expect(image.snapshot?.server).toMatchObject({ name: "exa", type: "server", allowHosts: ["mcp.exa.ai:443"] });
@@ -140,8 +140,8 @@ describe("Docker profile export", () => {
 });
 
 describe("ToolHive-shaped registry and the official list shape", () => {
-  const thv = parse(exportToolhive(catalog, "tony-connectors", { sha: SHA, now: NOW }), "toolhive/registry.json") as { $schema: string; version: string; meta: { last_updated: string }; data: { servers: Record<string, unknown>[]; skills: Record<string, unknown>[] } };
-  const reg = parse(exportRegistry(catalog, "tony-connectors", { sha: SHA, now: NOW }), "registry.json") as { servers: { server: Record<string, unknown>; _meta: Record<string, { status: string; isLatest: boolean }> }[]; metadata: { count: number } };
+  const thv = parse(exportToolhive(catalog, "example-connectors", { sha: SHA, now: NOW }), "toolhive/registry.json") as { $schema: string; version: string; meta: { last_updated: string }; data: { servers: Record<string, unknown>[]; skills: Record<string, unknown>[] } };
+  const reg = parse(exportRegistry(catalog, "example-connectors", { sha: SHA, now: NOW }), "registry.json") as { servers: { server: Record<string, unknown>; _meta: Record<string, { status: string; isLatest: boolean }> }[]; metadata: { count: number } };
 
   it("the ToolHive envelope has the fields its schema requires, every server passes upstream's schema, every skill ToolHive's skill schema", () => {
     const envelope = readJson(join(SCHEMA_DIR, "thv-registry.schema.json")) as { required: string[] };

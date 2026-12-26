@@ -6,7 +6,7 @@ import { _setOwnersForTest, ownersFor, policyOwnerUid } from "./owner.ts";
 import * as core from "../../derm-claude-plugin/src/core/owner.ts";
 
 const entry = (uid: number, ownerUid: number) =>
-  JSON.stringify({ version: 1, agents: [{ user: "derm-agent", uid, owner: "tony", ownerUid, path: "/usr/bin", how: "sudo" }] });
+  JSON.stringify({ version: 1, agents: [{ user: "derm-agent", uid, owner: "person", ownerUid, path: "/usr/bin", how: "sudo" }] });
 
 afterEach(() => _setOwnersForTest(undefined));
 
